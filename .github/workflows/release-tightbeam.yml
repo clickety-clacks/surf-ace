@@ -547,7 +547,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
-      DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       IOS_JOB_PATH: ios-test-work/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
       IOS_EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
       RESULT_BUNDLE: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}/native-tests.xcresult
@@ -578,12 +578,15 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ! -x "$DEVELOPER_DIR/usr/bin/xcodebuild" ]]; then
-            echo "::error::Pinned Xcode 27.0 is missing at $DEVELOPER_DIR."
+            echo "::error::Pinned Xcode 27.2 is missing at $DEVELOPER_DIR."
             exit 1
           fi
           cd "$IOS_JOB_PATH"
           xcodebuild -version | tee "$IOS_EVIDENCE_DIR/xcode-version.txt"
-          test "$(xcodebuild -version | head -1)" = "Xcode 27.0"
+          if ! grep -Fxq 'Xcode 27.2' "$IOS_EVIDENCE_DIR/xcode-version.txt"; then
+            echo "::error::Expected Xcode 27.2 at $DEVELOPER_DIR."
+            exit 1
+          fi
           xcrun simctl list runtimes | tee "$IOS_EVIDENCE_DIR/simulator-runtimes.txt" | grep -F 'iOS 27.0'
           xcrun simctl list devicetypes | tee "$IOS_EVIDENCE_DIR/simulator-device-types.txt"
           test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
@@ -602,6 +605,8 @@ jobs:
             com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
             com.apple.CoreSimulator.SimRuntime.iOS-27-0 > "$IOS_JOB_PATH/simulator-id.txt"
           cp "$IOS_JOB_PATH/simulator-id.txt" "$IOS_EVIDENCE_DIR/simulator-id.txt"
+          simulator_id="$(cat "$IOS_JOB_PATH/simulator-id.txt")"
+          xcrun simctl list devices available | tee "$IOS_EVIDENCE_DIR/simulator-devices.txt" | grep -F "$simulator_id"
       - name: Run the complete iOS XCTest suite
         run: |
           set -euo pipefail
