@@ -6,7 +6,11 @@ on:
     paths:
       - "packages/ios/**"
       - ".github/workflows/apple-client-tests.yml"
-      - ".github/workflows/release-tightbeam.yml"
+      - "integrations/tightbeam/skills/surf-ace/SKILL.md"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

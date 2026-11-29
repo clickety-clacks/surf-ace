@@ -1,6 +1,7 @@
 name: Release tooling tests
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -14,6 +15,10 @@ on:
       - "rust-toolchain.toml"
       - "packages/cli/**"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -22,10 +27,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Check out the pull request
+      - name: Check out exact qualification source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Install the pinned Node toolchain
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -45,7 +50,7 @@ jobs:
     env:
       NODE_VERSION: 24.3.0
       PNPM_VERSION: 10.15.1
-      PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha }}
+      PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       # Naming inputs for qualification only. No Git refs are created or used.
       PRODUCT_VERSION: "0.2.11"
       PRODUCT_TAG: surf-ace-v0.2.11-r1
@@ -57,13 +62,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Check out tooling at the pull request head
+      - name: Check out tooling at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: tooling
           ref: ${{ env.PRODUCT_COMMIT }}
           persist-credentials: false
-      - name: Check out product at the pull request head
+      - name: Check out product at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: source
@@ -121,21 +126,21 @@ jobs:
       NODE_VERSION: 24.3.0
       PNPM_VERSION: 10.15.1
       POSTGRES_VERSION: "16"
-      PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha }}
-      TOOLING_COMMIT: ${{ github.event.pull_request.head.sha }}
+      PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      TOOLING_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       # Naming inputs for qualification only. No Git refs are created or used.
       PRODUCT_VERSION: "0.2.11"
       PRODUCT_TAG: surf-ace-v0.2.11-r1
       TOOLING_TAG: surf-ace-release-tooling-v0.2.11-r1
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out tooling at the pull request head
+      - name: Check out tooling at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: tooling
           ref: ${{ env.PRODUCT_COMMIT }}
           persist-credentials: false
-      - name: Check out a fresh product tree at the pull request head
+      - name: Check out a fresh product tree at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: source
@@ -162,24 +167,26 @@ jobs:
 
 
   package-macos:
+    # Native packaging and cross-platform CLI parity are release candidate checks.
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref_name, 'surf-ace-v')
     runs-on: xcode-27
     strategy:
       fail-fast: false
       matrix:
         lane: [build-a, build-b]
     env:
-      PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha }}
+      PRODUCT_COMMIT: ${{ github.sha }}
       # Naming inputs for qualification only. No Git refs are created or used.
       PRODUCT_TAG: surf-ace-v0.2.11-r1
       TOOLING_TAG: surf-ace-release-tooling-v0.2.11-r1
     steps:
-      - name: Check out tooling at the pull request head
+      - name: Check out tooling at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: tooling
           ref: ${{ env.PRODUCT_COMMIT }}
           persist-credentials: false
-      - name: Check out product at the pull request head
+      - name: Check out product at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: source
@@ -232,10 +239,10 @@ jobs:
     needs: [package-macos, package-linux]
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out tooling at the pull request head
+      - name: Check out tooling at the selected commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Pin Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
