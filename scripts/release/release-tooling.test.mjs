@@ -3234,6 +3234,11 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
   const aggregateCompareStart = workflow.indexOf("  compare-six-file-warning:\n");
   const linuxCompareJob = workflow.slice(linuxCompareStart, macosCompareStart);
   const macosCompareJob = workflow.slice(macosCompareStart, aggregateCompareStart);
+  assert.match(macosCompareJob, /needs: \[build-linux, build-macos, guard\]/);
+  assert.match(macosCompareJob, /tightbeam-cli-help-linux-build-a/);
+  assert.match(macosCompareJob, /for lane in linux-build-b macos-build-a macos-build-b/);
+  assert.match(macosCompareJob, /diff -u linux-commands\.json lane-commands\.json/);
+  assert.match(macosCompareJob, /COMPARE_OUTCOME: \$\{\{ steps\.compare_assets\.outcome \}\}/);
   for (const name of TIGHTBEAM_PLATFORM_ASSETS.linux) {
     assert.ok(linuxCompareJob.includes(name.replace(TIGHTBEAM.version, "${PRODUCT_VERSION}")));
   }

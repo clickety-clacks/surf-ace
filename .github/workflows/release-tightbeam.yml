@@ -200,6 +200,20 @@ jobs:
             printf 'The shared skill asset was unavailable or could not be verified; qualified Linux assets remain eligible.\n' \
               >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Capture the packaged linux CLI command surface
+        run: |
+          set -euo pipefail
+          unpacked="$(mktemp -d "$RUNNER_TEMP/surf-ace-cli.XXXXXXXX")"
+          trap 'rm -rf -- "$unpacked"' EXIT
+          tar -xzf "build/release/tightbeam/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz" -C "$unpacked"
+          "$unpacked/surf-ace-cli/bin/surf-ace" --help > build/cli-help.json
+      - name: Retain the packaged CLI command surface
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tightbeam-cli-help-linux-${{ matrix.lane }}
+          path: build/cli-help.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Retain deterministic Linux assets and optional shared skill
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -527,6 +541,20 @@ jobs:
             --source-tag "${PRODUCT_TAG}" \
             --source-commit "${PRODUCT_COMMIT}" \
             --version "${PRODUCT_VERSION}"
+      - name: Capture the packaged macos CLI command surface
+        run: |
+          set -euo pipefail
+          unpacked="$(mktemp -d "$RUNNER_TEMP/surf-ace-cli.XXXXXXXX")"
+          trap 'rm -rf -- "$unpacked"' EXIT
+          tar -xzf "build/release/tightbeam/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz" -C "$unpacked"
+          "$unpacked/surf-ace-cli/bin/surf-ace" --help > build/cli-help.json
+      - name: Retain the packaged CLI command surface
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tightbeam-cli-help-macos-${{ matrix.lane }}
+          path: build/cli-help.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Retain deterministic macOS assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -977,7 +1005,7 @@ jobs:
 
   compare-macos:
     if: ${{ always() && needs.guard.result == 'success' }}
-    needs: [build-macos, guard]
+    needs: [build-linux, build-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
@@ -1000,9 +1028,16 @@ jobs:
           pattern: tightbeam-macos-build-*
           merge-multiple: false
           path: build/downloads
-      - name: Compare reproducible macOS assets
+      - name: Download the packaged CLI command surfaces
+        if: needs.build-linux.result == 'success' && needs.build-macos.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: tightbeam-cli-help-*
+          merge-multiple: false
+          path: build/cli-help
+      - name: Compare reproducible macOS assets and packaged CLI command surfaces
         id: compare_assets
-        if: needs.build-macos.result == 'success'
+        if: needs.build-linux.result == 'success' && needs.build-macos.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1023,11 +1058,21 @@ jobs:
             --build-b build-b \
             --files surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip \
             > macos-byte-comparison.json
+          command_surface() {
+            jq -ceS '.result.commands | select(type == "array" and length > 0) | sort_by(.name)' "$1"
+          }
+          command_surface build/cli-help/tightbeam-cli-help-linux-build-a/cli-help.json > linux-commands.json
+          for lane in linux-build-b macos-build-a macos-build-b; do
+            command_surface "build/cli-help/tightbeam-cli-help-${lane}/cli-help.json" > lane-commands.json
+            printf 'Comparing packaged CLI command surface for %s\n' "$lane"
+            diff -u linux-commands.json lane-commands.json
+          done
       - name: Report macOS comparison gate
         id: finalize
         if: always()
         env:
           BUILD_RESULT: ${{ needs.build-macos.result }}
+          LINUX_BUILD_RESULT: ${{ needs.build-linux.result }}
           DOWNLOAD_OUTCOME: ${{ steps.download-macos-lanes.outcome }}
           COMPARE_OUTCOME: ${{ steps.compare_assets.outcome }}
         shell: bash
@@ -1036,15 +1081,18 @@ jobs:
           if [[ "${BUILD_RESULT}" != "success" ]]; then
             gate_state=unavailable
             printf '::warning::macOS assets were not eligible because the macOS build and tests did not complete successfully.\n'
+          elif [[ "$LINUX_BUILD_RESULT" != success ]]; then
+            gate_state=unavailable
+            printf '::warning::The Linux packaged CLI is unavailable for command-surface comparison; macOS assets were withheld.\n'
           elif [[ "${DOWNLOAD_OUTCOME}" != "success" ]]; then
             gate_state=unavailable
             printf '::warning::macOS build artifacts were unavailable for the platform comparison; macOS assets were withheld.\n'
           elif [[ "${COMPARE_OUTCOME}" == "success" ]]; then
             gate_state=passed
-            printf 'macOS build-lane comparison passed.\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'macOS build-lane and packaged CLI command-surface comparisons passed.\n' >> "$GITHUB_STEP_SUMMARY"
           else
             gate_state=failed
-            printf '::warning::macOS assets were withheld because their platform comparison did not pass.\n'
+            printf '::warning::macOS assets were withheld because the reproducibility or packaged CLI command-surface comparison did not pass.\n'
           fi
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
