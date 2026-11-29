@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "packages/ios/**"
+      - "packages/protocol/vectors/authority-conformance.json"
       - ".github/workflows/apple-client-tests.yml"
       - "integrations/tightbeam/skills/surf-ace/SKILL.md"
 

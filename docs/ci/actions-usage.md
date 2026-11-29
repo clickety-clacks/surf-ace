@@ -30,12 +30,9 @@ the release owner before starting it. Use the same report with a prior year and
 month to compare usage. A permissions error means the report is unavailable.
 Ask someone who already has billing read access for the figures.
 
-PR release-tooling checks run on Linux. For each exact release candidate, run
-**Release tooling tests** by dispatching it from the candidate's immutable
-`surf-ace-v…` product tag after checking capacity. Confirm that both macOS
-packaging jobs and **compare-macos** ran and passed. They verify macOS archive
-reproducibility and public CLI command parity with Linux. The standalone release
-workflow retains its own publication gates.
+PR release-tooling checks run on Linux. The standalone release workflow checks
+macOS archive reproducibility and compares public CLI command surfaces from the
+packaged Linux and macOS binaries before publication.
 
 For investigation, GitHub Actions run history can break down completed job
 runtime by workflow, job and runner label. Include every run attempt and time
