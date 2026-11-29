@@ -550,7 +550,6 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
       IOS_JOB_PATH: ios-test-work/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
       IOS_EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
-      RESULT_BUNDLE: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}/native-tests.xcresult
     strategy:
       fail-fast: false
       matrix:
@@ -612,18 +611,19 @@ jobs:
           set -euo pipefail
           cd "$IOS_JOB_PATH"
           simulator_id="$(cat simulator-id.txt)"
+          result_bundle="../../${IOS_EVIDENCE_DIR#"$GITHUB_WORKSPACE/"}/native-tests.xcresult"
           command=(
             xcodebuild test \
             -project source/packages/ios/SurfAce.xcodeproj \
             -scheme SurfAce \
             -configuration Release \
-            -derivedDataPath "$PWD/DerivedData" \
+            -derivedDataPath ./DerivedData \
             ENABLE_TESTABILITY=YES \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 180 \
             -destination "platform=iOS Simulator,id=$simulator_id" \
-            -resultBundlePath "$RESULT_BUNDLE"
+            -resultBundlePath "$result_bundle"
           )
           printf '%q ' "${command[@]}" > "$IOS_EVIDENCE_DIR/xcodebuild-command.txt"
           printf '\n' >> "$IOS_EVIDENCE_DIR/xcodebuild-command.txt"
@@ -681,6 +681,7 @@ jobs:
       state: ${{ steps.summarize.outputs.state }}
       build_a: ${{ steps.summarize.outputs.build_a }}
       build_b: ${{ steps.summarize.outputs.build_b }}
+      provenance: ${{ steps.summarize.outputs.provenance }}
     runs-on: ubuntu-24.04
     steps:
       - name: Download iOS XCTest evidence when available
@@ -719,14 +720,29 @@ jobs:
           elif [[ "$build_a" != passed || "$build_b" != passed ]]; then
             state=unavailable
           fi
-          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
           printf 'build_a=%s\n' "$build_a" >> "$GITHUB_OUTPUT"
           printf 'build_b=%s\n' "$build_b" >> "$GITHUB_OUTPUT"
           printf 'iOS XCTest lanes: build-a=%s; build-b=%s.\n' "$build_a" "$build_b" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$state" != passed ]]; then
+            printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
             printf '::error::The release requires both iOS XCTest lanes to pass (result: %s).\n' "$state"
             exit 1
           fi
+          lane_provenance() {
+            local dir="$EVIDENCE_DIR/surf-ace-ios-xctest-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$1"
+            jq -cn \
+              --rawfile xcode "$dir/xcode-version.txt" \
+              --rawfile simulator "$dir/simulator-id.txt" \
+              --rawfile command "$dir/xcodebuild-command.txt" '
+                {xcode: ($xcode | rtrimstr("\n")),
+                 simulatorUUID: ($simulator | rtrimstr("\n")),
+                 command: ($command | sub("[[:space:]]+$"; ""))}
+              '
+          }
+          a="$(lane_provenance build-a)"
+          b="$(lane_provenance build-b)"
+          provenance="$(jq -cn --argjson a "$a" --argjson b "$b" '{"build-a": $a, "build-b": $b}')"
+          printf 'provenance=%s\nstate=%s\n' "$provenance" "$state" >> "$GITHUB_OUTPUT"
 
   retain-macos-job-logs:
     if: always()
@@ -1682,6 +1698,7 @@ jobs:
       - name: Assemble final manifest and exact SHA256SUMS
         env:
           SURF_ACE_RELEASE_COMPONENT: manifest
+          IOS_XCTEST_PROVENANCE: ${{ needs.summarize-ios-tests.outputs.provenance }}
           COMPONENTS: ${{ steps.select.outputs.components }}
         run: |
           set -euo pipefail
