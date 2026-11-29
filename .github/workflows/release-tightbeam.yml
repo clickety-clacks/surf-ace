@@ -541,18 +541,21 @@ jobs:
         run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling" "${GITHUB_WORKSPACE}/build"
 
   # The desktop/Linux release graph is independent of the iOS test result.
-  compile-ios-tests:
-    name: Build iOS XCTest (${{ matrix.lane }})
+  test-ios:
+    name: iOS XCTest (${{ matrix.lane }})
     needs: guard
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
-      PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
-      IOS_EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}-build
+      DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
+      IOS_JOB_PATH: ios-test-work/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+      IOS_EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
+      RESULT_BUNDLE: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}/native-tests.xcresult
     strategy:
       fail-fast: false
       matrix:
         lane: [build-a, build-b]
-    runs-on: xcode-27
+    runs-on: [self-hosted, macOS, ARM64, surf-ace-ios]
     defaults:
       run:
         shell: bash
@@ -562,23 +565,27 @@ jobs:
       - name: Check out immutable tooling
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          path: tooling
+          path: ${{ env.IOS_JOB_PATH }}/tooling
           persist-credentials: false
           ref: ${{ env.TOOLING_TAG }}
       - name: Check out immutable product source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          path: source
+          path: ${{ env.IOS_JOB_PATH }}/source
           persist-credentials: false
           ref: ${{ env.PRODUCT_TAG }}
       - name: Select Xcode and verify exact source and simulator
         run: |
           set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_27.0.0.app
+          if [[ ! -x "$DEVELOPER_DIR/usr/bin/xcodebuild" ]]; then
+            echo "::error::Pinned Xcode 27.0 is missing at $DEVELOPER_DIR."
+            exit 1
+          fi
+          cd "$IOS_JOB_PATH"
           xcodebuild -version | tee "$IOS_EVIDENCE_DIR/xcode-version.txt"
           test "$(xcodebuild -version | head -1)" = "Xcode 27.0"
           xcrun simctl list runtimes | tee "$IOS_EVIDENCE_DIR/simulator-runtimes.txt" | grep -F 'iOS 27.0'
-          xcrun simctl list devices available | tee "$IOS_EVIDENCE_DIR/simulator-devices.txt" | grep -F 'iPad Pro 13-inch (M5)'
+          xcrun simctl list devicetypes | tee "$IOS_EVIDENCE_DIR/simulator-device-types.txt"
           test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
           test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
           {
@@ -588,132 +595,31 @@ jobs:
             printf 'product_commit=%s\n' "$(git -C source rev-parse HEAD)"
             printf 'product_tree=%s\n' "$(git -C source rev-parse 'HEAD^{tree}')"
           } > "$IOS_EVIDENCE_DIR/source-tooling-identity.txt"
-      - name: Build iOS tests once for this lane
+      - name: Create a clean job-owned iPad simulator
         run: |
           set -euo pipefail
-          xcodebuild build-for-testing \
+          xcrun simctl create "Surf Ace XCTest $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.lane }}" \
+            com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
+            com.apple.CoreSimulator.SimRuntime.iOS-27-0 > "$IOS_JOB_PATH/simulator-id.txt"
+          cp "$IOS_JOB_PATH/simulator-id.txt" "$IOS_EVIDENCE_DIR/simulator-id.txt"
+      - name: Run the complete iOS XCTest suite
+        run: |
+          set -euo pipefail
+          cd "$IOS_JOB_PATH"
+          simulator_id="$(cat simulator-id.txt)"
+          command=(
+            xcodebuild test \
             -project source/packages/ios/SurfAce.xcodeproj \
             -scheme SurfAce \
             -configuration Release \
-            -derivedDataPath "$RUNNER_TEMP/ios-tests" \
+            -derivedDataPath "$PWD/DerivedData" \
             ENABLE_TESTABILITY=YES \
             -parallel-testing-enabled NO \
-            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
-            2>&1 | tee "$IOS_EVIDENCE_DIR/xcodebuild.log"
-          tar -czf "$RUNNER_TEMP/ios-test-products.tar.gz" -C "$RUNNER_TEMP/ios-tests/Build/Products" .
-      - name: Verify checked-out source and tooling remain unchanged
-        if: always()
-        run: |
-          set -euo pipefail
-          test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
-          test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
-          git -C tooling diff --exit-code HEAD -- .
-          git -C tooling diff --cached --exit-code HEAD -- .
-          git -C source diff --exit-code HEAD -- .
-          git -C source diff --cached --exit-code HEAD -- .
-      - name: Upload test products for this lane
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: surf-ace-ios-products-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
-          path: ${{ runner.temp }}/ios-test-products.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-      - name: Retain iOS XCTest build evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: surf-ace-ios-build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
-          path: ${{ env.IOS_EVIDENCE_DIR }}/
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 30
-      - name: Remove job-owned checkout paths
-        if: always()
-        run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling"
-
-  test-ios:
-    name: iOS XCTest (${{ matrix.lane }}, shard ${{ matrix.shard }})
-    needs: [guard, compile-ios-tests]
-    env:
-      PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
-      SHARD: ${{ matrix.shard }}
-      PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
-      IOS_EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}-${{ matrix.shard }}
-      RESULT_BUNDLE: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}-${{ matrix.shard }}/native-tests.xcresult
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [build-a, build-b]
-        shard: [1, 2, 3]
-    runs-on: xcode-27
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Prepare run-isolated iOS test evidence
-        run: mkdir -p "$IOS_EVIDENCE_DIR"
-      - name: Check out immutable tooling
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          path: tooling
-          persist-credentials: false
-          ref: ${{ env.TOOLING_TAG }}
-      - name: Check out immutable product source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          path: source
-          persist-credentials: false
-          ref: ${{ env.PRODUCT_TAG }}
-      - name: Select Xcode and verify exact source and simulator
-        run: |
-          set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_27.0.0.app
-          xcodebuild -version | tee "$IOS_EVIDENCE_DIR/xcode-version.txt"
-          test "$(xcodebuild -version | head -1)" = "Xcode 27.0"
-          xcrun simctl list runtimes | tee "$IOS_EVIDENCE_DIR/simulator-runtimes.txt" | grep -F 'iOS 27.0'
-          xcrun simctl list devices available | tee "$IOS_EVIDENCE_DIR/simulator-devices.txt" | grep -F 'iPad Pro 13-inch (M5)'
-          test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
-          test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
-          {
-            printf 'tooling_commit=%s\n' "$(git -C tooling rev-parse HEAD)"
-            printf 'tooling_tree=%s\n' "$(git -C tooling rev-parse 'HEAD^{tree}')"
-            printf 'product_tag=%s\n' "${PRODUCT_TAG}"
-            printf 'product_commit=%s\n' "$(git -C source rev-parse HEAD)"
-            printf 'product_tree=%s\n' "$(git -C source rev-parse 'HEAD^{tree}')"
-          } > "$IOS_EVIDENCE_DIR/source-tooling-identity.txt"
-      - name: Download this lane's test products
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: surf-ace-ios-products-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
-          path: ${{ runner.temp }}
-      - name: Run the iOS XCTest shard
-        run: |
-          set -euo pipefail
-          mkdir "$RUNNER_TEMP/ios-test-products"
-          tar -xzf "$RUNNER_TEMP/ios-test-products.tar.gz" -C "$RUNNER_TEMP/ios-test-products"
-          runs=("$RUNNER_TEMP"/ios-test-products/*.xctestrun)
-          test "${#runs[@]}" = 1
-          test -f "${runs[0]}"
-          command=(
-            xcodebuild test-without-building
-            -xctestrun "${runs[0]}"
-            -parallel-testing-enabled NO
-            -test-timeouts-enabled YES
-            -default-test-execution-time-allowance 180
-            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0'
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 180 \
+            -destination "platform=iOS Simulator,id=$simulator_id" \
+            -resultBundlePath "$RESULT_BUNDLE"
           )
-          if [[ "$SHARD" == 1 ]]; then
-            "${command[@]}" -enumerate-tests -test-enumeration-format json \
-              -test-enumeration-output-path "$IOS_EVIDENCE_DIR/discovered-tests.json" \
-              2>&1 | tee "$IOS_EVIDENCE_DIR/xcodebuild-discovery.log"
-          fi
-          python3 tooling/scripts/release/ios-xctest-shards.py select "$SHARD" > "$IOS_EVIDENCE_DIR/selectors.txt"
-          selectors=()
-          while IFS= read -r selector; do
-            selectors+=("$selector")
-          done < "$IOS_EVIDENCE_DIR/selectors.txt"
-          test "${#selectors[@]}" -gt 0
-          command+=(-resultBundlePath "$RESULT_BUNDLE" "${selectors[@]}")
           printf '%q ' "${command[@]}" > "$IOS_EVIDENCE_DIR/xcodebuild-command.txt"
           printf '\n' >> "$IOS_EVIDENCE_DIR/xcodebuild-command.txt"
           set +e
@@ -734,6 +640,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          cd "$IOS_JOB_PATH"
           test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
           test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
           git -C tooling diff --exit-code HEAD -- .
@@ -744,14 +651,23 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: surf-ace-ios-xctest-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}-${{ matrix.shard }}
+          name: surf-ace-ios-xctest-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
           path: ${{ env.IOS_EVIDENCE_DIR }}/
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 30
-      - name: Remove job-owned checkout paths
+      - name: Delete the job simulator
         if: always()
-        run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling"
+        run: |
+          set -euo pipefail
+          if [[ -s "$IOS_JOB_PATH/simulator-id.txt" ]]; then
+            simulator_id="$(cat "$IOS_JOB_PATH/simulator-id.txt")"
+            xcrun simctl shutdown "$simulator_id" || true
+            xcrun simctl delete "$simulator_id"
+          fi
+      - name: Remove job-owned paths
+        if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/$IOS_JOB_PATH" "$IOS_EVIDENCE_DIR"
 
   summarize-ios-tests:
     if: ${{ always() && needs.guard.result == 'success' }}
@@ -762,44 +678,29 @@ jobs:
       build_b: ${{ steps.summarize.outputs.build_b }}
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out immutable tooling
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          path: tooling
-          persist-credentials: false
-          ref: ${{ env.TOOLING_TAG }}
       - name: Download iOS XCTest evidence when available
+        id: download-ios-evidence
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: surf-ace-ios-xctest-${{ github.run_id }}-${{ github.run_attempt }}-*
           merge-multiple: false
           path: ios-test-evidence
-      - name: Verify every XCTest ran in exactly one shard per lane
+      - name: Report both required iOS XCTest outcomes
         id: summarize
         if: always()
         shell: bash
         env:
-          MATRIX_RESULT: ${{ needs.test-ios.result }}
+          EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence
         run: |
           set -euo pipefail
-          test "$(git -C tooling rev-parse HEAD)" = "$GITHUB_SHA"
-          prefix="ios-test-evidence/surf-ace-ios-xctest-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-"
           lane_state() {
             local lane="$1"
-            local shard code_file
-            for shard in 1 2 3; do
-              code_file="${prefix}${lane}-${shard}/xcodebuild-exit-code.txt"
-              if [[ ! -f "$code_file" ]]; then
-                printf 'unavailable'
-                return
-              fi
-              if [[ "$(cat "$code_file")" != 0 ]]; then
-                printf 'failed'
-                return
-              fi
-            done
-            if python3 tooling/scripts/release/ios-xctest-shards.py verify "$lane" "$prefix" >&2; then
+            local code_file
+            code_file="$(find "$EVIDENCE_DIR" -type f -name xcodebuild-exit-code.txt -path "*-${lane}/*" -print -quit 2>/dev/null || true)"
+            if [[ -z "$code_file" ]]; then
+              printf 'unavailable'
+            elif [[ "$(tr -d '\r\n' < "$code_file")" == "0" ]]; then
               printf 'passed'
             else
               printf 'failed'
@@ -807,16 +708,18 @@ jobs:
           }
           build_a="$(lane_state build-a)"
           build_b="$(lane_state build-b)"
-          state=failed
-          if [[ "$MATRIX_RESULT" == success && "$build_a" == passed && "$build_b" == passed ]]; then
-            state=passed
+          state=passed
+          if [[ "$build_a" == failed || "$build_b" == failed ]]; then
+            state=failed
+          elif [[ "$build_a" != passed || "$build_b" != passed ]]; then
+            state=unavailable
           fi
           printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
           printf 'build_a=%s\n' "$build_a" >> "$GITHUB_OUTPUT"
           printf 'build_b=%s\n' "$build_b" >> "$GITHUB_OUTPUT"
           printf 'iOS XCTest lanes: build-a=%s; build-b=%s.\n' "$build_a" "$build_b" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$state" != passed ]]; then
-            printf '::error::The release requires every iOS XCTest shard and both coverage checks to pass.\n'
+            printf '::error::The release requires both iOS XCTest lanes to pass (result: %s).\n' "$state"
             exit 1
           fi
 
