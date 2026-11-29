@@ -498,6 +498,7 @@ export async function writeTightbeamManifest({
   sourceDir,
   outputDir,
   toolingCommit,
+  iosXCTest,
   skillSourceDir = toolingRoot,
   components = ["linux", "macos", "skill"],
 }) {
@@ -548,7 +549,16 @@ export async function writeTightbeamManifest({
     channel: TIGHTBEAM.channel,
     checksums: Object.fromEntries(assetDetails.map(({ name, sha256: digest }) => [name, digest])),
     components: selectedComponents,
-    commands: { build: TIGHTBEAM_BUILD_COMMANDS, tests: TIGHTBEAM_TEST_COMMANDS },
+    commands: {
+      build: TIGHTBEAM_BUILD_COMMANDS,
+      tests: iosXCTest
+        ? [
+          ...TIGHTBEAM_TEST_COMMANDS.filter((command) => !command.startsWith("xcodebuild test ")),
+          ...Object.values(iosXCTest).map(({ command }) => command),
+        ]
+        : TIGHTBEAM_TEST_COMMANDS,
+    },
+    ...(iosXCTest ? { iosXCTest } : {}),
     dependencyInventory: { cargo: cargoDependencies, node: nodeDependencies },
     formatVersion: 2,
     lockfiles: {
@@ -691,6 +701,9 @@ export async function buildTightbeamRelease(options) {
     skillSourceDir: toolingRoot,
     toolingCommit,
     components: options.components ?? ["linux", "macos", "skill"],
+    iosXCTest: process.env.IOS_XCTEST_PROVENANCE
+      ? JSON.parse(process.env.IOS_XCTEST_PROVENANCE)
+      : undefined,
   });
   return { ...manifest, outputDir, sourceCommit: options.sourceCommit, toolingCommit };
 }

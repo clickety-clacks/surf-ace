@@ -1388,13 +1388,27 @@ test("Tightbeam manifest assembles the six hosted assets including the exact ski
   }
   await copyTightbeamSkillAsset(toolingSkillDir, outputDir);
 
+  const iosXCTest = Object.fromEntries(["build-a", "build-b"].map((lane, index) => {
+    const simulatorUUID = `00000000-0000-4000-8000-00000000000${index + 1}`;
+    return [lane, {
+      xcode: "Xcode 27.2\nBuild version 27B52",
+      simulatorUUID,
+      command: `xcodebuild test -destination "platform=iOS Simulator,id=${simulatorUUID}"`,
+    }];
+  }));
   const result = await writeTightbeamManifest({
     outputDir,
     sourceDir: repository,
     skillSourceDir: toolingSkillDir,
     toolingCommit: "a".repeat(40),
+    iosXCTest,
   });
   const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
+  assert.equal(manifest.toolchains.xcode, "27.0");
+  assert.equal(manifest.toolchains.iosXcode, "27.2");
+  assert.deepEqual(manifest.iosXCTest, iosXCTest);
+  assert.deepEqual(manifest.commands.tests.filter((command) => command.startsWith("xcodebuild test ")),
+    Object.values(iosXCTest).map(({ command }) => command));
   assert.deepEqual(result.files, TIGHTBEAM_PUBLIC_FILES);
   assert.deepEqual(manifest.assets.map(({ name }) => name), TIGHTBEAM.assets);
   const migrationBytes = await fs.readFile(path.join(repository, "packages/allocator/sql/005_window_label_reuse.sql"));

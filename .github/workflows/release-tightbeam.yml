@@ -544,16 +544,17 @@ jobs:
   test-ios:
     name: iOS XCTest (${{ matrix.lane }})
     needs: guard
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
-      PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+      IOS_JOB_PATH: ios-test-work/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
       IOS_EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
-      RESULT_BUNDLE: ${{ github.workspace }}/ios-test-evidence/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}/native-tests.xcresult
     strategy:
       fail-fast: false
       matrix:
         lane: [build-a, build-b]
-    runs-on: xcode-27
+    runs-on: [self-hosted, macOS, ARM64, surf-ace-ios]
     defaults:
       run:
         shell: bash
@@ -563,23 +564,30 @@ jobs:
       - name: Check out immutable tooling
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          path: tooling
+          path: ${{ env.IOS_JOB_PATH }}/tooling
           persist-credentials: false
           ref: ${{ env.TOOLING_TAG }}
       - name: Check out immutable product source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          path: source
+          path: ${{ env.IOS_JOB_PATH }}/source
           persist-credentials: false
           ref: ${{ env.PRODUCT_TAG }}
       - name: Select Xcode and verify exact source and simulator
         run: |
           set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_27.0.0.app
+          if [[ ! -x "$DEVELOPER_DIR/usr/bin/xcodebuild" ]]; then
+            echo "::error::Pinned Xcode 27.2 is missing at $DEVELOPER_DIR."
+            exit 1
+          fi
+          cd "$IOS_JOB_PATH"
           xcodebuild -version | tee "$IOS_EVIDENCE_DIR/xcode-version.txt"
-          test "$(xcodebuild -version | head -1)" = "Xcode 27.0"
+          if ! grep -Fxq 'Xcode 27.2' "$IOS_EVIDENCE_DIR/xcode-version.txt"; then
+            echo "::error::Expected Xcode 27.2 at $DEVELOPER_DIR."
+            exit 1
+          fi
           xcrun simctl list runtimes | tee "$IOS_EVIDENCE_DIR/simulator-runtimes.txt" | grep -F 'iOS 27.0'
-          xcrun simctl list devices available | tee "$IOS_EVIDENCE_DIR/simulator-devices.txt" | grep -F 'iPad Pro 13-inch (M5)'
+          xcrun simctl list devicetypes | tee "$IOS_EVIDENCE_DIR/simulator-device-types.txt"
           test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
           test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
           {
@@ -589,23 +597,33 @@ jobs:
             printf 'product_commit=%s\n' "$(git -C source rev-parse HEAD)"
             printf 'product_tree=%s\n' "$(git -C source rev-parse 'HEAD^{tree}')"
           } > "$IOS_EVIDENCE_DIR/source-tooling-identity.txt"
-      - name: Run the complete iOS XCTest suite
-        id: ios-tests
-        # Bound the test step so the evidence upload can still run afterward.
-        timeout-minutes: 45
+      - name: Create a clean job-owned iPad simulator
         run: |
           set -euo pipefail
+          xcrun simctl create "Surf Ace XCTest $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.lane }}" \
+            com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
+            com.apple.CoreSimulator.SimRuntime.iOS-27-0 > "$IOS_JOB_PATH/simulator-id.txt"
+          cp "$IOS_JOB_PATH/simulator-id.txt" "$IOS_EVIDENCE_DIR/simulator-id.txt"
+          simulator_id="$(cat "$IOS_JOB_PATH/simulator-id.txt")"
+          xcrun simctl list devices available | tee "$IOS_EVIDENCE_DIR/simulator-devices.txt" | grep -F "$simulator_id"
+      - name: Run the complete iOS XCTest suite
+        run: |
+          set -euo pipefail
+          cd "$IOS_JOB_PATH"
+          simulator_id="$(cat simulator-id.txt)"
+          result_bundle="../../${IOS_EVIDENCE_DIR#"$GITHUB_WORKSPACE/"}/native-tests.xcresult"
           command=(
             xcodebuild test \
             -project source/packages/ios/SurfAce.xcodeproj \
             -scheme SurfAce \
             -configuration Release \
+            -derivedDataPath ./DerivedData \
             ENABLE_TESTABILITY=YES \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 180 \
-            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
-            -resultBundlePath "$RESULT_BUNDLE"
+            -destination "platform=iOS Simulator,id=$simulator_id" \
+            -resultBundlePath "$result_bundle"
           )
           printf '%q ' "${command[@]}" > "$IOS_EVIDENCE_DIR/xcodebuild-command.txt"
           printf '\n' >> "$IOS_EVIDENCE_DIR/xcodebuild-command.txt"
@@ -627,6 +645,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          cd "$IOS_JOB_PATH"
           test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
           test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
           git -C tooling diff --exit-code HEAD -- .
@@ -642,9 +661,18 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 30
-      - name: Remove job-owned checkout paths
+      - name: Delete the job simulator
         if: always()
-        run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling"
+        run: |
+          set -euo pipefail
+          if [[ -s "$IOS_JOB_PATH/simulator-id.txt" ]]; then
+            simulator_id="$(cat "$IOS_JOB_PATH/simulator-id.txt")"
+            xcrun simctl shutdown "$simulator_id" || true
+            xcrun simctl delete "$simulator_id"
+          fi
+      - name: Remove job-owned paths
+        if: always()
+        run: rm -rf -- "$GITHUB_WORKSPACE/$IOS_JOB_PATH" "$IOS_EVIDENCE_DIR"
 
   summarize-ios-tests:
     if: ${{ always() && needs.guard.result == 'success' }}
@@ -653,6 +681,7 @@ jobs:
       state: ${{ steps.summarize.outputs.state }}
       build_a: ${{ steps.summarize.outputs.build_a }}
       build_b: ${{ steps.summarize.outputs.build_b }}
+      provenance: ${{ steps.summarize.outputs.provenance }}
     runs-on: ubuntu-24.04
     steps:
       - name: Download iOS XCTest evidence when available
@@ -691,14 +720,29 @@ jobs:
           elif [[ "$build_a" != passed || "$build_b" != passed ]]; then
             state=unavailable
           fi
-          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
           printf 'build_a=%s\n' "$build_a" >> "$GITHUB_OUTPUT"
           printf 'build_b=%s\n' "$build_b" >> "$GITHUB_OUTPUT"
           printf 'iOS XCTest lanes: build-a=%s; build-b=%s.\n' "$build_a" "$build_b" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$state" != passed ]]; then
+            printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
             printf '::error::The release requires both iOS XCTest lanes to pass (result: %s).\n' "$state"
             exit 1
           fi
+          lane_provenance() {
+            local dir="$EVIDENCE_DIR/surf-ace-ios-xctest-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$1"
+            jq -cn \
+              --rawfile xcode "$dir/xcode-version.txt" \
+              --rawfile simulator "$dir/simulator-id.txt" \
+              --rawfile command "$dir/xcodebuild-command.txt" '
+                {xcode: ($xcode | rtrimstr("\n")),
+                 simulatorUUID: ($simulator | rtrimstr("\n")),
+                 command: ($command | sub("[[:space:]]+$"; ""))}
+              '
+          }
+          a="$(lane_provenance build-a)"
+          b="$(lane_provenance build-b)"
+          provenance="$(jq -cn --argjson a "$a" --argjson b "$b" '{"build-a": $a, "build-b": $b}')"
+          printf 'provenance=%s\nstate=%s\n' "$provenance" "$state" >> "$GITHUB_OUTPUT"
 
   retain-macos-job-logs:
     if: always()
@@ -1654,6 +1698,7 @@ jobs:
       - name: Assemble final manifest and exact SHA256SUMS
         env:
           SURF_ACE_RELEASE_COMPONENT: manifest
+          IOS_XCTEST_PROVENANCE: ${{ needs.summarize-ios-tests.outputs.provenance }}
           COMPONENTS: ${{ steps.select.outputs.components }}
         run: |
           set -euo pipefail

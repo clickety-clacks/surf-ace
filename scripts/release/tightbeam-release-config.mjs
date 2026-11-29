@@ -28,6 +28,7 @@ export const TOOLCHAINS = Object.freeze({
   linuxRustTarget: "x86_64-unknown-linux-gnu",
   macosRustTarget: "aarch64-apple-darwin",
   xcode: "27.0",
+  iosXcode: "27.2",
 });
 
 export const TIGHTBEAM = Object.freeze({
@@ -95,7 +96,7 @@ export const TIGHTBEAM_TEST_COMMANDS = Object.freeze([
   "pnpm --dir source --filter @surf-ace/protocol test",
   "cargo test --manifest-path source/packages/cli/Cargo.toml --locked",
   "pnpm --dir source --filter @surf-ace/electron test",
-  "xcodebuild test -project source/packages/ios/SurfAce.xcodeproj -scheme SurfAce -configuration Release ENABLE_TESTABILITY=YES -parallel-testing-enabled NO -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0'",
+  "xcodebuild test -project source/packages/ios/SurfAce.xcodeproj -scheme SurfAce -configuration Release -derivedDataPath ./DerivedData ENABLE_TESTABILITY=YES -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 -destination 'platform=iOS Simulator,id=$SIMULATOR_UUID' -resultBundlePath '$RESULT_BUNDLE'",
 ]);
 
 export const TIGHTBEAM_BUILD_COMMANDS = Object.freeze([
