@@ -50,7 +50,7 @@ env:
 
 jobs:
   guard:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     outputs:
       product_commit: ${{ steps.identity.outputs.product_commit }}
       product_version: ${{ steps.identity.outputs.product_version }}
@@ -59,6 +59,7 @@ jobs:
     steps:
       - name: Require exact manual tooling and immutable release tags
         id: identity
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}

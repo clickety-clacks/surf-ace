@@ -193,7 +193,7 @@ esac
   for (const { name, productTag, toolingTag, productCommit, workflowCommit, version } of tagCases) {
     const callsPath = path.join(temporaryDirectory, `gh-calls-${name}`);
     const outputPath = path.join(temporaryDirectory, `github-output-${name}`);
-    await execFileAsync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script], {
+    const runGuard = (overrides = {}) => execFileAsync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script], {
       env: {
         PATH: `${temporaryDirectory}:/usr/bin:/bin`,
         GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -212,12 +212,30 @@ esac
         TOOLING_TAG_INPUT: toolingTag,
         PRODUCT_TAG: productTag,
         TOOLING_TAG: toolingTag,
+        ...overrides,
       },
     });
+
+    await runGuard();
 
     assert.equal(await fs.readFile(outputPath, "utf8"), `product_commit=${productCommit}\nproduct_version=${version}\ntooling_version=${version}\nversion_name_mismatch=false\n`);
     const calls = await fs.readFile(callsPath, "utf8");
     assert.ok(calls.includes(`git/ref/tags/${toolingTag}`));
     assert.ok(calls.includes(`git/ref/tags/${productTag}`));
+    for (const overrides of [
+      { GITHUB_EVENT_NAME: "push" },
+      { GITHUB_REF_TYPE: "branch" },
+      { GITHUB_REF: `refs/tags/${productTag}` },
+      { PRODUCT_TAG_INPUT: "invalid-product-tag" },
+      { TOOLING_TAG_INPUT: "invalid-tooling-tag" },
+      { PRODUCT_COMMIT_INPUT: "not-a-full-sha" },
+      { EXPECTED_PRODUCT_SHA: workflowCommit },
+      { EXPECTED_WORKFLOW_SHA: productCommit },
+    ]) {
+      await fs.rm(outputPath, { force: true });
+      await assert.rejects(runGuard(overrides), { code: 1 });
+      await assert.rejects(fs.access(outputPath), { code: "ENOENT" });
+    }
+
   }
 });
