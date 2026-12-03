@@ -183,8 +183,14 @@ test("the release guard accepts stable and RC tags with distinct product and too
 set -euo pipefail
 printf '%s\\n' "$*" >> "$GH_API_CALLS"
 case "$*" in
-  *"git/ref/tags/$EXPECTED_TOOLING_TAG"*) printf 'commit %s\\n' "$EXPECTED_WORKFLOW_SHA" ;;
-  *"git/ref/tags/$EXPECTED_PRODUCT_TAG"*) printf 'commit %s\\n' "$EXPECTED_PRODUCT_SHA" ;;
+  *"git/ref/tags/$EXPECTED_TOOLING_TAG"*) printf '%s %s\\n' "$TOOLING_OBJECT_TYPE" "$EXPECTED_WORKFLOW_SHA" ;;
+  *"git/ref/tags/$EXPECTED_PRODUCT_TAG"*)
+    if [[ "$PRODUCT_ANNOTATED" == yes ]]; then
+      printf 'tag %s\\n' "$ANNOTATED_TAG_SHA"
+    else
+      printf '%s %s\\n' "$PRODUCT_OBJECT_TYPE" "$EXPECTED_PRODUCT_SHA"
+    fi ;;
+  *"git/tags/$ANNOTATED_TAG_SHA"*) printf '%s %s\\n' "$PRODUCT_OBJECT_TYPE" "$EXPECTED_PRODUCT_SHA" ;;
   *) echo "unexpected_gh_api_request:$*" >&2; exit 3 ;;
 esac
 `);
@@ -207,6 +213,10 @@ esac
         EXPECTED_PRODUCT_TAG: productTag,
         EXPECTED_WORKFLOW_SHA: workflowCommit,
         EXPECTED_PRODUCT_SHA: productCommit,
+        TOOLING_OBJECT_TYPE: "commit",
+        PRODUCT_OBJECT_TYPE: "commit",
+        PRODUCT_ANNOTATED: "no",
+        ANNOTATED_TAG_SHA: "d".repeat(40),
         PRODUCT_COMMIT_INPUT: productCommit,
         PRODUCT_TAG_INPUT: productTag,
         TOOLING_TAG_INPUT: toolingTag,
@@ -222,6 +232,12 @@ esac
     const calls = await fs.readFile(callsPath, "utf8");
     assert.ok(calls.includes(`git/ref/tags/${toolingTag}`));
     assert.ok(calls.includes(`git/ref/tags/${productTag}`));
+    await fs.rm(outputPath);
+    await runGuard({ PRODUCT_ANNOTATED: "yes" });
+    assert.equal(await fs.readFile(outputPath, "utf8"),
+      `product_commit=${productCommit}\nproduct_version=${version}\ntooling_version=${version}\nversion_name_mismatch=false\n`);
+    assert.match(await fs.readFile(callsPath, "utf8"), /git\/tags\/d{40}/);
+
     for (const overrides of [
       { GITHUB_EVENT_NAME: "push" },
       { GITHUB_REF_TYPE: "branch" },
@@ -231,6 +247,9 @@ esac
       { PRODUCT_COMMIT_INPUT: "not-a-full-sha" },
       { EXPECTED_PRODUCT_SHA: workflowCommit },
       { EXPECTED_WORKFLOW_SHA: productCommit },
+      { TOOLING_OBJECT_TYPE: "blob" },
+      { PRODUCT_OBJECT_TYPE: "tree" },
+      { PRODUCT_ANNOTATED: "yes", PRODUCT_OBJECT_TYPE: "blob" },
     ]) {
       await fs.rm(outputPath, { force: true });
       await assert.rejects(runGuard(overrides), { code: 1 });

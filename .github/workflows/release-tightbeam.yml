@@ -96,7 +96,7 @@ jobs:
           $(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object_sha}" --jq '.object.type + " " + .object.sha')
           EOF
             done
-            test "${object_type}" = commit
+            test "${object_type}" = commit || return 1
             printf '%s\n' "${object_sha}"
           }
           test "${GITHUB_EVENT_NAME}" = workflow_dispatch
