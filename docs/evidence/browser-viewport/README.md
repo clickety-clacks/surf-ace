@@ -20,7 +20,7 @@ to advance Chromium's guest visual properties. Navigation mismatch retries also
 request a frame. The ineffective CSS resize pulse and synthetic guest resize
 event are removed. No URL-specific behavior or viewport emulation is used.
 
-The Linux desktop run passed the local simple page and https://kora.fun/ through
+Both the Linux and macOS desktop runs passed the local simple page and https://kora.fun/ through
 all operations. The test reads matching guest dimensions before requesting its
 external evidence screenshot, so the evidence capture is not what repairs the
 size. The simple page additionally requires a painted marker at its resized
@@ -32,10 +32,21 @@ were excluded on the test host because Xvfb is unavailable. The 66 focused
 renderer sizing and DOM checks passed separately. These checks cover pane
 split/resize/close behavior and browser URL materialization from DESIGN.md.
 
-macOS resize and occluded-capture proof remains pending an available admitted
-Mac test slot. This Linux evidence does not establish that the original macOS
-incident has the same native cause. No deployed client was operated.
+macOS resize and the normal native capture path passed the same simple and modern
+site sequence, including URL apply while hidden. A plain Chromium reference
+calibrates marker colors so platform color management does not invalidate the
+pixel comparison. `macos-results.json` contains that run's dimensions.
+
+A separate fully occluded-window capture variant was prepared, but the Mac test
+slot was occupied before it could run. That case remains unverified. The exact
+native cause of the original macOS incident is not independently established by
+the Linux control; no deployed client was operated.
 
 ![Simple page after sibling close, including the right-edge marker](simple-after-close.png)
 
 ![Modern site after window resize](modern-after-resize.png)
+
+
+![macOS simple page after sibling close](macos-simple-after-close.png)
+
+![macOS modern site after window resize](macos-modern-after-resize.png)

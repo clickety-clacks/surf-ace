@@ -33,8 +33,8 @@ The fixture checks `target.apply` readback while hidden, a five-to-one split and
 sibling close before navigation, the 0.85 host transform, subsequent split/close
 and window resizing, and retained guest/document identity. It saves host/guest
 sizes and embedder captures of a simple page and the optional external site.
-Captures are taken after showing the window; hidden/occluded macOS capture
-behavior needs separate verification. External-site availability can affect the
+Captures are taken after showing the window. macOS normal native capture and
+hidden URL apply are verified; fully occluded capture needs separate verification. External-site availability can affect the
 optional case.
 
 Browser pane sizing requests a composed frame after changing a ready guest's host

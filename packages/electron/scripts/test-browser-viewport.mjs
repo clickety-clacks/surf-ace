@@ -260,6 +260,37 @@ async function run() {
     const state = () => request("panes.list", { surfaceId });
     let listed = await state();
     const paneId = listed.panes[0].paneId;
+    // Calibrate the marker through the same native browser engine and capture
+    // pipeline: display color profiles can change raw RGB values on macOS.
+    const reference = new BrowserWindow({
+      width: 200,
+      height: 160,
+      show: false,
+      webPreferences: { backgroundThrottling: false },
+    });
+    let markerReference;
+    try {
+      await reference.loadURL(
+        "data:text/html,<style>html,body{margin:0;background:%23d04080}</style>",
+      );
+      reference.showInactive();
+      markerReference = await until(async () => {
+        const sample = await reference.capturePage({
+          x: 20,
+          y: 20,
+          width: 8,
+          height: 8,
+        });
+        const color = referencePixel(sample, 4, 4);
+        return (
+          Math.max(...color.slice(0, 3)) - Math.min(...color.slice(0, 3)) >
+            50 && color
+        );
+      }, "native marker reference");
+      console.log("MARKER_REFERENCE=" + JSON.stringify(markerReference));
+    } finally {
+      reference.destroy();
+    }
     async function check(stage) {
       console.log(
         "FRAME_STATUS=" +
@@ -331,13 +362,8 @@ async function run() {
             marker.x - crop.x,
             marker.y - crop.y,
           );
-          markerPainted = [
-            [128, 64, 208, 255],
-            [208, 64, 128, 255],
-          ].some((expected) =>
-            expected.every(
-              (channel, index) => Math.abs(channel - observed[index]) <= 3,
-            ),
+          markerPainted = markerReference.every(
+            (channel, index) => Math.abs(channel - observed[index]) <= 3,
           );
           if (!markerPainted)
             console.log(
