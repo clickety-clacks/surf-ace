@@ -2817,6 +2817,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             url: pendingBrowserNavigationURL
         )
         currentEntry = entry
+        applyWebCanvas()
         layoutWebViewport()
         reportBrowserNavigationStateIfNeeded()
         pendingViewportRestore = nil
@@ -2910,6 +2911,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         )
         return await withCheckedContinuation { continuation in
             currentEntry = entry
+            applyWebCanvas()
             reportBrowserNavigationStateIfNeeded()
             pendingViewportRestore = nil
             pendingBrowserNavigation = continuation
@@ -3408,6 +3410,17 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         let resolvedURL = url ?? pendingBrowserNavigationURL ?? ""
         pendingBrowserNavigationURL = nil
         continuation.resume(returning: SurfAceBrowserNavigationResult(errorMessage: errorMessage, errorDomain: errorDomain, errorCode: errorCode, status: status, url: resolvedURL))
+    }
+
+    private func applyWebCanvas() {
+        // Let WebKit paint the browser canvas, including the page's color-scheme.
+        // Generated presentations retain their transparent pane composition.
+        switch currentEntry?.payload {
+        case .html, .browserURL:
+            webView.isOpaque = true
+        default:
+            webView.isOpaque = false
+        }
     }
 
     private func showWebView() {

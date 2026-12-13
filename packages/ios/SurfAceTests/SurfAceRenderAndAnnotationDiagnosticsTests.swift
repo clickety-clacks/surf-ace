@@ -3,6 +3,7 @@ import PencilKit
 import SwiftUI
 import UIKit
 import XCTest
+import WebKit
 @testable import SurfAce
 
 private func annotationDrawingData(strokeCount: Int) -> Data {
@@ -2044,5 +2045,85 @@ private enum LegacySurfAceLocklessUIProjection {
             object["strokesById"] = annotations["strokesById"] ?? .object([:])
         }
         return .object(object)
+    }
+}
+
+// Rendering acceptance: real WebKit content in the production pane host, with
+// the unmodified browser canvas as the reference. No registry or user panes.
+@MainActor
+final class SurfAceWebCanvasRenderingTests: XCTestCase {
+    func testBrowserCanvasMatchesWebKit() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let host = SurfAceSurfaceHostView(frame: window.bounds)
+        controller.view.addSubview(host)
+        host.setContentScale(1 / 0.85)
+        let web = try XCTUnwrap(host.subviews.compactMap { $0 as? WKWebView }.first)
+        let reference = WKWebView(frame: window.bounds)
+        let plain = "<!doctype html><html><head><meta name='viewport' content='width=device-width'></head><body><h1>Ordinary document</h1><p>Dark text with no author background.</p></body></html>"
+        let dark = "<!doctype html><html><head><meta name='viewport' content='width=device-width'><style>:root { color-scheme: dark; }</style></head><body><h1>Dark canvas</h1><p>No author background.</p></body></html>"
+        var pages: [(String, String, Bool)] = [("plain", plain, false), ("dark-scheme", dark, false),
+            ("standard-site", "https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html", true)]
+        if let url = ProcessInfo.processInfo.environment["SURF_ACE_CANVAS_ACCEPTANCE_URL"] {
+            pages.append(("sign-in", url, true))
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            window.overrideUserInterfaceStyle = style
+            for (name, value, isURL) in pages {
+                let label = "\(style == .dark ? "dark" : "light")-\(name)"
+                reference.removeFromSuperview()
+                host.isHidden = false
+                let payload: SurfAceFramePayload = isURL ? .browserURL(url: value, allowedSnapshotFallback: nil, fallbackSnapshotTargetId: nil) : .html(html: value, baseURL: nil)
+                let entry = isURL ? SurfAcePaneEntry.browserURL(targetId: label, targetEpoch: 1, url: value) : SurfAcePaneEntry.from(frame: SurfAceFrame(contentId: label, revision: 1,
+                    contentType: .html, payload: payload,
+                    reloadSource: nil, title: label, scrollable: true, interactive: true))
+                if isURL {
+                    let result = await host.renderBrowserURL(entry: entry)
+                    XCTAssertEqual(result.status, "applied", "\(label): \(String(describing: result.errorMessage))")
+                } else {
+                    host.render(entry: entry, restoreViewport: nil)
+                    _ = await host.fetchSnapshotMetadata()
+                }
+                try await Task.sleep(for: .seconds(2))
+                let paneImage = try await web.takeSnapshot(configuration: nil)
+                let paneAttachment = XCTAttachment(image: paneImage)
+                paneAttachment.name = "pane-\(label)"; paneAttachment.lifetime = .keepAlways; add(paneAttachment)
+                host.isHidden = true
+                controller.view.addSubview(reference)
+                if isURL { reference.load(URLRequest(url: try XCTUnwrap(URL(string: value)))) }
+                else { reference.loadHTMLString(value, baseURL: nil) }
+                for _ in 0..<100 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    if !reference.isLoading, (try? await reference.evaluateJavaScript("document.readyState") as? String) == "complete" { break }
+                }
+                try await Task.sleep(for: .seconds(2))
+                let referenceImage = try await reference.takeSnapshot(configuration: nil)
+                let attachment = XCTAttachment(image: referenceImage)
+                attachment.name = "browser-\(label)"; attachment.lifetime = .keepAlways; add(attachment)
+                // The lower-right canvas is free of text in these documents.
+                func canvasPixel(_ image: UIImage) throws -> [UInt8] {
+                    let cg = try XCTUnwrap(image.cgImage)
+                    var pixel = [UInt8](repeating: 0, count: 4)
+                    let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8,
+                        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.translateBy(x: CGFloat(1 - cg.width), y: 0)
+                    context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                    return pixel
+                }
+                let actual = try canvasPixel(paneImage)
+                XCTAssertEqual(actual, try canvasPixel(referenceImage), label)
+                if name == "plain" { XCTAssertGreaterThan(actual[0], 240, label) }
+                if name == "dark-scheme" { XCTAssertLessThan(actual[0], 60, label) }
+            }
+        }
+        reference.removeFromSuperview()
+        host.render(entry: nil, restoreViewport: nil)
+        XCTAssertFalse(web.isOpaque, "idle retains its transparent presentation")
     }
 }

@@ -58,3 +58,18 @@ xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAce -configuratio
 
 Surf Ace accepts only fresh or already-valid current lockless state. It does not
 ship a state translation or recovery executable.
+
+Web pages (`browser_url` and supplied HTML) use WebKit's opaque browser canvas:
+white when the document supplies no background, with author color schemes and
+media queries handled by WebKit. Generated presentations such as idle and
+markdown retain their existing transparent composition. The shared surface host
+provides the same behavior on iOS/iPadOS and visionOS; tvOS renders HTML as a
+native text diagnostic rather than a WebKit browser.
+
+The focused `SurfAceWebCanvasRenderingTests` rendering test compares the real
+pane host with an unmodified WebKit view in light and dark appearance. Set
+`SURF_ACE_CANVAS_ACCEPTANCE_URL` in the test environment to include a reachable
+sign-in page. Screenshots are retained as result-bundle attachments. Desktop's
+`packages/electron/scripts/test-browser-canvas.mjs` exercises the production
+renderer in a temporary profile against ordinary Chromium windows; it uses the
+same optional URL and writes screenshots under `SURF_ACE_CANVAS_OUTPUT`.
