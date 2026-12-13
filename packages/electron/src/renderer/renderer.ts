@@ -2703,6 +2703,19 @@ function deferUntilPaneFrameReady(
   renderToken: number,
   callback: () => void,
 ): void {
+  // Covered windows can suspend animation frames. Race each frame with a timer
+  // so measured layout can start navigation without waiting for the next paint.
+  const schedule = () => {
+    let fired = false;
+    const run = () => {
+      if (fired) return;
+      fired = true;
+      window.clearTimeout(timer);
+      tick();
+    };
+    const timer = window.setTimeout(run, 16);
+    window.requestAnimationFrame(run);
+  };
   let attempts = 0;
   const tick = () => {
     if (renderToken !== view.currentRenderToken || currentPaneFrameElement(view) !== element) {
@@ -2713,9 +2726,9 @@ function deferUntilPaneFrameReady(
       return;
     }
     attempts += 1;
-    window.requestAnimationFrame(tick);
+    schedule();
   };
-  window.requestAnimationFrame(tick);
+  schedule();
 }
 
 function htmlDocumentForBrowser(html: HtmlContent): string {

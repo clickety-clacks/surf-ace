@@ -11,3 +11,28 @@ pnpm --filter @surf-ace/electron start
 ```
 
 Persistent launchd/auto-start installation requires `SURF_ACE_AUTOSTART_ALLOWED_HOSTS`. Set it to the approved comma-separated host names. The installer fails when the value is absent, malformed, or excludes the current host. `launchd:uninstall` remains available without the install configuration so stale jobs can be removed.
+
+## Browser viewport regression
+
+After building `@surf-ace/protocol` and this package, run the actual desktop client
+with a disposable profile and a loopback registry fixture:
+
+```bash
+cd packages/electron
+SURF_ACE_VIEWPORT_COVERED=1 SURF_ACE_VIEWPORT_SITE=https://kora.fun/ \
+  SURF_ACE_VIEWPORT_OUTPUT=/tmp/browser-viewport-evidence \
+  node_modules/.bin/electron scripts/test-browser-viewport.mjs
+```
+
+Use an isolated test desktop session. On Linux, pass the display's usual Electron
+platform arguments. The fixture never uses an installed client profile. Its
+registry supplies test labels; it does not exercise PostgreSQL registry custody.
+On macOS, native DNS-SD is stubbed for this configured-registry test.
+
+The fixture checks `target.apply` readback while hidden, a five-to-one split and
+sibling close before navigation, the 0.85 host transform, subsequent split/close
+and window resizing, and retained guest/document identity. It saves host/guest
+sizes and embedder captures of a simple page and the optional external site.
+Captures are taken after showing the window; hidden/occluded macOS capture
+behavior needs separate verification. External-site availability can affect the
+optional case.
