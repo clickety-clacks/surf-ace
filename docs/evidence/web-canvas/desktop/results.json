@@ -1,0 +1,130 @@
+[
+  {
+    "label": "light-plain",
+    "actual": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "expected": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "title": "data:text/html;charset=utf-8,<!doctype html><html><body><h1>Ordinary document<%2Fh1><p>Dark text with no author background.<%2Fp><%2Fbody><%2Fhtml>"
+  },
+  {
+    "label": "light-dark-scheme",
+    "actual": [
+      18,
+      18,
+      18,
+      255
+    ],
+    "expected": [
+      18,
+      18,
+      18,
+      255
+    ],
+    "title": "data:text/html;charset=utf-8,<!doctype html><html><head><style>%3Aroot%7Bcolor-scheme%3Adark%7D<%2Fstyle><%2Fhead><body><h1>Dark canvas<%2Fh1><p>No author background.<%2Fp><%2Fbody><%2Fhtml>"
+  },
+  {
+    "label": "light-standard-site",
+    "actual": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "expected": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "title": "The World Wide Web project"
+  },
+  {
+    "label": "light-sign-in",
+    "actual": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "expected": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "title": "Sign in · Harklight"
+  },
+  {
+    "label": "dark-plain",
+    "actual": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "expected": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "title": "data:text/html;charset=utf-8,<!doctype html><html><body><h1>Ordinary document<%2Fh1><p>Dark text with no author background.<%2Fp><%2Fbody><%2Fhtml>"
+  },
+  {
+    "label": "dark-dark-scheme",
+    "actual": [
+      18,
+      18,
+      18,
+      255
+    ],
+    "expected": [
+      18,
+      18,
+      18,
+      255
+    ],
+    "title": "data:text/html;charset=utf-8,<!doctype html><html><head><style>%3Aroot%7Bcolor-scheme%3Adark%7D<%2Fstyle><%2Fhead><body><h1>Dark canvas<%2Fh1><p>No author background.<%2Fp><%2Fbody><%2Fhtml>"
+  },
+  {
+    "label": "dark-standard-site",
+    "actual": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "expected": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "title": "The World Wide Web project"
+  },
+  {
+    "label": "dark-sign-in",
+    "actual": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "expected": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "title": "Sign in · Harklight"
+  }
+]
