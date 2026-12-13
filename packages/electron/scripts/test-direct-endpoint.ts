@@ -172,9 +172,15 @@ const cluster = await startCluster();
 let registry: AllocatorServer | undefined;
 let child: ChildProcess | undefined;
 const results: unknown[] = [];
-async function cli(registryUrl: string, command: string, input?: object): Promise<any> {
+function shellQuote(value: string): string {
+  return "'" + value.replaceAll("'", "'\"'\"'") + "'";
+}
+async function cli(registryUrl: string, command: string, input?: object, remote = false): Promise<any> {
   const args = ["--registry", registryUrl, ...(command === "fleet-list" ? ["--state-root", join(cluster.root, "controller")] : []), "--input-json", JSON.stringify(input ?? {}), command];
-  const { stdout } = await execFile(cliBinary, args, { maxBuffer: 4 * 1024 * 1024 });
+  const { stdout } = remote
+    ? await execFile("ssh", [process.env.SURF_ACE_TEST_REMOTE_CLI_HOST!,
+      [process.env.SURF_ACE_TEST_REMOTE_CLI!, ...args].map(shellQuote).join(" ")], { maxBuffer: 4 * 1024 * 1024 })
+    : await execFile(cliBinary, args, { maxBuffer: 4 * 1024 * 1024 });
   const value = JSON.parse(stdout); assert.equal(value.ok, true, stdout); return value;
 }
 async function stopClient() {
@@ -184,21 +190,38 @@ async function stopClient() {
 try {
   const initialized = await PostgresCustodyAdapter.initializeAbsentFleet(cluster.config, "alloc_endpoint-acceptance");
   await initialized.release();
+  const registryHost = process.env.SURF_ACE_TEST_REGISTRY_HOST ?? "127.0.0.1";
   registry = await AllocatorServer.start({ custody: cluster.config,
-    hostLockPath: join(cluster.root, "registry.lock"), listenHost: "127.0.0.1", listenPort: 0 });
-  const registryUrl = `ws://127.0.0.1:${registry.address.port}/ws`;
-  for (const mode of ["ordinary", "override", "registry-fallback"]) {
+    hostLockPath: join(cluster.root, "registry.lock"), listenHost: registryHost === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0", listenPort: 0 });
+  const registryUrl = `ws://${registryHost}:${registry.address.port}/ws`;
+  for (const mode of ["ordinary", "override", "registry-fallback", "bridge-lan", "bridge-ipv6"]) {
     const profile = join(cluster.root, mode); await mkdir(profile);
     const port = await freePort();
     const bootstrap = join(profile, "bootstrap.cjs");
+    const realLan = Object.values(networkInterfaces()).flat().find(address => address &&
+      !address.internal && address.family === "IPv4" && !address.address.startsWith("100."));
+    const fixtureAddress = (address: string, family = "IPv4") => ({ address, family, internal: false,
+      netmask: family === "IPv4" ? "255.255.255.0" : "ffff:ffff:ffff:ffff::", mac: "00:00:00:00:00:00", scopeid: 0 });
+    const bridgeInventory = {
+      en1: [realLan ?? fixtureAddress("192.168.1.20")],
+      docker0: [fixtureAddress("172.17.0.1"), fixtureAddress("fd00:dead:beef::1", "IPv6")],
+      "br-compose": [fixtureAddress("172.20.0.1")],
+      bridge100: [fixtureAddress("192.168.64.1"), fixtureAddress("169.254.10.2")],
+      unusable: [fixtureAddress("0.0.0.0"), fixtureAddress("127.0.0.1"), fixtureAddress("224.0.0.1"),
+        fixtureAddress("::", "IPv6"), fixtureAddress("::1", "IPv6"),
+        fixtureAddress("fe80::1", "IPv6"), fixtureAddress("ff02::1", "IPv6")],
+    };
+    const inventoryOverride = mode === "registry-fallback" ? {} : mode.startsWith("bridge-") ? bridgeInventory : null;
+    if (inventoryOverride) await writeFile(join(output, `${mode}-inventory.json`), JSON.stringify(inventoryOverride, null, 2));
     await writeFile(bootstrap, `const {app}=require("electron");
 app.setPath('userData',${JSON.stringify(profile)});
-${mode === "registry-fallback" ? "require('node:os').networkInterfaces=()=>({});" : ""}
+${inventoryOverride ? `require('node:os').networkInterfaces=()=>(${JSON.stringify(inventoryOverride)});` : ""}
 require(${JSON.stringify(join(packageRoot, "dist/main.cjs"))});`);
     const env = { ...process.env, SURF_ACE_SERVER: registryUrl, SURF_ACE_PORT: String(port),
       SURF_ACE_NAME: "Endpoint acceptance", SURF_ACE_DISABLE_ADVERTISING: "1",
       SURF_ACE_CLIENT_DIAGNOSTIC_LOG: join(output, `${mode}-diagnostic.log`) };
     delete env.SURF_ACE_DIRECT_ENDPOINT; delete env.ELECTRON_RUN_AS_NODE; delete env.SURF_ACE_BIND;
+    if (mode === "bridge-ipv6") env.SURF_ACE_BIND = "::";
     if (mode === "override") env.SURF_ACE_DIRECT_ENDPOINT = `ws://127.0.0.1:${port}/ws`;
     child = spawn(require("electron"), [bootstrap], { env, stdio: ["ignore", "pipe", "pipe"] });
     const logs: string[] = []; child.stdout?.on("data", data => logs.push(String(data))); child.stderr?.on("data", data => logs.push(String(data)));
@@ -207,7 +230,7 @@ require(${JSON.stringify(join(packageRoot, "dist/main.cjs"))});`);
       await waitFor(async () => {
         if (child!.exitCode !== null) throw new Error(`desktop exited ${child!.exitCode}: ${logs.join("")}`);
         const fleet = await cli(registryUrl, "fleet-list");
-        registered = fleet.result.clients.find((client: any) => client.presence === "online" && client.directEndpoint);
+        registered = fleet.result.clients.find((client: any) => client.presence === "online" && client.directEndpoint && Number(new URL(client.directEndpoint).port) === port);
         return Boolean(registered);
       });
       assert.equal(registered.directEndpointSource, mode === "ordinary" ? "client-reported" : mode === "override" ? "configured" : "registry-observed");
@@ -219,12 +242,21 @@ require(${JSON.stringify(join(packageRoot, "dist/main.cjs"))});`);
           "ordinary endpoint uses this client's own interface address");
       }
       const windowLabel = registered.surfaces[0].windowLabel;
-      const described = await cli(registryUrl, "window-describe", { windowLabel });
+      const remoteController = mode !== "override" && Boolean(process.env.SURF_ACE_TEST_REMOTE_CLI_HOST);
+      const described = await cli(registryUrl, "window-describe", { windowLabel }, remoteController);
       assert.equal(described.result.transportReachability.status, "reachable");
       assert.ok(described.result.surfaceObservation, "real surface.describe answered");
+      assert.ok(Object.values(described.result.identityConsistency).every(value => value === "matched"));
+      if (mode.startsWith("bridge-")) {
+        assert.notEqual(endpoint.hostname, "169.254.10.2");
+        assert.notEqual(endpoint.hostname, "172.17.0.1");
+        assert.notEqual(endpoint.hostname, "172.20.0.1");
+        assert.notEqual(endpoint.hostname, "192.168.64.1");
+        assert.notEqual(endpoint.hostname, "[fd00:dead:beef::1]");
+      }
       await writeFile(join(output, `${mode}-registry.json`), JSON.stringify(registered, null, 2));
       await writeFile(join(output, `${mode}-describe.json`), JSON.stringify(described, null, 2));
-      results.push({ mode, directEndpointOverrideSet: mode === "override", directEndpointSource: registered.directEndpointSource,
+      results.push({ mode, controllerLocation: remoteController ? "separate-host" : "same-host", bridgeAndLinkLocalPresent: mode.startsWith("bridge-"), directEndpointOverrideSet: mode === "override", directEndpointSource: registered.directEndpointSource,
         windowLabel, endpoint: registered.directEndpoint, transport: described.result.transportReachability.status,
         readiness: described.result.applicationReadiness, identityConsistency: described.result.identityConsistency });
       console.log(JSON.stringify(results.at(-1)));
