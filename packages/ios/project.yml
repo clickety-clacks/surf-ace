@@ -68,6 +68,9 @@ targets:
         INFOPLIST_FILE: SurfAceSpatial/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "7"
+      configs:
+        Release:
+          SURF_ACE_DIRECT_ENDPOINT: ""
   SurfAceTests:
     type: bundle.unit-test
     platform: iOS
