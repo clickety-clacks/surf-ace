@@ -2990,6 +2990,9 @@ function renderBrowserContent(
   });
   const browserView = document.createElement("webview") as BrowserUrlWebViewElement;
   browserView.className = "content-html-frame content-browser-url-frame";
+  // Paint Chromium's browser canvas, including the document's color-scheme,
+  // instead of exposing the host pane through the guest's transparent default.
+  browserView.setAttribute("webpreferences", "transparent=no");
   view.currentBrowserFrame = browserView;
   if (options?.allowPopups) {
     // Browser URL panes keep their existing native popup behavior; static HTML stays isolated.

@@ -59,9 +59,10 @@ window.surfAce={
   guestPreloadPath:${JSON.stringify(path.join(packageDir, "dist/guest-preload.cjs"))},
   getBootstrap:async()=>({state:window.fixtureState,surfaceId:'private-canvas-fixture'}),
   onState:callback=>{window.fixtureStateUpdate=callback},
+  onBlockedStatus(){},onPanePresentationOwnership(){},
   onKeyboardIntent:callback=>{window.fixtureKeyboard=callback},
   command:command=>window.fixtureCommands.push(command),
-  reportSnapshot(){},reportOverlayRegions(){},reportRendererDiagnostic(){},clearToast(){},
+  reportPage(){},reportSnapshot(){},reportOverlayRegions(){},reportRendererDiagnostic(){},clearToast(){},
 };`);
 
 
@@ -76,8 +77,15 @@ try {
   console.log("App ready");
   win = new BrowserWindow({ width: 1100, height: 760, show: true,
     webPreferences: { preload: preloadPath, webviewTag: true, contextIsolation: false, sandbox: false, backgroundThrottling: false }});
+  win.webContents.on("did-attach-webview", (_event, guest) => guest.setBackgroundThrottling(false));
+  win.webContents.on("console-message", (event) => console.log("renderer:", event.message));
   reference = new BrowserWindow({ width: 1100, height: 760, show: true });
   await win.loadFile(path.join(packageDir, "dist/renderer/index.html"));
+  for (let n=0;n<100;n++) {
+    if (await win.webContents.executeJavaScript("typeof window.fixtureStateUpdate === 'function'")) break;
+    await pause(100);
+  }
+  assert.ok(await win.webContents.executeJavaScript("typeof window.fixtureStateUpdate === 'function'"), "renderer subscribed");
   const plain = "<!doctype html><html><body><h1>Ordinary document</h1><p>Dark text with no author background.</p></body></html>";
   const dark = "<!doctype html><html><head><style>:root{color-scheme:dark}</style></head><body><h1>Dark canvas</h1><p>No author background.</p></body></html>";
   const pages = [["plain", plain, false], ["dark-scheme", dark, false],
@@ -89,36 +97,49 @@ try {
       const url = isURL ? value : `data:text/html;charset=utf-8,${encodeURIComponent(value)}`;
       const label = `${theme}-${name}`;
       await win.webContents.executeJavaScript(`(() => {
-        const state=window.fixtureState;const pane=state.panes[0];
+        const state=structuredClone(window.fixtureState);const pane=state.panes[0];
         pane.content={content:${JSON.stringify(isURL ? {url} : {html:value})},contentId:${JSON.stringify(label)},contentType:${JSON.stringify(isURL ? 'browser_url' : 'html')},reloadable:false,renderVersion:++pane.content.renderVersion,revision:++pane.content.revision};
-        window.fixtureStateUpdate(state);
+        window.fixtureState=state;window.fixtureStateUpdate(state);
       })()`);
       let guest;
       for (let n=0;n<200;n++) {
         await pause(100);
         const id = await win.webContents.executeJavaScript(`(() => {const v=document.querySelector('webview');return v?.dataset.guestReady==='true'?v.getWebContentsId():null})()`);
         guest = id ? webContents.fromId(id) : null;
-        if (guest && !guest.isLoading() && (await guest.executeJavaScript('document.readyState'))==='complete') break;
+        if (guest && guest.getURL() !== 'about:blank' && !guest.isLoading() && (await guest.executeJavaScript('document.readyState'))==='complete') break;
       }
-      assert.ok(guest && !guest.isLoading(), label + " loaded");
+      assert.ok(guest && guest.getURL() !== "about:blank" && !guest.isLoading(), label + " loaded");
+      const text = await guest.executeJavaScript("document.body.innerText");
+      assert.match(text, name === "sign-in" ? /Sign in/ : name === "standard-site" ? /World Wide Web/ : name === "plain" ? /Ordinary document/ : /Dark canvas/, label);
       await reference.loadURL(url);
-      await pause(2000);
-      const paneImage = await guest.capturePage();
+      win.show(); win.focus();
+      await pause(1000);
+      const hostImage = await win.webContents.capturePage();
+      reference.show(); reference.focus();
+      await pause(1000);
       const referenceImage = await reference.webContents.capturePage();
-      const corner = image => [...image.crop({x:image.getSize().width-2,y:image.getSize().height-2,width:1,height:1}).toBitmap()];
-      const actual = corner(paneImage), expected = corner(referenceImage);
+      await fs.writeFile(path.join(output, `pane-${label}.png`), hostImage.toPNG());
+      await fs.writeFile(path.join(output, `browser-${label}.png`), referenceImage.toPNG());
+      // Sample the composed pane: transformed guest capturePage can return an
+      // empty transparent image even though the host is visibly rendering it.
+      const canvas = image => [...image.crop({x:Math.floor(image.getSize().width*0.9),y:Math.floor(image.getSize().height*0.5),width:1,height:1}).toBitmap()];
+      const actual = canvas(hostImage), expected = canvas(referenceImage);
+      console.log(JSON.stringify({label, actual, expected, title: guest.getTitle()}));
       assert.deepEqual(actual, expected, label + " default canvas matches Chromium");
       if (name==='plain') assert.ok(actual[0]>240, label + " white canvas");
       if (name==='dark-scheme') assert.ok(actual[0]<60, label + " dark canvas");
-      await fs.writeFile(path.join(output, `pane-${label}.png`), (await win.webContents.capturePage()).toPNG());
-      await fs.writeFile(path.join(output, `browser-${label}.png`), referenceImage.toPNG());
+
       results.push({label,actual,expected,title:await guest.getTitle()});
     }
   }
   await fs.writeFile(path.join(output, "results.json"), JSON.stringify(results,null,2));
   console.log(JSON.stringify({passed:true,output,results}));
 } catch (error) { console.error(error); process.exitCode=1; }
-finally { clearTimeout(watchdog); win?.destroy(); reference?.destroy(); app.exit(process.exitCode || 0); }
+finally {
+  clearTimeout(watchdog); win?.destroy(); reference?.destroy();
+  await fs.rm(scratch, { recursive: true, force: true });
+  app.exit(process.exitCode || 0);
+}
 
 }
 void run();

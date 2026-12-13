@@ -73,3 +73,7 @@ sign-in page. Screenshots are retained as result-bundle attachments. Desktop's
 `packages/electron/scripts/test-browser-canvas.mjs` exercises the production
 renderer in a temporary profile against ordinary Chromium windows; it uses the
 same optional URL and writes screenshots under `SURF_ACE_CANVAS_OUTPUT`.
+
+Electron guests also disable their default transparency so Chromium can paint
+its own canvas. A white CSS backing alone cannot provide the dark canvas of a
+page that opts into a dark color scheme.
