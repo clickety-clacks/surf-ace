@@ -3,6 +3,7 @@
 // Optional SURF_ACE_VIEWPORT_SITE=https://kora.fun/ exercises a modern external site too.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import net from "node:net";
 import path from "node:path";
@@ -10,11 +11,14 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, webContents } from "electron";
+import { referencePixel } from "./private-popout-pixels.mjs";
 
 async function run() {
   const require = createRequire(import.meta.url);
   const WebSocket = require("ws");
   const { WebSocketServer } = WebSocket;
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "surf-ace-viewport-"));
+  app.setPath("userData", path.join(scratch, "profile"));
   await app.whenReady();
   const { captureWindowPageForPane, surfaceWindowCaptureMode } = await import(
     "../dist/test/src/window-options.js"
@@ -25,12 +29,8 @@ async function run() {
     gpuDisabled: false,
   });
   console.log("viewport fixture starting");
-  const scratch = await fs.mkdtemp(
-    path.join(os.tmpdir(), "surf-ace-viewport-"),
-  );
   const output = process.env.SURF_ACE_VIEWPORT_OUTPUT || scratch;
   await fs.mkdir(output, { recursive: true });
-  app.setPath("userData", path.join(scratch, "profile"));
   // The configured loopback registry supplies labels; this viewport test needs no native DNS-SD browse.
   if (process.platform === "darwin") {
     const bin = path.join(scratch, "bin");
@@ -47,7 +47,7 @@ async function run() {
   const simple = createServer((_req, res) => {
     res.setHeader("Content-Type", "text/html");
     res.end(
-      `<!doctype html><title>Viewport paint</title><style>html,body{margin:0;width:100%;height:100%;background:#28a080}div{position:fixed;right:0;bottom:0;width:80px;height:80px;background:#d04080}</style><div></div><script>window.documentToken=Math.random()</script>`,
+      `<!doctype html><title>Viewport paint</title><style>html,body{margin:0;width:100%;height:100%;background:#28a080}div{position:fixed;right:200px;top:45%;width:24px;height:24px;background:#d04080}</style><div></div><script>window.documentToken=Math.random()</script>`,
     );
   });
   const simplePort = await listen(simple);
@@ -266,13 +266,11 @@ async function run() {
           JSON.stringify({
             stage,
             hostVisible: win.isVisible(),
-            contents: webContents
-              .getAllWebContents()
-              .map((c) => ({
-                id: c.id,
-                type: c.getType(),
-                throttling: c.getBackgroundThrottling(),
-              })),
+            contents: webContents.getAllWebContents().map((c) => ({
+              id: c.id,
+              type: c.getType(),
+              throttling: c.getBackgroundThrottling(),
+            })),
           }),
       );
       let lastMetrics;
@@ -301,28 +299,56 @@ async function run() {
         width: rect.width - 240,
         height: rect.height - 240,
       };
-      const image = await captureWindowPageForPane(
-        win,
-        crop,
-        captureMode.keepFramesForCoveredCapture,
-        webContents
-          .getAllWebContents()
-          .filter((c) => c.hostWebContents === win.webContents),
-      );
-      const bitmap = image.toBitmap();
-      let colored = 0;
-      for (let i = 0; i < bitmap.length; i += 4)
-        if (
-          Math.max(bitmap[i], bitmap[i + 1], bitmap[i + 2]) -
-            Math.min(bitmap[i], bitmap[i + 1], bitmap[i + 2]) >
-          25
-        )
-          colored++;
-      await fs.writeFile(path.join(output, `${stage}.png`), image.toPNG());
-      assert.ok(
-        colored > (bitmap.length / 4) * 0.01,
-        `${stage}: pane has no colored page paint`,
-      );
+      const marker = stage.startsWith("1-")
+        ? await evaluate(
+            `(async()=>{const v=document.querySelector('webview');const r=v.getBoundingClientRect();const g=await v.executeJavaScript('(()=>{const r=document.querySelector("div").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');return {x:r.x+g.x*r.width/v.clientWidth,y:r.y+g.y*r.height/v.clientHeight}})()`,
+          )
+        : null;
+      const painted = await until(async () => {
+        const image = await captureWindowPageForPane(
+          win,
+          crop,
+          captureMode.keepFramesForCoveredCapture,
+          webContents
+            .getAllWebContents()
+            .filter((c) => c.hostWebContents === win.webContents),
+        );
+        const bitmap = image.toBitmap();
+        let colored = 0;
+        for (let i = 0; i < bitmap.length; i += 4) {
+          if (
+            Math.max(bitmap[i], bitmap[i + 1], bitmap[i + 2]) -
+              Math.min(bitmap[i], bitmap[i + 1], bitmap[i + 2]) >
+            25
+          )
+            colored++;
+        }
+        await fs.writeFile(path.join(output, `${stage}.png`), image.toPNG());
+        let markerPainted = true;
+        if (marker) {
+          const observed = referencePixel(
+            image,
+            marker.x - crop.x,
+            marker.y - crop.y,
+          );
+          markerPainted = [
+            [128, 64, 208, 255],
+            [208, 64, 128, 255],
+          ].some((expected) =>
+            expected.every(
+              (channel, index) => Math.abs(channel - observed[index]) <= 3,
+            ),
+          );
+          if (!markerPainted)
+            console.log(
+              "MISSING_MARKER=" + JSON.stringify({ stage, observed }),
+            );
+        }
+        return (
+          colored > (bitmap.length / 4) * 0.01 && markerPainted && { colored }
+        );
+      }, `${stage} page paint`);
+      const colored = painted.colored;
       evidence.push({ stage, ...metrics, coloredPixels: colored });
       console.log(JSON.stringify(evidence.at(-1)));
       return metrics;

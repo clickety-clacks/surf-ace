@@ -2354,7 +2354,7 @@ function applyPaneFrameSize(view: PaneView, element: HTMLElement): boolean {
     element.setAttribute("maxwidth", String(Math.max(1, Math.ceil(logicalWidth))));
     element.setAttribute("maxheight", String(Math.max(1, Math.ceil(logicalHeight))));
     if (changed && element.dataset.guestReady === "true") {
-      runReadyGuestScript(view, webview, `window.dispatchEvent(new Event("resize"))`);
+      void refreshBrowserUrlFrame(view, webview);
     }
   } else {
     element.style.width = `${width}px`;
@@ -2578,20 +2578,23 @@ function browserUrlViewportMismatch(
   };
 }
 
-function nudgeBrowserUrlWebViewResize(view: PaneView, webview: BrowserUrlWebViewElement): void {
-  const rect = paneFrameRect(view);
-  if (!rect) {
-    return;
-  }
-  const width = Math.max(1, Math.floor(rect.width));
-  const height = Math.max(1, Math.floor(rect.height));
-  const scaleState = browserContentScaleStates.get(webview);
-  const hostScale = scaleState?.mode === "host-transform" ? scaleState.scale : 1;
-  webview.style.display = "flex";
-  webview.style.width = `${Math.max(1, width - 1) / hostScale}px`;
-  webview.style.height = `${Math.max(1, height - 1) / hostScale}px`;
-  void webview.offsetHeight;
-  applyPaneFrameSize(view, webview);
+const browserFrameRefreshes = new WeakMap<BrowserUrlWebViewElement, { again: boolean; promise: Promise<void> }>();
+function refreshBrowserUrlFrame(view: PaneView, webview: BrowserUrlWebViewElement): Promise<void> {
+  const active = browserFrameRefreshes.get(webview);
+  if (active) { active.again = true; return active.promise; }
+  const refresh = { again: true, promise: Promise.resolve() };
+  browserFrameRefreshes.set(webview, refresh);
+  refresh.promise = Promise.resolve().then(async () => {
+    while (refresh.again && webview.isConnected && currentPaneFrameElement(view) === webview) {
+      refresh.again = false;
+      await window.surfAce.refreshBrowserFrame?.(view.paneId);
+    }
+  }).catch((error) => {
+    rendererDiagnostic("browser_content_frame_refresh_failed", {
+      paneId: view.paneId, error: error instanceof Error ? error.message : String(error),
+    });
+  }).finally(() => { browserFrameRefreshes.delete(webview); });
+  return refresh.promise;
 }
 
 async function verifyBrowserUrlGuestViewport(
@@ -2618,7 +2621,7 @@ async function verifyBrowserUrlGuestViewport(
     if (!mismatch) {
       return { guest, mismatch: null };
     }
-    nudgeBrowserUrlWebViewResize(view, webview);
+    void refreshBrowserUrlFrame(view, webview);
   }
   return { guest, mismatch };
 }

@@ -1,0 +1,162 @@
+[
+  {
+    "stage": "1-full",
+    "host": {
+      "width": 1694,
+      "height": 1059
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "token": 0.9075963611092859,
+      "title": "Viewport paint"
+    },
+    "id": 2,
+    "coloredPixels": 786408
+  },
+  {
+    "stage": "1-split",
+    "host": {
+      "width": 1412,
+      "height": 1059
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 1059,
+      "token": 0.9075963611092859,
+      "title": "Viewport paint"
+    },
+    "id": 2,
+    "coloredPixels": 628749
+  },
+  {
+    "stage": "1-closed",
+    "host": {
+      "width": 1694,
+      "height": 1059
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "token": 0.9075963611092859,
+      "title": "Viewport paint"
+    },
+    "id": 2,
+    "coloredPixels": 786408
+  },
+  {
+    "stage": "1-window-resize",
+    "host": {
+      "width": 1412,
+      "height": 894
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 894,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 894,
+      "token": 0.9075963611092859,
+      "title": "Viewport paint"
+    },
+    "id": 2,
+    "coloredPixels": 494769
+  },
+  {
+    "stage": "2-full",
+    "host": {
+      "width": 1694,
+      "height": 1059
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "token": 0.7508675140323572,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 3,
+    "coloredPixels": 684154
+  },
+  {
+    "stage": "2-split",
+    "host": {
+      "width": 1412,
+      "height": 1059
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 1059,
+      "token": 0.7508675140323572,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 3,
+    "coloredPixels": 126540
+  },
+  {
+    "stage": "2-closed",
+    "host": {
+      "width": 1694,
+      "height": 1059
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "token": 0.7508675140323572,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 3,
+    "coloredPixels": 202625
+  },
+  {
+    "stage": "2-window-resize",
+    "host": {
+      "width": 1412,
+      "height": 894
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 894,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 894,
+      "token": 0.7508675140323572,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 3,
+    "coloredPixels": 116464
+  }
+]

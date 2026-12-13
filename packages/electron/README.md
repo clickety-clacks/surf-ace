@@ -36,3 +36,11 @@ sizes and embedder captures of a simple page and the optional external site.
 Captures are taken after showing the window; hidden/occluded macOS capture
 behavior needs separate verification. External-site availability can affect the
 optional case.
+
+Browser pane sizing requests a composed frame after changing a ready guest's host
+geometry, and retries that request when navigation readback sees a viewport
+mismatch. This lets Chromium propagate guest visual properties while the window
+is covered. The refresh captures one pixel through the existing pane capture
+path; it does not reload the guest, change site styles, or transfer a pane PNG.
+Requests coalesce per guest and retain the latest geometry. URL assignment also
+uses a timer alongside animation-frame measurement so it can start before paint.

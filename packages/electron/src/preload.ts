@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("surfAce", {
   resizeSplit: (payload: Record<string, unknown>) => ipcRenderer.invoke("surface:resize-split", payload) as Promise<boolean>,
   captureAnnotationOpen: (paneId: number, openedAt: number) =>
     ipcRenderer.invoke("surface:annotation-open", { paneId, openedAt }) as Promise<boolean>,
+  refreshBrowserFrame: (paneId: number) => ipcRenderer.invoke("surface:refresh-browser-frame", { paneId }) as Promise<boolean>,
   guestPreloadPath,
   getBootstrap: () => ipcRenderer.invoke("surface:get-bootstrap"),
   onBlockedStatus: (listener: (message: string | null) => void) => {
@@ -47,6 +48,7 @@ declare global {
       finishAnnotation: (payload: Record<string, unknown>) => Promise<import("./annotation-done-state.js").AnnotationDoneState>;
       resizeSplit: (payload: Record<string, unknown>) => Promise<boolean>;
       captureAnnotationOpen: (paneId: number, openedAt: number) => Promise<boolean>;
+      refreshBrowserFrame: (paneId: number) => Promise<boolean>;
       guestPreloadPath: string;
       getBootstrap: () => Promise<unknown>;
       onBlockedStatus: (listener: (message: string | null) => void) => () => void;

@@ -260,7 +260,7 @@ test("browser_url navigation verifies the guest viewport before reporting succes
   assert.match(source.slice(mismatchIndex, verifierIndex), /Math\.abs\(guest\.innerHeight - hostHeight\)/);
   assert.match(source.slice(mismatchIndex, verifierIndex), /Math\.abs\(guest\.innerWidth - hostWidth\)/);
   assert.match(source.slice(verifierIndex, renderBrowserIndex), /browserUrlViewportMismatch\(webview, guest\)/);
-  assert.match(source.slice(verifierIndex, renderBrowserIndex), /nudgeBrowserUrlWebViewResize\(view, webview\)/);
+  assert.match(source.slice(verifierIndex, renderBrowserIndex), /refreshBrowserUrlFrame\(view, webview\)/);
   assert.match(source.slice(helperIndex), /verifyBrowserUrlGuestViewport\(view, browserView, reason\)/);
   assert.match(source.slice(helperIndex), /webview guest viewport stuck at/);
   assert.match(source.slice(helperIndex), /reportNavigation\("applied"\)/);

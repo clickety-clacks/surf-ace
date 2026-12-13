@@ -2015,6 +2015,25 @@ function installIpc(): void {
     if (!surfaceId) return { ok: false, error: "renderer surface is unavailable" };
     return coordinator.applyRendererOutcome(surfaceId, payload);
   });
+  ipcMain.handle("surface:refresh-browser-frame", async (event, payload: { paneId: number }) => {
+    const surfaceId = surfaceIdForSender(event.sender);
+    if (!surfaceId) return false;
+    const window = windows.get(surfaceId);
+    const bounds = core.paneBounds(surfaceId, Number(payload.paneId));
+    if (!window || window.isDestroyed() || !bounds) return false;
+    // A composed frame propagates pending guest visual properties. One pixel is
+    // enough; this refresh does not need a full pane PNG or a guest-only capture.
+    const mode = surfaceWindowCaptureMode({
+      compositorSocketPath: resolveCompositorControlSocketPath(),
+      gpuDisabled: gpuDisableRequested(), platform: process.platform,
+    });
+    await captureWindowPageForPane(window, {
+      x: Math.floor(bounds.x + bounds.width / 2),
+      y: Math.floor(bounds.y + bounds.height / 2), width: 1, height: 1,
+    }, mode.keepFramesForCoveredCapture, electronWebContents.getAllWebContents()
+      .filter((contents) => contents.hostWebContents === window.webContents));
+    return true;
+  });
   ipcMain.handle("surface:resize-split", async (event, payload: unknown) => {
     const surfaceId = surfaceIdForSender(event.sender);
     if (!surfaceId || !payload || typeof payload !== "object") return false;
