@@ -1033,7 +1033,7 @@ fn examples(command: Command) -> Value {
             "purpose": "Open a website directly in a pane. Replace the fixture surface/pane and use fresh request and target IDs for this new target. Existing target replay retains its ID and epoch. The receipt commits intent; observe the later materialization result.",
             "input": {
                 "surfaceId": "sf_fixture", "paneId": 1,
-                "requestId": "request-new-site", "restoreReason": "initial",
+                "requestId": "request-new-site", "restoreReason": "initial_apply",
                 "targetId": "target-new-site", "targetEpoch": 1,
                 "targetKind": "browser_url",
                 "targetHeader": {

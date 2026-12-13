@@ -267,7 +267,7 @@ and start its epoch at 1. The values below are fixtures:
 ```sh
 "$CLI" --state-root "$STATE_ROOT" --endpoint "$CLIENT_WS" \
   --product-label "Surf Ace" target-apply --input-json \
-  '{"surfaceId":"sf_fixture","paneId":1,"requestId":"request-new-site","restoreReason":"initial","targetId":"target-new-site","targetEpoch":1,"targetKind":"browser_url","targetHeader":{"replaySemantics":"navigate","requiredCapabilities":["target.browser_url.v1"]},"targetPayload":{"url":"https://example.com/"}}'
+  '{"surfaceId":"sf_fixture","paneId":1,"requestId":"request-new-site","restoreReason":"initial_apply","targetId":"target-new-site","targetEpoch":1,"targetKind":"browser_url","targetHeader":{"replaySemantics":"navigate","requiredCapabilities":["target.browser_url.v1"]},"targetPayload":{"url":"https://example.com/"}}'
 ```
 
 This is a direct client target intent; it does not require a separate
