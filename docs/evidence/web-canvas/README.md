@@ -29,6 +29,16 @@ retain their existing composition; no site rules or document/CSS injection are u
 - The real standard website is the [original World Wide Web project page](https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html),
   whose dark text relies on the browser's default white canvas.
 
+## Shared visionOS host: remaining verification gap
+
+The shared Apple host change also applies to visionOS. A private visionOS simulator
+rendering run could not reach execution: the existing `SurfAceRuntime.swift:2245`
+uses `UIScreen.main.scale`, which the visionOS SDK rejects as unavailable. That
+line is unchanged from the base branch. No visionOS rendering pass is claimed.
+The build diagnostic and private probe configuration are retained with the work
+item's evidence artifact. Resolving that pre-existing platform build issue is
+outside this canvas change.
+
 ## Before the desktop change
 
 The dark-scheme page rendered white text over the host's white backing:
