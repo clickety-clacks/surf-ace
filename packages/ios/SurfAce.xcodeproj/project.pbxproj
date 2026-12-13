@@ -328,6 +328,7 @@
 				CFFA189DF77DAD2A89023AC6 /* Sources */,
 				344BB1E1E5914D9B8845BCF7 /* Resources */,
 				A90100000000000000000001 /* Embed Surf Ace operating skill */,
+				A90100000000000000000002 /* Verify release direct endpoint */,
 			);
 			buildRules = (
 			);
@@ -407,6 +408,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "\"$PROJECT_DIR/scripts/embed-operating-skill.sh\"\n";
+		};
+		A90100000000000000000002 /* Verify release direct endpoint */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+				"$(PROJECT_DIR)/scripts/verify-release-direct-endpoint.sh",
+			);
+			name = "Verify release direct endpoint";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$PROJECT_DIR/scripts/verify-release-direct-endpoint.sh\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -693,6 +709,7 @@
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = co.clicketyclacks.SurfAce;
 				PRODUCT_NAME = SurfAce;
+				SURF_ACE_DIRECT_ENDPOINT = "";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -791,6 +808,7 @@
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = co.clicketyclacks.SurfAce.spatial;
 				PRODUCT_NAME = SurfAce;
+				SURF_ACE_DIRECT_ENDPOINT = "";
 				SDKROOT = xros;
 				TARGETED_DEVICE_FAMILY = 7;
 			};

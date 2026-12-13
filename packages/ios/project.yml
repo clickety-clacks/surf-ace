@@ -31,6 +31,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: SurfAce/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Release:
+          SURF_ACE_DIRECT_ENDPOINT: ""
     postBuildScripts:
       - name: Embed Surf Ace operating skill
         path: scripts/embed-operating-skill.sh
@@ -39,6 +42,11 @@ targets:
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SurfAceOperatingSkill/SKILL.md
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/SurfAceOperatingSkill/manifest.json
+        basedOnDependencyAnalysis: false
+      - name: Verify release direct endpoint
+        path: scripts/verify-release-direct-endpoint.sh
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
         basedOnDependencyAnalysis: false
   SurfAceSpatial:
     type: application
@@ -60,6 +68,9 @@ targets:
         INFOPLIST_FILE: SurfAceSpatial/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "7"
+      configs:
+        Release:
+          SURF_ACE_DIRECT_ENDPOINT: ""
   SurfAceTests:
     type: bundle.unit-test
     platform: iOS
