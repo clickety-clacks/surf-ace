@@ -46,3 +46,33 @@ is covered. The refresh captures one pixel through the existing pane capture
 path; it does not reload the guest, change site styles, or transfer a pane PNG.
 Requests coalesce per guest and retain the latest geometry. URL assignment also
 uses a timer alongside animation-frame measurement so it can start before paint.
+
+Desktop registry registration reports the client's own direct listener endpoint
+when `SURF_ACE_DIRECT_ENDPOINT` is absent. Address selection uses a usable tailnet
+address and the port actually bound by the client. Other wildcard listeners send
+listener metadata so the registry reports the address it observes on the client's
+connection; interface names do not decide whether an address is reachable. An explicit
+`SURF_ACE_DIRECT_ENDPOINT` remains the development/test override.
+
+After building Electron, run `scripts/test-direct-endpoint.ts` with `tsx` to check
+ordinary registration, the explicit override, the registry-observed fallback,
+and bridge/link-local interface inventories
+against a temporary PostgreSQL primary/witness registry and the real desktop
+app. `SURF_ACE_TEST_CLI` selects the CLI binary; `SURF_ACE_ENDPOINT_EVIDENCE` selects
+the output directory. The test calls `fleet-list` and `window-describe` through
+the test registry and removes its temporary client profiles and databases.
+
+From the repository root:
+
+```sh
+pnpm --filter @surf-ace/electron build
+SURF_ACE_TEST_CLI=/path/to/current/surf-ace \
+  pnpm --filter @surf-ace/allocator exec tsx ../electron/scripts/test-direct-endpoint.ts
+```
+
+Set `SURF_ACE_TEST_REGISTRY_HOST` to a test registry address reachable from a second
+host, and set `SURF_ACE_TEST_REMOTE_CLI_HOST` / `SURF_ACE_TEST_REMOTE_CLI` to run its
+`window-describe` checks there over SSH. The loopback override case remains local.
+The two bridge cases substitute a real LAN address plus container/VM bridges,
+link-local addresses, and an unrelated IPv6 ULA in the test process's interface
+inventory; the application and registry sockets remain real.

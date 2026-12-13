@@ -1,0 +1,95 @@
+{
+  "passed": true,
+  "cases": [
+    {
+      "mode": "ordinary",
+      "controllerLocation": "separate-host",
+      "bridgeAndLinkLocalPresent": false,
+      "directEndpointOverrideSet": false,
+      "directEndpointSource": "client-reported",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": true,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "ready"
+    },
+    {
+      "mode": "override",
+      "controllerLocation": "same-host",
+      "bridgeAndLinkLocalPresent": false,
+      "directEndpointOverrideSet": true,
+      "directEndpointSource": "configured",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": null,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    },
+    {
+      "mode": "registry-fallback",
+      "controllerLocation": "separate-host",
+      "bridgeAndLinkLocalPresent": false,
+      "directEndpointOverrideSet": false,
+      "directEndpointSource": "registry-observed",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": null,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    },
+    {
+      "mode": "bridge-lan",
+      "controllerLocation": "separate-host",
+      "bridgeAndLinkLocalPresent": true,
+      "directEndpointOverrideSet": false,
+      "directEndpointSource": "registry-observed",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": null,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    },
+    {
+      "mode": "bridge-ipv6",
+      "controllerLocation": "separate-host",
+      "bridgeAndLinkLocalPresent": true,
+      "directEndpointOverrideSet": false,
+      "directEndpointSource": "registry-observed",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": null,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    }
+  ]
+}

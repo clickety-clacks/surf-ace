@@ -1,3 +1,4 @@
+import type { DirectEndpointRegistration } from "./direct-endpoint.js";
 import { createHash, createPublicKey } from "node:crypto";
 import {
   PublicControllerWireClient,
@@ -63,6 +64,8 @@ type RegistrationPayload = {
   allocationGenerationV1: true;
   clientId: string;
   directEndpoint: string | null;
+  directEndpointSource: "configured" | "client-reported" | null;
+  directEndpointListener: DirectEndpointRegistration["directEndpointListener"];
   pendingPaneReleases: PersistentPaneRetirement[];
   pendingWindowReleases: PersistentWindowRetirement[];
   prePairDescribeV1: true;
@@ -146,7 +149,7 @@ export class ConfiguredServerRegistration {
     private readonly core: SurfaceCore,
     private readonly persist: () => Promise<void>,
     private readonly onError: (error: unknown) => void = () => undefined,
-    directEndpoint: string | null = null,
+    directEndpoint: string | null | (() => DirectEndpointRegistration) = null,
     private readonly onStage: (stage: string) => void = () => undefined,
     private readonly committedState?: () => RegistryRegistrationState,
     private readonly pendingRegistration?: { request: PendingCommittedRegistration | null },
@@ -159,10 +162,23 @@ export class ConfiguredServerRegistration {
         ? "registry store not responding"
         : error.message ?? "registry unavailable")),
     });
-    this.directEndpoint = validateConfiguredDirectEndpoint(directEndpoint);
+    this.directEndpoint = typeof directEndpoint === "function" ? directEndpoint : validateConfiguredDirectEndpoint(directEndpoint);
   }
 
-  private readonly directEndpoint: string | null;
+  private readonly directEndpoint: string | null | (() => DirectEndpointRegistration);
+
+  private endpointRegistration(): DirectEndpointRegistration {
+    if (typeof this.directEndpoint === "function") {
+      const endpoint = this.directEndpoint();
+      validateConfiguredDirectEndpoint(endpoint.directEndpoint);
+      return endpoint;
+    }
+    return {
+      directEndpoint: this.directEndpoint,
+      directEndpointSource: this.directEndpoint === null ? null : "configured",
+      directEndpointListener: null,
+    };
+  }
 
   private setStage(stage: string): void {
     if (!this.stopped) this.onStage(stage);
@@ -302,7 +318,7 @@ export class ConfiguredServerRegistration {
     const payload: RegistrationPayload = {
       allocationGenerationV1: true,
       clientId: this.clientId,
-      directEndpoint: this.directEndpoint,
+      ...this.endpointRegistration(),
       pendingPaneReleases: state.pendingPaneReleases,
       pendingWindowReleases: state.pendingWindowReleases,
       prePairDescribeV1: true,
@@ -424,7 +440,7 @@ export class ConfiguredServerRegistration {
       }
       return {
         clientId: this.clientId,
-        directEndpoint: this.directEndpoint,
+        ...this.endpointRegistration(),
         allocationGenerationV1: true,
         prePairDescribeV1: true,
         registrationResultsV1: true,
@@ -610,13 +626,19 @@ export class ConfiguredServerRegistration {
       this.reportCompatibilityWarning("endpoint-lease-invalid", "Registry endpoint lease is unavailable or malformed; registration labels remain usable");
     }
 
-    if (this.directEndpoint !== null) {
-      if (payload.directEndpoint === this.directEndpoint && payload.prePairDescribeV1 === true && lease !== null) {
+    const endpoint = this.endpointRegistration();
+    if (endpoint.directEndpoint !== null) {
+      if (payload.directEndpoint === endpoint.directEndpoint && payload.prePairDescribeV1 === true && lease !== null) {
         return lease;
       }
       this.reportCompatibilityWarning("endpoint-lease-unavailable",
         "Registry endpoint metadata could not be confirmed; using registration labels without a direct endpoint lease");
       return null;
+    }
+
+    if (endpoint.directEndpointListener !== null && payload.prePairDescribeV1 === true && lease !== null &&
+        typeof payload.directEndpoint === "string" && validateConfiguredDirectEndpoint(payload.directEndpoint) !== null) {
+      return lease;
     }
 
     if ((payload.directEndpoint !== undefined && payload.directEndpoint !== null) || lease !== null) {
