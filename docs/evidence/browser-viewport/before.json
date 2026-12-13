@@ -1,0 +1,19 @@
+{
+  "baselineCommit": "e40dbd72b19c6ea0849703d5ebc7452ee4fcc7b7",
+  "test": "same desktop driver, before composed-frame refresh",
+  "stage": "1-split",
+  "host": {
+    "width": 1412,
+    "height": 1059
+  },
+  "iframe": {
+    "width": 1412,
+    "height": 1059
+  },
+  "guest": {
+    "width": 847,
+    "height": 1059
+  },
+  "result": "viewport did not match during 15-second diagnostic window",
+  "processExitCode": 1
+}
