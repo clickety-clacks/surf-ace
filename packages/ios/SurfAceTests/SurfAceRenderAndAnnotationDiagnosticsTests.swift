@@ -2135,6 +2135,73 @@ final class SurfAceWebCanvasRenderingTests: XCTestCase {
 // fixture that sends CSP frame-ancestors 'none' and X-Frame-Options: DENY.
 @MainActor
 final class SurfAceFrameAncestorsRenderingTests: XCTestCase {
+    func testDocumentedCLIWebsitePath() async throws {
+        let fixture = try FrameAncestorsHTTPFixture()
+        let url = try await fixture.start() + "documented-cli"
+        defer { fixture.stop() }
+        let name = "SurfAceWebsiteCLI-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        let runtime = SurfAceRuntime(userDefaults: defaults,
+            locklessStateURL: directory.appendingPathComponent("state.json"),
+            configuredRegistryURL: URL(string: "ws://127.0.0.1:1/ws")!,
+            annotationClientId: name, enableFleetDiscovery: false, isolatedTestLoopback: true)
+        await runtime.start()
+        addTeardownBlock { await runtime.stop() }
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let registered = await runtime.registerSurfaceForScene(sceneKey: name)
+        let surface = try XCTUnwrap(registered)
+        let pane = try XCTUnwrap(surface.panes.first)
+        let controller = UIHostingController(rootView: SurfAceWindowView(runtime: runtime, surface: surface))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let completion = directory.appendingPathComponent("cli-result.json")
+        let ready: [String: Any] = ["endpoint": "ws://127.0.0.1:\(runtime.serverPort)/ws",
+            "surfaceId": surface.surfaceId, "paneId": pane.paneId,
+            "url": url, "completionPath": completion.path]
+        print("WEBSITE_CLI_READY " + String(decoding: try JSONSerialization.data(withJSONObject: ready), as: UTF8.self))
+        let claim = completion.appendingPathExtension("claimed")
+        for _ in 0..<30 {
+            if FileManager.default.fileExists(atPath: claim.path) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: claim.path),
+                         "Run scripts/run-website-cli-proof.py with the actual Rust CLI")
+        for _ in 0..<300 {
+            if FileManager.default.fileExists(atPath: completion.path) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let result = try Data(contentsOf: completion)
+        let report = try XCTUnwrap(try JSONSerialization.jsonObject(with: result) as? [String: Any])
+        XCTAssertEqual(report["ok"] as? Bool, true, String(decoding: result, as: UTF8.self))
+        func findWeb(_ view: UIView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            return view.subviews.lazy.compactMap { findWeb($0) }.first
+        }
+        var rendered: WKWebView?
+        for _ in 0..<100 {
+            if let web = findWeb(controller.view),
+               (try? await web.evaluateJavaScript("window.top === window && location.href === '\(url)' && document.getElementById('proof')?.textContent === 'Standard site loaded'") as? Bool) == true {
+                rendered = web; break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let web = try XCTUnwrap(rendered, "Documented CLI request must display the protected site in the actual pane")
+        let attachment = XCTAttachment(image: try await web.takeSnapshot(configuration: nil))
+        attachment.name = "documented-cli-protected-site"; attachment.lifetime = .keepAlways
+        add(attachment)
+        print("WEBSITE_CLI_VISIBLE passed=true")
+    }
+
+
     func testTopLevelNavigationAndFramedNegativeControl() async throws {
         let fixture = try FrameAncestorsHTTPFixture()
         let baseURL = try await fixture.start()

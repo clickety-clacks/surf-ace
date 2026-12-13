@@ -31,3 +31,29 @@ not proof of controller transport or an installed device's build or history.
 | HTML meta refresh | Protected page visible | [Screenshot](meta-refresh.png) |
 | HTML location.replace | Protected page visible | [Screenshot](location-replace.png) |
 | HTML iframe, negative control | Protected page blocked | [Screenshot](framed-negative-control.png) |
+
+## Documented CLI path
+
+The companion runner builds no fake protocol responses. It reads the
+`target-apply` example from the built Rust CLI, checks that it matches the
+portable skill, substitutes the private runtime's surface/pane and fixture
+URL, and sends that request through the CLI. The test hosts the real
+`SurfAceWindowView`, runtime, and browser. It requires the protected page's
+text and destination URL to be visible in that pane after the request.
+
+```sh
+cargo build --manifest-path packages/cli/Cargo.toml
+python3 packages/ios/scripts/run-website-cli-proof.py \
+  --device <dedicated-iPad-simulator-id> \
+  --cli packages/cli/target/debug/surf-ace \
+  --output /path/to/new-evidence-directory
+```
+
+The output includes the exact CLI input and receipt, test log, and result
+bundle with a screenshot. The companion test skips when run without its CLI
+runner; the runner requires both a successful CLI receipt and the visible-page
+assertion, so a skipped companion test cannot be reported as a pass.
+
+The documented CLI run passed on the same iOS 27.0 simulator with Xcode 27.2:
+both tests passed, including the real CLI-to-visible-pane assertion. CLI help
+checks also passed (four tests). [CLI-loaded protected page](documented-cli-protected-site.png).
