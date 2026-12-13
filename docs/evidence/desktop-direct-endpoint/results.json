@@ -1,0 +1,53 @@
+{
+  "passed": true,
+  "cases": [
+    {
+      "mode": "ordinary",
+      "directEndpointOverrideSet": false,
+      "directEndpointSource": "client-reported",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": true,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    },
+    {
+      "mode": "override",
+      "directEndpointOverrideSet": true,
+      "directEndpointSource": "configured",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": null,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    },
+    {
+      "mode": "registry-fallback",
+      "directEndpointOverrideSet": false,
+      "directEndpointSource": "registry-observed",
+      "endpointPresent": true,
+      "listenerPortMatched": true,
+      "ownInterfaceMatched": null,
+      "transportReachability": "reachable",
+      "identityConsistency": {
+        "clientId": "matched",
+        "surfaceId": "matched",
+        "registryIdentity": "matched",
+        "endpointLease": "matched"
+      },
+      "applicationReadinessAtFirstObservation": "degraded"
+    }
+  ]
+}

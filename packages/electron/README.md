@@ -46,3 +46,25 @@ is covered. The refresh captures one pixel through the existing pane capture
 path; it does not reload the guest, change site styles, or transfer a pane PNG.
 Requests coalesce per guest and retain the latest geometry. URL assignment also
 uses a timer alongside animation-frame measurement so it can start before paint.
+
+Desktop registry registration reports the client's own direct listener endpoint
+when `SURF_ACE_DIRECT_ENDPOINT` is absent. Address selection prefers a private
+network interface, then the primary LAN interface, and uses the port actually
+bound by the client. If no interface address is available, listener metadata lets
+the registry report its observed peer address instead. An explicit
+`SURF_ACE_DIRECT_ENDPOINT` remains the development/test override.
+
+After building Electron, run `scripts/test-direct-endpoint.ts` with `tsx` to check
+ordinary registration, the explicit override, and the registry-observed fallback
+against a temporary PostgreSQL primary/witness registry and the real desktop
+app. `SURF_ACE_TEST_CLI` selects the CLI binary; `SURF_ACE_ENDPOINT_EVIDENCE` selects
+the output directory. The test calls `fleet-list` and `window-describe` through
+the test registry and removes its temporary client profiles and databases.
+
+From the repository root:
+
+```sh
+pnpm --filter @surf-ace/electron build
+SURF_ACE_TEST_CLI=/path/to/current/surf-ace \
+  pnpm --filter @surf-ace/allocator exec tsx ../electron/scripts/test-direct-endpoint.ts
+```

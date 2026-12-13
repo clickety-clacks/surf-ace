@@ -1,3 +1,4 @@
+import type { DirectEndpointRegistration } from "./direct-endpoint.js";
 import { recordClientDiagnostic } from "./client-flight-recorder.js";
 import {
   createBonjourSurfAceDiscoveryService,
@@ -77,7 +78,7 @@ export class ServerConnection {
 
   constructor(private readonly options: {
     configuredAddress?: string;
-    directEndpoint?: string | null;
+    directEndpoint?: string | null | (() => DirectEndpointRegistration);
     clientId: string;
     core: SurfaceCore;
     persist: () => Promise<void>;

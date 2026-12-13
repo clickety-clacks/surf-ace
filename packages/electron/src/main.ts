@@ -1,3 +1,4 @@
+import { selectDirectEndpoint } from "./direct-endpoint.js";
 import { ConfirmedAnnotationLocalSaves } from "./annotation-local-save.js";
 import { ServerConnection } from "./server-connection.js";
 import { splitResizeMatches, splitResizeIsNoOp } from "./split-resize.js";
@@ -133,6 +134,7 @@ const confirmedAnnotationLocalSaves = new ConfirmedAnnotationLocalSaves();
 let persistenceRecoveryTimer: NodeJS.Timeout | null = null;
 let persistenceRetryDelayMs = 1_000;
 let providerEndpointAvailable = false;
+let selectedProviderPort: number | null = null;
 let providerRetryTimer: NodeJS.Timeout | null = null;
 let resolveProviderRetry: (() => void) | null = null;
 
@@ -362,6 +364,8 @@ async function startProviderEndpoint(): Promise<void> {
           return;
         }
         providerEndpointAvailable = true;
+        selectedProviderPort = port;
+        configuredRegistration?.registrationStateCommitted();
         for (const surface of core.listSurfaces()) broadcastSurfaceState(surface.surfaceId);
         if (port !== WS_PORT) {
           console.warn(`[surf-ace] WS port ${WS_PORT} unavailable; using ${port} for this Electron surface on ${shortHostName()}.`);
@@ -2540,7 +2544,7 @@ async function boot(): Promise<void> {
 
   configuredRegistration = identityClientId ? new ServerConnection({
     configuredAddress,
-    directEndpoint: configuredDirectEndpoint,
+    directEndpoint: () => selectDirectEndpoint(configuredDirectEndpoint, selectedProviderPort, server.wsPath, BIND_ADDRESS),
     clientId: identityClientId,
     core,
     persist: persistRegistryState,
