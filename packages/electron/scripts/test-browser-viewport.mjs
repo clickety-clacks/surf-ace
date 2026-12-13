@@ -11,7 +11,10 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, webContents } from "electron";
-import { referencePixel } from "./private-popout-pixels.mjs";
+import {
+  referencePixel,
+  paintedFrameEvidence,
+} from "./private-popout-pixels.mjs";
 
 async function run() {
   const require = createRequire(import.meta.url);
@@ -307,7 +310,7 @@ async function run() {
       let lastMetrics;
       const metrics = await until(async () => {
         const m = await evaluate(
-          `(async()=>{const v=document.querySelector('webview');if(!v)return null;const g=await v.executeJavaScript('({width:innerWidth,height:innerHeight,token:window.documentToken,title:document.title})');return {host:{width:v.clientWidth,height:v.clientHeight},iframe:{width:v.shadowRoot?.querySelector("iframe")?.clientWidth,height:v.shadowRoot?.querySelector("iframe")?.clientHeight,style:v.shadowRoot?.querySelector("iframe")?.getAttribute("style")},guest:g,id:v.getWebContentsId()}})()`,
+          `(async()=>{const v=document.querySelector('webview');if(!v)return null;const g=await v.executeJavaScript('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,token:window.documentToken,title:document.title})');return {host:{width:v.clientWidth,height:v.clientHeight,dpr:devicePixelRatio},iframe:{width:v.shadowRoot?.querySelector("iframe")?.clientWidth,height:v.shadowRoot?.querySelector("iframe")?.clientHeight,style:v.shadowRoot?.querySelector("iframe")?.getAttribute("style")},guest:g,id:v.getWebContentsId()}})()`,
         );
         lastMetrics = m;
         return (
@@ -357,17 +360,22 @@ async function run() {
         await fs.writeFile(path.join(output, `${stage}.png`), image.toPNG());
         let markerPainted = true;
         if (marker) {
-          const observed = referencePixel(
+          const paintedMarker = paintedFrameEvidence(
             image,
-            marker.x - crop.x,
-            marker.y - crop.y,
+            [
+              {
+                x: marker.x - crop.x,
+                y: marker.y - crop.y,
+                expected: markerReference,
+              },
+            ],
+            crop,
           );
-          markerPainted = markerReference.every(
-            (channel, index) => Math.abs(channel - observed[index]) <= 3,
-          );
+          markerPainted = paintedMarker.matches;
           if (!markerPainted)
             console.log(
-              "MISSING_MARKER=" + JSON.stringify({ stage, observed }),
+              "MISSING_MARKER=" +
+                JSON.stringify({ stage, samples: paintedMarker.samples }),
             );
         }
         return (

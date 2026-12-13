@@ -50,3 +50,8 @@ the Linux control; no deployed client was operated.
 ![macOS simple page after sibling close](macos-simple-after-close.png)
 
 ![macOS modern site after window resize](macos-modern-after-resize.png)
+
+The full sequence also passed with `--force-device-scale-factor=2` on Linux.
+`scale2-results.json` records both host and guest `devicePixelRatio` as 2. Pixel
+samples map logical viewport coordinates to the captured raster scale; raw CSS
+coordinates are not treated as backing-pixel coordinates.

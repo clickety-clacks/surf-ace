@@ -1,0 +1,178 @@
+[
+  {
+    "stage": "1-full",
+    "host": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2,
+      "token": 0.7265098789546015,
+      "title": "Viewport paint"
+    },
+    "id": 3,
+    "coloredPixels": 3145716
+  },
+  {
+    "stage": "1-split",
+    "host": {
+      "width": 1412,
+      "height": 1059,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 1059,
+      "dpr": 2,
+      "token": 0.7265098789546015,
+      "title": "Viewport paint"
+    },
+    "id": 3,
+    "coloredPixels": 2514916
+  },
+  {
+    "stage": "1-closed",
+    "host": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2,
+      "token": 0.7265098789546015,
+      "title": "Viewport paint"
+    },
+    "id": 3,
+    "coloredPixels": 3145716
+  },
+  {
+    "stage": "1-window-resize",
+    "host": {
+      "width": 1412,
+      "height": 894,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 894,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 894,
+      "dpr": 2,
+      "token": 0.7265098789546015,
+      "title": "Viewport paint"
+    },
+    "id": 3,
+    "coloredPixels": 1978996
+  },
+  {
+    "stage": "2-full",
+    "host": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2,
+      "token": 0.35721577758078893,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 4,
+    "coloredPixels": 2705056
+  },
+  {
+    "stage": "2-split",
+    "host": {
+      "width": 1412,
+      "height": 1059,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 1059,
+      "dpr": 2,
+      "token": 0.35721577758078893,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 4,
+    "coloredPixels": 502685
+  },
+  {
+    "stage": "2-closed",
+    "host": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1694,
+      "height": 1059,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1694,
+      "height": 1059,
+      "dpr": 2,
+      "token": 0.35721577758078893,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 4,
+    "coloredPixels": 806922
+  },
+  {
+    "stage": "2-window-resize",
+    "host": {
+      "width": 1412,
+      "height": 894,
+      "dpr": 2
+    },
+    "iframe": {
+      "width": 1412,
+      "height": 894,
+      "style": "flex: 1 1 auto; width: 100%; border: 0px;"
+    },
+    "guest": {
+      "width": 1412,
+      "height": 894,
+      "dpr": 2,
+      "token": 0.35721577758078893,
+      "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
+    },
+    "id": 4,
+    "coloredPixels": 367144
+  }
+]
