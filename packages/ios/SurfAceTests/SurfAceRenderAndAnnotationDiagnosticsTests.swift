@@ -2068,8 +2068,10 @@ final class SurfAceWebCanvasRenderingTests: XCTestCase {
         let reference = WKWebView(frame: window.bounds)
         let plain = "<!doctype html><html><head><meta name='viewport' content='width=device-width'></head><body><h1>Ordinary document</h1><p>Dark text with no author background.</p></body></html>"
         let dark = "<!doctype html><html><head><meta name='viewport' content='width=device-width'><style>:root { color-scheme: dark; }</style></head><body><h1>Dark canvas</h1><p>No author background.</p></body></html>"
-        var pages: [(String, String, Bool)] = [("plain", plain, false), ("dark-scheme", dark, false),
-            ("standard-site", "https://www.w3.org/History/19921103-hypertext/hypertext/WWW/TheProject.html", true)]
+        var pages: [(String, String, Bool)] = [("plain", plain, false), ("dark-scheme", dark, false)]
+        if let url = ProcessInfo.processInfo.environment["SURF_ACE_CANVAS_STANDARD_SITE_URL"] {
+            pages.append(("standard-site", url, true))
+        }
         if let url = ProcessInfo.processInfo.environment["SURF_ACE_CANVAS_ACCEPTANCE_URL"] {
             pages.append(("sign-in", url, true))
         }
