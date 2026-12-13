@@ -15,7 +15,7 @@
       "width": 1694,
       "height": 1059,
       "dpr": 2,
-      "token": 0.7265098789546015,
+      "token": 0.06495112013476934,
       "title": "Viewport paint"
     },
     "id": 3,
@@ -37,7 +37,7 @@
       "width": 1412,
       "height": 1059,
       "dpr": 2,
-      "token": 0.7265098789546015,
+      "token": 0.06495112013476934,
       "title": "Viewport paint"
     },
     "id": 3,
@@ -59,7 +59,7 @@
       "width": 1694,
       "height": 1059,
       "dpr": 2,
-      "token": 0.7265098789546015,
+      "token": 0.06495112013476934,
       "title": "Viewport paint"
     },
     "id": 3,
@@ -81,7 +81,7 @@
       "width": 1412,
       "height": 894,
       "dpr": 2,
-      "token": 0.7265098789546015,
+      "token": 0.06495112013476934,
       "title": "Viewport paint"
     },
     "id": 3,
@@ -103,11 +103,11 @@
       "width": 1694,
       "height": 1059,
       "dpr": 2,
-      "token": 0.35721577758078893,
+      "token": 0.32944288226275475,
       "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
     },
     "id": 4,
-    "coloredPixels": 2705056
+    "coloredPixels": 509427
   },
   {
     "stage": "2-split",
@@ -125,11 +125,11 @@
       "width": 1412,
       "height": 1059,
       "dpr": 2,
-      "token": 0.35721577758078893,
+      "token": 0.32944288226275475,
       "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
     },
     "id": 4,
-    "coloredPixels": 502685
+    "coloredPixels": 171994
   },
   {
     "stage": "2-closed",
@@ -147,7 +147,7 @@
       "width": 1694,
       "height": 1059,
       "dpr": 2,
-      "token": 0.35721577758078893,
+      "token": 0.32944288226275475,
       "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
     },
     "id": 4,
@@ -169,10 +169,10 @@
       "width": 1412,
       "height": 894,
       "dpr": 2,
-      "token": 0.35721577758078893,
+      "token": 0.32944288226275475,
       "title": "KORA · THE OPERATING SYSTEM FOR INTELLIGENCE"
     },
     "id": 4,
-    "coloredPixels": 367144
+    "coloredPixels": 463154
   }
 ]

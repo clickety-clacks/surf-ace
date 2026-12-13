@@ -24,7 +24,9 @@ SURF_ACE_VIEWPORT_COVERED=1 SURF_ACE_VIEWPORT_SITE=https://kora.fun/ \
   node_modules/.bin/electron scripts/test-browser-viewport.mjs
 ```
 
-Use an isolated test desktop session. On Linux, pass the display's usual Electron
+Use an isolated test desktop session. The fixture prints `VIEWPORT_SCRATCH`;
+remove that disposable profile after the Electron process exits. It is retained
+for diagnostics because deleting an active browser profile races its writers. On Linux, pass the display's usual Electron
 platform arguments. The fixture never uses an installed client profile. Its
 registry supplies test labels; it does not exercise PostgreSQL registry custody.
 On macOS, native DNS-SD is stubbed for this configured-registry test.

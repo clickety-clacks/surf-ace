@@ -9,6 +9,8 @@ readback, retained guest/document identity and composed pane pixels.
 The matched control uses the earlier PR revision `e40dbd72` and the same final
 desktop driver. Before the frame refresh, the host and its internal iframe reached 1412×1059,
 while the guest stayed at 847×1059 for the entire 15-second diagnostic window.
+The final driver exits 1 on that failed control and exits 0 on the passing runs;
+explicit test exit bypasses the product's ordinary successful quit path.
 Separately, hiding the client before URL apply suspended its animation-frame
 readiness callback: the URL was never assigned before the eight-second apply
 waiter timed out with `started_unverified`.

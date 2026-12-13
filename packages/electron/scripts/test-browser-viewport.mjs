@@ -32,6 +32,7 @@ async function run() {
     gpuDisabled: false,
   });
   console.log("viewport fixture starting");
+  console.log("VIEWPORT_SCRATCH=" + scratch);
   const output = process.env.SURF_ACE_VIEWPORT_OUTPUT || scratch;
   await fs.mkdir(output, { recursive: true });
   // The configured loopback registry supplies labels; this viewport test needs no native DNS-SD browse.
@@ -503,9 +504,8 @@ async function run() {
     for (const client of registry.clients) client.terminate();
     registry.close();
     simple.close();
-    for (const win of BrowserWindow.getAllWindows()) win.destroy();
-    if (output !== scratch)
-      await fs.rm(scratch, { recursive: true, force: true });
+    // app.exit closes the test windows. Destroying the last one first would
+    // start product shutdown and could replace the assertion status with quit(0).
     app.exit(process.exitCode === 1 ? 1 : 0);
   }
 }
