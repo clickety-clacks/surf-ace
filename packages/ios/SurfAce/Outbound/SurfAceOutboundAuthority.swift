@@ -32,6 +32,10 @@ struct SurfAceOutboundMembership: Codable, Equatable, Sendable {
         } == true
     }
 
+    mutating func retainRef(_ local: String) {
+        setWireRef(wireRef(local), for: local)
+    }
+
     mutating func setWireRef(_ wire: String, for local: String) {
         if localRefs == nil { localRefs = [:] }
         localRefs?[local] = wire
@@ -160,7 +164,17 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             unboundReleases.removeAll()
         }
         current?.location = location
+        for draft in (drawingDrafts ?? [:]).values where draft.fleetId == binding.fleetId {
+            retainDrawingSource(draft)
+        }
         try repairUnsubmittedRefs(through: highestRef)
+    }
+
+    mutating func retainDrawingSource(_ draft: SurfAceOutboundDrawingDraft) {
+        guard let fleetId = draft.fleetId, var member = memberships[fleetId] else { return }
+        member.retainRef(draft.windowRef)
+        member.retainRef(draft.paneRef)
+        memberships[fleetId] = member
     }
 
     private mutating func repairUnsubmittedRefs(through highestRef: UInt64) throws {
@@ -369,6 +383,11 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     mutating func announcement() throws -> SurfAceFleetInventory {
         guard var member = current else { throw SurfAceFleetError("offline", "Display has no saved enrollment") }
         if let snapshot = member.announcement, snapshot.revision == inventoryRevision { return snapshot }
+        // Persist the projected offer before sending it, including claims with no reply or drawing.
+        for window in windows.values {
+            member.retainRef(window.ref)
+            for ref in window.panes.values { member.retainRef(ref) }
+        }
         let snapshot = SurfAceFleetInventory(
             revision: inventoryRevision,
             windows: windows.values.sorted { Self.refLess($0.ref, $1.ref) }.map { window in

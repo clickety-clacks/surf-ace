@@ -7171,6 +7171,7 @@ extension SurfAceRuntime {
                     begun.windowRef = window.ref
                     begun.paneRef = ref
                     if begun.fleetId == nil { begun.fleetId = outbound.selectedFleet }
+                    outbound.retainDrawingSource(begun)
                     if outbound.drawingDrafts?[ref]?.entryId != begun.entryId {
                         var drafts = outbound.drawingDrafts ?? [:]
                         drafts[ref] = begun

@@ -148,6 +148,34 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
+    func testOutboundHealthyLinkAfterFailedStreamAndFragment() async throws {
+        let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_BROWSER_GATE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+
+        let start = app.links["Open failing stream"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        start.tap()
+        let recover = app.links["Open the healthy page"].firstMatch
+        XCTAssertTrue(recover.waitForExistence(timeout: 15))
+        let (_, failed) = try await URLSession.shared.data(from: gate.appendingPathComponent("break-stream"))
+        XCTAssertEqual((failed as? HTTPURLResponse)?.statusCode, 204)
+        recover.tap()
+
+        let anchor = app.links["Jump to the blue section"].firstMatch
+        XCTAssertTrue(anchor.waitForExistence(timeout: 15))
+        let (_, healthy) = try await URLSession.shared.data(from: gate.appendingPathComponent("capture-healthy"))
+        XCTAssertEqual((healthy as? HTTPURLResponse)?.statusCode, 204)
+        anchor.tap()
+        let section = app.staticTexts["Blue section proof"].firstMatch
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: section)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 15), .completed)
+        let (_, scrolled) = try await URLSession.shared.data(from: gate.appendingPathComponent("capture-anchor"))
+        XCTAssertEqual((scrolled as? HTTPURLResponse)?.statusCode, 204)
+        attachRecoveryScreenshot("Healthy browser page after following its in-document link")
+    }
+
+    @MainActor
     func testOutboundChooseFleetWithConfirmation() throws {
         let destination = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_FLEET"])
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
