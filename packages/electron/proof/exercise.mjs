@@ -96,7 +96,10 @@ try {
   }
   assert(address, "Service did not reach its listening state");
   const electronArgs = process.env.SURF_ACE_TEST_UNSANDBOXED === "1" ? ["--no-sandbox", "--disable-gpu"] : [];
-  electronArgs.push(`--user-data-dir=${join(out, "display")}`, ".");
+  const profile = join(out, "display");
+  const xdotool = process.env.SURF_ACE_TEST_XDOTOOL;
+  if (xdotool) electronArgs.push("--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0");
+  electronArgs.push(`--user-data-dir=${profile}`, ".");
   const env = { ...process.env, SURF_ACE_URL: address };
   let desktop = start(electron, electronArgs, env, "desktop.log");
 
@@ -115,9 +118,9 @@ try {
   const show = await call("show", label, siteUrl);
   assert.equal(show.state, "pending");
   await until(() => call("status", show.requestId), ({ state }) => state === "loaded" || state === "displayed");
-  const screenshot = async (name, expected, ...flags) => {
+  const screenshot = async (name, expected, address = label, ...flags) => {
     const file = join(out, name);
-    const capture = await call("capture", label, "--out", file, ...flags);
+    const capture = await call("capture", address, "--out", file, ...flags);
     const done = capture.state === "pending" ?
       await until(() => call("status", capture.requestId), ({ state }) => state !== "pending") : capture;
     assert.equal(done.state, "displayed", JSON.stringify(done));
@@ -127,8 +130,8 @@ try {
   };
   await screenshot("website.png", ["206c9e"]);
 
-  if (process.env.SURF_ACE_TEST_XDOTOOL) {
-    const x = (...args) => exec(process.env.SURF_ACE_TEST_XDOTOOL, args);
+  if (xdotool) {
+    const x = (...args) => exec(xdotool, args);
     const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
     await x("mousemove", "--window", id, "70", "172", "click", "1", "type", "real terminal input");
     await until(() => typed, (value) => value === "real terminal input");
@@ -157,6 +160,87 @@ try {
   const after = await screenshot("restored-pdf.png", ["b54f1f"]);
   assert.equal(after.entryId, painted.entryId);
   assert((await stat(join(out, "restored-pdf.png"))).size > 0);
+
+  if (xdotool) {
+    const x = (...args) => exec(xdotool, args);
+    const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    const targetList = async () => {
+      const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+      return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    };
+    function command(socket, method, params = {}) {
+      return new Promise((resolve, reject) => {
+        const reply = ({ data }) => {
+          const response = JSON.parse(data);
+          if (response.id !== 1) return;
+          socket.removeEventListener("message", reply);
+          if (response.error) reject(new Error(response.error.message));
+          else resolve(response.result);
+        };
+        socket.addEventListener("message", reply);
+        socket.send(JSON.stringify({ id: 1, method, params }));
+      });
+    }
+    async function debugTarget(matches) {
+      const target = await until(() => targetList().then((items) => items.find(matches)).catch(() => null), Boolean);
+      const socket = new WebSocket(target.webSocketDebuggerUrl);
+      await once(socket, "open");
+      return { socket, target };
+    }
+    const { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+    const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    async function clickControl(title, paneLabel = label) {
+      const expression = `Array.from(document.querySelectorAll('.pane:not([hidden])')).filter(row =>
+        row.querySelector('.badge').textContent === ${JSON.stringify(paneLabel)}).flatMap(row =>
+        Array.from(row.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === ${JSON.stringify(title)}))
+        .map(button => {const r = button.getBoundingClientRect(); return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})[0]`;
+      const [px, py] = await until(() => evaluate(expression), Boolean);
+      await x("mousemove", "--window", id, String(px), String(py), "click", "1");
+    }
+    try {
+      const split = await call("split", label, "--direction", "horizontal");
+      assert.equal(split.state, "pending");
+      const layout = await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 2);
+      const second = layout.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+      const secondLabel = `${first.windowLabel}${second.paneLabel}`;
+      await clickControl("Expand pane");
+      await until(() => evaluate("document.querySelectorAll('.pane:not([hidden])').length"), (count) => count === 1);
+      const hiddenUrl = `${siteUrl}?hidden=1`;
+      const hidden = await call("show", secondLabel, hiddenUrl);
+      const loaded = await until(() => call("status", hidden.requestId), ({ state }) => ["loaded", "displayed", "failed"].includes(state));
+      assert.equal(loaded.state, "loaded");
+      await clickControl("Restore pane layout");
+      await until(() => evaluate("document.querySelectorAll('.pane:not([hidden])').length"), (count) => count === 2);
+      const revealed = await screenshot("revealed.png", ["206c9e"], secondLabel);
+      assert.equal(revealed.entryId, loaded.entryId);
+
+      const crashed = await debugTarget(({ url }) => url === hiddenUrl);
+      void command(crashed.socket, "Page.crash").catch(() => {});
+      await once(crashed.socket, "close");
+      const replacement = await debugTarget(({ id, url }) => id !== crashed.target.id && url === hiddenUrl);
+      replacement.socket.close();
+      assert.equal((await screenshot("recovered.png", ["206c9e"], secondLabel)).entryId, loaded.entryId);
+
+      await clickControl("Draw or save annotation", secondLabel);
+      const [left, top] = await until(() => evaluate(`(() => {
+        const canvas = document.querySelector('.drawing');
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        return [rect.x + 45, rect.y + 125];
+      })()`), Boolean);
+      await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
+        "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
+      await clickControl("Draw or save annotation", secondLabel);
+      const saved = await until(() => call("read", secondLabel), (value) => value.annotation?.saved);
+      assert.equal(saved.entryId, loaded.entryId);
+      await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
+      assert.equal(delivered.entryId, loaded.entryId);
+      console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Mouse Draw and Done saved a visible stroke and received a journal acknowledgement.");
+    } finally {
+      chrome.close();
+    }
+  }
   console.log("Real service and CLI drove protected Chromium, immediate binary PDF capture, and receipt/history restoration across clean quit.");
   if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
 } finally {

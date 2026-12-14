@@ -42,12 +42,13 @@ function addPane(ref) {
   const zoom = button("100%", "Reset content size", () => edit("scale", ref, { scale: 1 }));
   let scale = 1;
   const draw = button("Draw", "Draw or save annotation", () => toggleDrawing(ref));
+  const expand = button("⤢", "Expand pane", () => window.popOut({ windowRef, paneRef: ref }));
   row.append(badge, back, forward, form, zoomOut, zoom, zoomIn, draw,
     button("PDF", "Open PDF", () => edit("pdf", ref)),
     button("Split", "Split pane", (event) => edit("split", ref, { direction: event.shiftKey ? "vertical" : "horizontal" })),
-    button("×", "Close pane", () => edit("close", ref)));
+    expand, button("×", "Close pane", () => edit("close", ref)));
   strip.append(row);
-  const control = { row, badge, back, forward, address, draw, setScale(value) {
+  const control = { row, badge, back, forward, address, draw, expand, setScale(value) {
     scale = value;
     zoom.textContent = Math.round(value * 100) + "%";
   } };
@@ -130,6 +131,11 @@ window.renderChrome = async (state) => {
     const control = controls.get(pane.ref) ?? addPane(pane.ref);
     const { row, badge, back, forward, address } = control;
     control.rect = pane.rect;
+    row.hidden = pane.hidden;
+    control.expand.hidden = !pane.canPop;
+    control.expand.textContent = pane.popped ? "⤡" : "⤢";
+    control.expand.title = pane.popped ? "Restore pane layout" : "Expand pane";
+    control.expand.setAttribute("aria-label", control.expand.title);
     position(row, { ...pane.rect, height: 42 });
     const drawing = drawings.get(pane.ref);
     if (drawing && pane.drawing !== drawing.frameId) {
@@ -137,6 +143,7 @@ window.renderChrome = async (state) => {
       drawings.delete(pane.ref);
       control.draw.textContent = "Draw";
     } else if (drawing) {
+      drawing.canvas.hidden = pane.hidden;
       position(drawing.canvas, { ...pane.rect, y: pane.rect.y + 42, height: Math.max(0, pane.rect.height - 42) });
     }
     control.draw.title = pane.annotation || "Draw or save annotation";

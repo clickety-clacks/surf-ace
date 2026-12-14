@@ -25,7 +25,7 @@ export type PresentationSnapshot = {
   scale: number;
   panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string }>;
   stacking: string[];
-  popOut: string | null;
+  popOut: { paneRef: string; viewport: Rect } | null;
   chromeHitRects: Rect[];
 };
 
@@ -121,13 +121,13 @@ export class ProductAppliance {
     }
     window.snapshot = snapshot;
     const source = materialization(snapshot);
-    const selected = snapshot.panes.find((pane) => pane.paneRef === snapshot.popOut);
+    const selected = snapshot.popOut;
     return window.bridge.applyPresentation({
       windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
       materialization: source,
-      panes: snapshot.panes.map(({ paneRef, entryId, rect }) => ({ paneRef, entryId, viewport: rect })),
+      panes: snapshot.panes.map(({ paneRef, entryId, rect }) => ({ paneRef, entryId, viewport: selected?.paneRef === paneRef ? selected.viewport : rect })),
       selected: selected ? {
-        paneId: Number(selected.paneRef), paneLineageId: selected.paneRef, content: selected.rect, overlay: selected.rect,
+        paneId: Number(selected.paneRef), paneLineageId: selected.paneRef, content: selected.viewport, overlay: selected.viewport,
       } : null,
       overlays: snapshot.chromeHitRects.map((rect, index) => {
         const pane = snapshot.panes.find(({ rect: bounds }) => bounds.x === rect.x && bounds.y >= rect.y) ?? snapshot.panes[0];

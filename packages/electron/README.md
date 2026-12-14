@@ -48,7 +48,7 @@ DATABASE_URL=postgresql://localhost/surf_ace_test \
   SURF_ACE_BUILD_VERSION="$product_version" SURF_ACE_BUILD_COMMIT="$service_source_commit" \
   SURF_ACE_TEST_SERVICE=/absolute/allocator/dist/main.js \
   SURF_ACE_TEST_CLI=/absolute/surf-ace \
-  pnpm test:e2e -- /absolute/evidence
+  pnpm test:e2e /absolute/evidence
 ```
 
 The service listens on a disposable loopback port. The exercise drives the

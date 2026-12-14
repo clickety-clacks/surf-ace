@@ -19,3 +19,4 @@ input { min-width: 0; width: 100%; background: #182334; }
 .divider[data-direction="vertical"] { cursor: row-resize; }
 .divider:hover { background: #8ad8c5; }
 .drawing { position: absolute; touch-action: none; cursor: crosshair; background: #fff; }
+[hidden] { display: none; }

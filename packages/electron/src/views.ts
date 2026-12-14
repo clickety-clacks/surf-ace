@@ -84,6 +84,7 @@ type Frame = {
   native?: NativeEvent;
   presentationRevision: number;
   geometryKey: string;
+  popOut?: string;
   panes: Map<string, PaneView>;
   ready: Promise<void>;
 };
@@ -120,6 +121,12 @@ export class Views {
       const frame = this.frames.get(edit.windowRef);
       if (frame?.window.webContents !== event.sender) return;
       await this.local(edit).catch((error) => this.setError(String(error)));
+    });
+    ipcMain.on("surf-ace-pop-out", (event, { windowRef, paneRef }: { windowRef: string; paneRef: string }) => {
+      const frame = this.frames.get(windowRef);
+      if (frame?.window.webContents !== event.sender || !frame.panes.has(paneRef)) return;
+      frame.popOut = frame.popOut === paneRef ? undefined : paneRef;
+      this.redraw();
     });
     ipcMain.handle("surf-ace-drawing", async (event, input: {
       action: "begin" | "done" | "cancel"; windowRef: string; paneRef: string; strokes?: CompletedAnnotationFrame["strokes"];
@@ -227,7 +234,9 @@ export class Views {
       void this.local({ action: "closeWindow", windowRef: ref }).catch((error) => this.setError(String(error)));
     });
     window.webContents.on("render-process-gone", () => {
-      if (!this.quitting && !window.isDestroyed()) loadChrome();
+      if (this.quitting || window.isDestroyed()) return;
+      for (const ref of frame.panes.keys()) this.drawings.delete(ref);
+      loadChrome();
     });
     window.on("closed", () => {
       this.appliance.bridge?.dispose(ref);
@@ -277,9 +286,11 @@ export class Views {
       const bounds = frame.window.getContentBounds();
       const leaves: Leaf[] = [];
       const dividers: Divider[] = [];
-      layout(local.tree, { x: 0, y: toolbar, width: bounds.width, height: Math.max(0, bounds.height - toolbar) }, leaves, dividers);
+      const content = { x: 0, y: toolbar, width: bounds.width, height: Math.max(0, bounds.height - toolbar) };
+      layout(local.tree, content, leaves, dividers);
+      if (frame.popOut && !leaves.some(({ ref }) => ref === frame.popOut)) frame.popOut = undefined;
       const currentPanes = panes(local.tree);
-      const geometryKey = JSON.stringify([leaves, local.topologyRevision, currentPanes.map((pane) =>
+      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, currentPanes.map((pane) =>
         [current(pane)?.entryId, pane.scale])]);
       if (geometryKey !== frame.geometryKey) {
         frame.geometryKey = geometryKey;
@@ -292,7 +303,10 @@ export class Views {
         frame.window.contentView.removeChildView(pane.view);
         this.closeView(pane);
       }
-      const chrome = leaves.map(({ ref, rect }) => {
+      const visibleLeaves = frame.popOut ? [{ ref: frame.popOut, rect: content }] : leaves;
+      const chrome = leaves.map(({ ref, rect: normal }) => {
+        const hidden = !!frame.popOut && frame.popOut !== ref;
+        const rect = frame.popOut === ref ? content : normal;
         const localPane = currentPanes.find((candidate) => candidate.ref === ref)!;
         const entry = current(localPane);
         const previousPane = frame.panes.get(ref);
@@ -308,17 +322,22 @@ export class Views {
         const label = windowName?.panes.find((candidate) => candidate.ref === ref)?.paneLabel;
         const height = Math.max(0, rect.height - header);
         const previous = pane.view.getBounds();
-        if (pane.pdfPaint && (previous.width !== rect.width || previous.height !== height)) this.awaitPdfPaint(pane);
+        const visible = !hidden && rect.width > 0 && height > 0;
+        if (pane.pdfPaint && (previous.width !== rect.width || previous.height !== height ||
+          (!pane.pdfFrame && !pane.finishPdfPaint && pane.phase !== "failed" && visible && this.visible(frame)))) {
+          this.awaitPdfPaint(pane);
+        }
         pane.view.setBounds({ ...rect, y: rect.y + header, height });
         const draft = this.drawings.get(ref);
-        pane.view.setVisible(rect.width > 0 && height > 0 && !draft);
+        if (!visible) pane.finishPdfPaint?.();
+        pane.view.setVisible(visible && !draft);
         if (pane.view.webContents.getZoomFactor() !== localPane.scale) pane.view.webContents.setZoomFactor(localPane.scale);
         if (pane.entry?.entryId !== entry?.entryId || pane.epoch === 0) this.navigate(frame, ref, pane, entry);
         this.observeFrame(frame, ref, pane);
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
         const delivered = saved && deliveryState(state.annotations, saved.eventId)?.phase === "delivered";
         return {
-          ref, rect, drawing: draft?.frame.frameId,
+          ref, rect, hidden, drawing: draft?.frame.frameId, popped: frame.popOut === ref, canPop: leaves.length > 1,
           annotation: saved ? delivered ? "Delivered" : "Saved locally" : "",
           label: label === undefined ? "Pending name" : `${windowName!.windowLabel}${label}`,
           phase: pane.message ?? (entry && pane.phase === "loading" ? "Loading" : ""),
@@ -334,7 +353,7 @@ export class Views {
       if (this.frames.get(local.ref) !== frame || frame.window.isDestroyed()) return;
       try {
         await frame.window.webContents.executeJavaScript(
-          `renderChrome(${JSON.stringify({ windowRef: local.ref, indicator: windowName?.windowLabel, status: this.error || this.status, panes: chrome, dividers })})`,
+          `renderChrome(${JSON.stringify({ windowRef: local.ref, indicator: windowName?.windowLabel, status: this.error || this.status, panes: chrome, dividers: frame.popOut ? [] : dividers })})`,
         );
       } catch (error) {
         if (this.frames.get(local.ref) === frame && !frame.window.isDestroyed()) throw error;
@@ -343,7 +362,7 @@ export class Views {
       this.projectAppliance(frame, local, leaves, dividers, bounds);
       if (windowName && this.visible(frame)) {
         visible.push({ ...windowName, panes: windowName.panes.filter(({ ref }) => {
-          const leaf = leaves.find((item) => item.ref === ref);
+          const leaf = visibleLeaves.find((item) => item.ref === ref);
           return !!leaf && leaf.rect.width > 0 && leaf.rect.height >= header;
         }) });
       }
@@ -368,6 +387,7 @@ export class Views {
     const revision = frame.presentationRevision;
     if (!bridge || frame.projectedRevision === revision) return;
     frame.projectedRevision = revision;
+    const chromeLeaves = frame.popOut ? [{ ref: frame.popOut, rect: { x: 0, y: toolbar, width: bounds.width, height: Math.max(0, bounds.height - toolbar) } }] : leaves;
     const snapshot: PresentationSnapshot = {
       windowRef: frame.ref, windowIncarnation: frame.incarnation, revision, layoutRevision: local.topologyRevision,
       rootRect: { x: 0, y: 0, width: bounds.width, height: bounds.height },
@@ -381,11 +401,14 @@ export class Views {
           rect: { ...rect, y: rect.y + header, height: Math.max(0, rect.height - header) },
         };
       }),
-      stacking: leaves.map(({ ref }) => ref), popOut: null,
+      stacking: [...leaves.filter(({ ref }) => ref !== frame.popOut), ...leaves.filter(({ ref }) => ref === frame.popOut)].map(({ ref }) => ref),
+      popOut: frame.popOut ? { paneRef: frame.popOut, viewport: {
+        ...chromeLeaves[0].rect, y: toolbar + header, height: Math.max(0, chromeLeaves[0].rect.height - header),
+      } } : null,
       chromeHitRects: [
         { x: 0, y: 0, width: bounds.width, height: toolbar },
-        ...leaves.map(({ rect }) => ({ ...rect, height: Math.min(rect.height, header) })),
-        ...dividers.map(({ rect }) => rect),
+        ...chromeLeaves.map(({ rect }) => ({ ...rect, height: Math.min(rect.height, header) })),
+        ...(frame.popOut ? [] : dividers.map(({ rect }) => rect)),
       ],
     };
     void bridge.applyPresentation(snapshot).catch((error) => {
@@ -429,7 +452,12 @@ export class Views {
   private awaitPdfPaint(pane: PaneView) {
     pane.finishPdfPaint?.();
     pane.pdfFrame = undefined;
-    pane.pdfPaint = new Promise((resolve) => { pane.finishPdfPaint = resolve; });
+    pane.pdfPaint = new Promise((resolve) => {
+      pane.finishPdfPaint = () => {
+        pane.finishPdfPaint = undefined;
+        resolve();
+      };
+    });
   }
 
   private navigate(frame: Frame, ref: string, pane: PaneView, entry?: Entry) {
@@ -584,7 +612,9 @@ export class Views {
       if (pane.epoch !== epoch) throw new Error("The pane changed before capture");
       if (pane.phase === "failed") throw new Error(pane.message);
       const drawing = this.drawings.get(paneRef);
-      if (!this.visible(frame) || (!drawing && !pane.view.getVisible())) throw new Error("The pane has no visible viewport");
+      if (!this.visible(frame) || (frame.popOut && frame.popOut !== paneRef) || (!drawing && !pane.view.getVisible())) {
+        throw new Error("The pane has no visible viewport");
+      }
       const bounds = pane.view.getBounds();
       const presentationRevision = frame.presentationRevision;
       const viewport = this.viewport(frame, pane);
