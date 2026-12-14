@@ -362,11 +362,11 @@ try {
     event("rollback.verified", { refusedRef: replacedRef, newRef: windows[0].panes[1].ref,
         acceptedRevision: rollback.revision, repairedRevision: confirmed });
 } finally {
+    transport.close();
     for (const client of sockets.clients) client.terminate();
     await stopObserver(recorder, "SIGINT");
     await stopObserver(logger, "SIGTERM");
     writeFileSync("proof/display.jsonl", rows.map(row => JSON.stringify(row)).join("\n") + "\n");
-    transport.close();
 }
 
 function makePDF() {
