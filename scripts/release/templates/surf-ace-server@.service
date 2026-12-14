@@ -1,12 +1,11 @@
 [Unit]
-Description=Surf Ace central server (%i)
+Description=Surf Ace fleet service (%i)
 After=network-online.target postgresql.service
 Wants=network-online.target
 
 [Service]
 Type=notify
 NotifyAccess=all
-WatchdogSec=60s
 User=surf-ace
 Group=surf-ace
 WorkingDirectory=/opt/surf-ace-server
