@@ -12,6 +12,7 @@ struct SurfAceOutboundMembership: Codable, Equatable, Sendable {
     var names: [String: SurfAceOutboundName] = [:]
     var releases: [SurfAceFleetRelease] = []
     var retired: Set<String> = []
+    var historicalAssignments: [String: SurfAceFleetAssignment]?
     var announcement: SurfAceFleetInventory?
     var confirmedRevision: Int64?
     var ownershipPending = false
@@ -88,6 +89,19 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     var history: [String: [SurfAceFleetFields]] = [:]
     var unboundReleases: [SurfAceFleetRelease] = []
     var receipts: [SurfAceOutboundRequestKey: SurfAceOutboundReceipt] = [:]
+    var drawingDrafts: [String: SurfAceOutboundDrawingDraft]?
+    var annotationReferences: [String: SurfAceOutboundAnnotationReference]?
+    private var annotationMaterial: SurfAceLocklessJSON?
+
+    var annotationOutbox: AnnotationOutboxState {
+        (try? annotationMaterial?.fleetDecode(AnnotationOutboxState.self)) ?? AnnotationOutboxState()
+    }
+
+    mutating func editAnnotations(_ edit: (inout AnnotationOutboxState) throws -> Void) throws {
+        var state = annotationOutbox
+        try edit(&state)
+        annotationMaterial = try SurfAceLocklessJSON.fleetEncode(state)
+    }
 
     var current: SurfAceOutboundMembership? {
         get { selectedFleet.flatMap { memberships[$0] } }
@@ -99,6 +113,9 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     mutating func select(_ fleetId: String) {
         guard selectedFleet != fleetId else { return }
         selectedFleet = fleetId
+        for ref in drawingDrafts?.keys.sorted() ?? [] where drawingDrafts?[ref]?.fleetId == nil {
+            drawingDrafts?[ref]?.fleetId = fleetId
+        }
         inventoryRevision += 1
     }
 
@@ -211,11 +228,35 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             }
         }
         let released = Set(reply.released.map(\.ref))
+        var historical = member.historicalAssignments ?? [:]
+        for ref in released {
+            if let assignment = member.names[ref]?.assignment { historical[ref] = assignment }
+        }
+        member.historicalAssignments = historical
         member.retired.formUnion(released)
         member.releases.removeAll { released.contains($0.ref) }
         for ref in released { member.names.removeValue(forKey: ref) }
         if reply.revision == inventoryRevision { member.ownershipPending = false }
         current = member
+    }
+
+    mutating func reconcileAnnotationAssignments(_ revision: Int64) throws {
+        guard let member = current, member.announcement?.revision == revision else { return }
+        let fleet = member.binding.fleetId
+        let outcomes: [AnnotationSourceOutcome] = windows.values.compactMap { window in
+            guard let windowName = member.names[window.ref] else { return nil }
+            let panes = window.panes.values.compactMap { ref in
+                member.names[ref].map { (ref, $0.assignment.annotationAssignment) }
+            }
+            return AnnotationSourceOutcome(fleetId: fleet, windowRef: window.ref,
+                                           windowAssignment: windowName.assignment.annotationAssignment,
+                                           panes: Dictionary(uniqueKeysWithValues: panes))
+        }
+        try editAnnotations { outbox in
+            outbox.bindFirstFleet(fleet)
+            outbox.reconcileAssignments(outcomes)
+            outbox.reconcileReleases(fleetId: fleet, releasedRefs: Array(member.retired))
+        }
     }
 
     func locate(_ target: SurfAceFleetTarget, in live: [String: SurfAceLocklessSurfaceMaterial]) throws
@@ -269,5 +310,48 @@ struct SurfAceOutboundOwnershipStore: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try location.setResourceValues(values)
+    }
+}
+
+struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
+    let entryId: String
+    let frameId: String
+    let windowRef: String
+    let paneRef: String
+    var fleetId: String?
+    let url: String?
+    let presentationRevision: Int
+    let openedAt: Int64
+    var updatedAt: Int64
+    let viewport: SurfAceFleetFields
+    let image: Data
+    var strokes: [SurfAceAnnotationFrameStroke] = []
+
+    func completed() throws -> CompletedAnnotationFrame {
+        let viewport = try SurfAceLocklessJSON.object(viewport).fleetDecode(OutboundAnnotationViewport.self)
+        let samples = strokes.map { stroke in
+            OutboundAnnotationStroke(
+                strokeId: stroke.strokeId,
+                points: stroke.points.map { .init(x: $0.x, y: $0.y, pressure: $0.pressure) },
+                bbox: .init(x: stroke.bbox.x, y: stroke.bbox.y, width: stroke.bbox.width, height: stroke.bbox.height),
+                startedAt: stroke.startedAt, endedAt: stroke.endedAt
+            )
+        }
+        return CompletedAnnotationFrame(
+            entryId: entryId, presentationRevision: presentationRevision, frameId: frameId,
+            contextKey: url ?? entryId, url: url, openedAt: openedAt, updatedAt: updatedAt,
+            viewport: viewport, strokes: samples, image: image
+        )
+    }
+}
+
+struct SurfAceOutboundAnnotationReference: Codable, Equatable, Sendable {
+    let eventId: String
+    let frameId: String
+}
+
+extension SurfAceFleetAssignment {
+    var annotationAssignment: OutboundAnnotationAssignment {
+        OutboundAnnotationAssignment(id: id, generation: Int(generation))
     }
 }

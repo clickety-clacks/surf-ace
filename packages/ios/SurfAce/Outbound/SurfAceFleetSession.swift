@@ -82,11 +82,39 @@ final class SurfAceFleetSession {
         publisher = Task { await publish(on: connection) }
     }
 
-    func appendAnnotation(_ record: SurfAceFleetFields) async throws -> SurfAceFleetMessage {
-        guard binding != nil, let connection else { throw SurfAceFleetError("offline", "Fleet is disconnected") }
-        let reply = try await connection.exchange("annotation.append", fields: ["record": .object(record)])
-        try reply.require("annotation.appended")
-        return reply
+    private func appendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
+        async throws -> OutboundAnnotationCursor {
+        guard socket === connection, let runtime, binding != nil,
+              confirmed == runtime.outboundInventoryRevision else {
+            throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
+        }
+        var record = pending.record
+        var stagedFile: URL?
+        defer { if let stagedFile { try? FileManager.default.removeItem(at: stagedFile) } }
+        if let bytes = pending.bytes {
+            let file = runtime.outboundAnnotationTransferFile()
+            stagedFile = file
+            try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
+            let blob = try await socket.offerFile(file, mediaType: "image/png")
+            record.frame?.image.transferId = blob.transferId.uuidString.lowercased()
+        }
+        guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
+            throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
+        }
+        let reply = try await socket.exchange("annotation.append", fields: ["record": try SurfAceLocklessJSON.fleetEncode(record)])
+        do {
+            try reply.require("annotation.appended")
+        } catch let error as SurfAceFleetError {
+            if let rejected = OutboundAnnotationRecordRejected(rawValue: error.code) { throw rejected }
+            if error.code == "service_unavailable", socket === connection {
+                await socket.close()
+            }
+            throw error
+        }
+        guard let cursor = reply.fields["cursor"] else {
+            throw SurfAceFleetError("invalid_message", "Annotation acceptance has no journal cursor")
+        }
+        return try cursor.fleetDecode(OutboundAnnotationCursor.self)
     }
 
     private func run() async {
@@ -200,6 +228,13 @@ final class SurfAceFleetSession {
                 try await runtime.confirmOutboundInventory(result.revision)
                 confirmed = result.revision
                 runtime.reportOutboundConnection(.connected, error: nil)
+                if let sessionId, let binding {
+                    runtime.setOutboundAnnotationSession(.init(id: sessionId, fleetId: binding.fleetId,
+                        appendAnnotation: { [weak self] record in
+                            guard let self else { throw CancellationError() }
+                            return try await self.appendAnnotation(record, on: socket)
+                        }))
+                }
                 if runtime.outboundInventoryRevision == confirmed { return }
                 ceiling = 1
             } catch let error as SurfAceFleetError where error.code == "service_unavailable" {
@@ -250,6 +285,7 @@ final class SurfAceFleetSession {
     private func endSession() {
         publisher?.cancel()
         publisher = nil
+        if binding != nil { runtime?.setOutboundAnnotationSession(nil) }
         if let socket = connection { Task { await socket.close() } }
         connection = nil
         binding = nil

@@ -96,6 +96,31 @@ enum SurfAceOutboundCommands {
         case "close":
             try expectTopology(args, surface: surface, outbound: outbound)
             result = try close(args, surface: surface, pane: pane, outbound: &outbound, state: &state)
+        case "annotations.remove":
+            guard let frameId = args["frameId"]?.fleetString,
+                  outbound.annotationReferences?[pane.history.visible.historyEntryId]?.frameId == frameId,
+                  let strokes = args["strokeIds"]?.fleetArray,
+                  let annotations = pane.history.visible.annotations.fleetObject,
+                  let encoded = annotations["drawingData"]?.fleetString,
+                  let drawing = Data(base64Encoded: encoded),
+                  let stored = annotations["strokesById"] else {
+                throw SurfAceFleetError("stale_content", "The frame is not the current pane overlay")
+            }
+            let transformed = try surfAceRemovingAnnotationStrokes(
+                drawingData: drawing, strokesById: try stored.fleetDecode([String: SurfAceStroke].self),
+                requestedStrokeIds: strokes.compactMap(\.fleetString)
+            )
+            var updated = pane
+            var window = surface
+            updated.history.visible.annotations = .object([
+                "drawingData": .string(transformed.drawingData.base64EncodedString()),
+                "strokesById": try SurfAceLocklessJSON.fleetEncode(transformed.strokesById)
+            ])
+            window.panes[String(pane.paneId)] = updated
+            window.surfaceRevision += 1
+            state.liveSurfaces[surface.surfaceId] = window
+            result = ["frameId": .string(frameId),
+                      "removedStrokeIds": .array(transformed.removedStrokeIds.map(SurfAceLocklessJSON.string))]
         case "clear", "history.move":
             guard args["expectedContentRevision"]?.fleetInteger == contentRevision(pane) else {
                 throw SurfAceFleetError("stale_content", "The pane's current entry has changed",

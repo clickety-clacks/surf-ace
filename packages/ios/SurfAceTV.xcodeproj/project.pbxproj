@@ -14,6 +14,8 @@
 		21EDB35446520D05FC60A8C6 /* SurfAceLocklessConsumableOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C85BBB28AAB2F7D74E220CF /* SurfAceLocklessConsumableOperations.swift */; };
 		2274D9C536C74ADD58605C8C /* SurfAceHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101E8DB6A6C5E0E44141E393 /* SurfAceHTTPServer.swift */; };
 		22959BFC3A7983F50C81D157 /* SurfAceRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D0F2912A0665C2C49932ABA /* SurfAceRuntime.swift */; };
+		EF1ED00D11F9964C7E14CCFD /* AnnotationOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 214B9A683A7D1F80CA7D953B /* AnnotationOutbox.swift */; };
+		44E393D825F5759D2D5E991F /* AnnotationDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6B3AA6AEE7A00BCDF34E0E0 /* AnnotationDelivery.swift */; };
 		3CA0C30FE18E00D955C7B60D /* SurfAceFleetConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DBFB064EDE8EE91687CD20F /* SurfAceFleetConnection.swift */; };
 		36A2D2900F943B814CB73861 /* SurfAceFleetSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB9EEFA250C8B2CCBA657C6F /* SurfAceFleetSession.swift */; };
 		21E8020EE031E022F3523702 /* SurfAceFleetSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96E812369179474FDF188850 /* SurfAceFleetSocket.swift */; };
@@ -58,6 +60,8 @@
 		B0062FD4D3081FB37AA2A180 /* SurfAceTVPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0B1E1D149395D6342BA923E /* SurfAceTVPaneView.swift */; };
 		B12F32DC896FE44813D2AA38 /* SurfAceAnnotationPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE62DD5EB6326DCBFACC0BC7 /* SurfAceAnnotationPublisher.swift */; };
 		C7303AF3CD9617DF58A9958E /* SurfAceRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D0F2912A0665C2C49932ABA /* SurfAceRuntime.swift */; };
+		0951194426A54DDA2FD6DA76 /* AnnotationOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 214B9A683A7D1F80CA7D953B /* AnnotationOutbox.swift */; };
+		84E8FB00DE7769C5E5B6EA58 /* AnnotationDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6B3AA6AEE7A00BCDF34E0E0 /* AnnotationDelivery.swift */; };
 		FBFE91E1C9FD3F79DFEB05E3 /* SurfAceFleetConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DBFB064EDE8EE91687CD20F /* SurfAceFleetConnection.swift */; };
 		07CCC3119C4C1AFC808F3457 /* SurfAceFleetSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB9EEFA250C8B2CCBA657C6F /* SurfAceFleetSession.swift */; };
 		04115DD56DCBECA17D0FFA9B /* SurfAceFleetSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96E812369179474FDF188850 /* SurfAceFleetSocket.swift */; };
@@ -116,6 +120,8 @@
 		4A6C511E9E640A38A2399D6A /* SurfAceAnnotationOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfAceAnnotationOutbox.swift; sourceTree = "<group>"; };
 		4A97D5A825A270ED8C5422B5 /* SurfAceIdentityStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfAceIdentityStore.swift; sourceTree = "<group>"; };
 		4D0F2912A0665C2C49932ABA /* SurfAceRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfAceRuntime.swift; sourceTree = "<group>"; };
+		214B9A683A7D1F80CA7D953B /* AnnotationOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboundAnnotations/AnnotationOutbox.swift; sourceTree = "<group>"; };
+		D6B3AA6AEE7A00BCDF34E0E0 /* AnnotationDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboundAnnotations/AnnotationDelivery.swift; sourceTree = "<group>"; };
 		5DBFB064EDE8EE91687CD20F /* SurfAceFleetConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceFleetConnection.swift; sourceTree = "<group>"; };
 		BB9EEFA250C8B2CCBA657C6F /* SurfAceFleetSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceFleetSession.swift; sourceTree = "<group>"; };
 		96E812369179474FDF188850 /* SurfAceFleetSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceFleetSocket.swift; sourceTree = "<group>"; };
@@ -183,6 +189,8 @@
 				156A7E9BE1810A1505B90C61 /* SurfAceLocklessUIProjection.swift */,
 				FD07E85E04A90B274617D77E /* SurfAceModels.swift */,
 				4D0F2912A0665C2C49932ABA /* SurfAceRuntime.swift */,
+				214B9A683A7D1F80CA7D953B /* AnnotationOutbox.swift */,
+				D6B3AA6AEE7A00BCDF34E0E0 /* AnnotationDelivery.swift */,
 				5DBFB064EDE8EE91687CD20F /* SurfAceFleetConnection.swift */,
 				BB9EEFA250C8B2CCBA657C6F /* SurfAceFleetSession.swift */,
 				96E812369179474FDF188850 /* SurfAceFleetSocket.swift */,
@@ -460,6 +468,8 @@
 				9B17CA05CE8E5AFD256C96D9 /* SurfAceLocklessUIProjection.swift in Sources */,
 				99DC48785A44C6DCB93945BC /* SurfAceModels.swift in Sources */,
 				22959BFC3A7983F50C81D157 /* SurfAceRuntime.swift in Sources */,
+				EF1ED00D11F9964C7E14CCFD /* AnnotationOutbox.swift in Sources */,
+				44E393D825F5759D2D5E991F /* AnnotationDelivery.swift in Sources */,
 				3CA0C30FE18E00D955C7B60D /* SurfAceFleetConnection.swift in Sources */,
 				36A2D2900F943B814CB73861 /* SurfAceFleetSession.swift in Sources */,
 				21E8020EE031E022F3523702 /* SurfAceFleetSocket.swift in Sources */,
@@ -511,6 +521,8 @@
 				33B003E1AAE07F31E9A1A3BB /* SurfAceLocklessUIProjection.swift in Sources */,
 				F74F9A2FD6590E9951769FAE /* SurfAceModels.swift in Sources */,
 				C7303AF3CD9617DF58A9958E /* SurfAceRuntime.swift in Sources */,
+				0951194426A54DDA2FD6DA76 /* AnnotationOutbox.swift in Sources */,
+				84E8FB00DE7769C5E5B6EA58 /* AnnotationDelivery.swift in Sources */,
 				FBFE91E1C9FD3F79DFEB05E3 /* SurfAceFleetConnection.swift in Sources */,
 				07CCC3119C4C1AFC808F3457 /* SurfAceFleetSession.swift in Sources */,
 				04115DD56DCBECA17D0FFA9B /* SurfAceFleetSocket.swift in Sources */,
