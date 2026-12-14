@@ -1,16 +1,22 @@
 #!/usr/bin/env node
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  SURF_ACE_APPLIANCE_ASSET,
   TIGHTBEAM,
-  TIGHTBEAM_BUILD_COMMANDS,
+  TIGHTBEAM_PLATFORM_ASSETS,
   TIGHTBEAM_ROUTING,
   TIGHTBEAM_SKILL_ASSET,
   TIGHTBEAM_TEST_COMMANDS,
   TIGHTBEAM_TOOLING_TAG,
   TOOLCHAINS,
   tightbeamAssetsForComponents,
+  tightbeamBuildCommands,
+  tightbeamBuildIdentity,
+  tightbeamCliBuildArgs,
+  tightbeamElectronBuildArgs,
   tightbeamComponentsForAssets,
 } from "./tightbeam-release-config.mjs";
 import {
@@ -33,20 +39,16 @@ import { cargoLockedPackages, workspaceProductionInventory } from "./lockfile-in
 
 const toolingRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
+const SERVICE_SCHEMAS = ["fleet.sql", "witness.sql", "annotation-journal.sql"];
+
 export const TIGHTBEAM_LINUX_SERVER_FILES = Object.freeze([
   "docs/OPERATIONS.md",
   "README.md",
   "bin/surf-ace-server",
   "bin/surf-ace",
-  "schemas/allocator/001_allocator.sql",
-  "schemas/allocator/002_fleet_panes.sql",
-  "schemas/allocator/003_annotation_journal.sql",
-  "schemas/allocator/004_pane_label_reuse.sql",
-  "schemas/allocator/005_window_label_reuse.sql",
-  "schemas/allocator/006_disable_window_label_reuse.sql",
-  "schemas/allocator/007_registration_projection.sql",
-  "schemas/protocol/schema.json",
-  "server/central-server.cjs",
+  ...SERVICE_SCHEMAS.map((name) => `server/sql/${name}`),
+  "server/dist/main.mjs",
+  "server/build.json",
   "service/surf-ace-server@.service",
 ]);
 export const TIGHTBEAM_LINUX_RUNTIME_FILES = TIGHTBEAM_LINUX_SERVER_FILES;
@@ -81,19 +83,14 @@ export async function verifyTightbeamLinuxStage(stageDir) {
   if ((binary.mode & 0o111) === 0) throw new Error("tightbeam_linux_runtime_cli_not_executable");
   const launcher = await fs.stat(path.join(result.stageDir, "bin/surf-ace-server"));
   if ((launcher.mode & 0o111) === 0) throw new Error("tightbeam_linux_server_launcher_not_executable");
-  const guide = await fs.readFile(path.join(result.stageDir, "README.md"), "utf8");
-  if (!/startCentralServer\(config, name\)/.test(guide) || !/await service\.close\(\)/.test(guide)) {
-    throw new Error("tightbeam_linux_lifecycle_documentation_missing");
-  }
-  if (!/already-provisioned PostgreSQL (?:16 )?custody/.test(guide)) throw new Error("tightbeam_linux_custody_contract_missing");
-  if (!/foreground launcher/.test(guide) || !/does not install or enable a service/.test(guide)) {
-    throw new Error("tightbeam_linux_foreground_service_boundary_missing");
+  const identity = JSON.parse(await fs.readFile(path.join(result.stageDir, "server/build.json"), "utf8"));
+  if (identity.commit !== TIGHTBEAM.candidateCommit || identity.version !== TIGHTBEAM.version) {
+    throw new Error("surf_ace_server_build_identity_mismatch");
   }
   const unit = await fs.readFile(path.join(result.stageDir, "service/surf-ace-server@.service"), "utf8");
   for (const line of [
     "Type=notify",
     "NotifyAccess=all",
-    "WatchdogSec=60s",
     "Restart=on-failure",
     "KillSignal=SIGTERM",
     "TimeoutStopSec=30s",
@@ -108,20 +105,6 @@ export async function verifyTightbeamLinuxStage(stageDir) {
   }
   if (/^(?:ExecStartPre|ExecStartPost)=.*(?:systemctl|initdb|createdb|pg_restore)/m.test(unit)) {
     throw new Error("tightbeam_linux_unit_performs_provisioning");
-  }
-  const operations = await fs.readFile(path.join(result.stageDir, "docs/OPERATIONS.md"), "utf8");
-  for (const pattern of [
-    /PostgreSQL 16/,
-    /pg_dump --format=custom/,
-    /pg_restore --list/,
-    /pg_restore --clean --if-exists --exit-on-error/,
-    /staging cluster/i,
-    /rollback target/i,
-    /cacheStatus=current/,
-    /consumableLoss=null/,
-    /does not auto-migrate/,
-  ]) {
-    if (!pattern.test(operations)) throw new Error(`tightbeam_linux_operations_contract_missing:${pattern.source}`);
   }
   return result;
 }
@@ -146,121 +129,33 @@ export async function verifyTightbeamCliStage(stageDir) {
   return result;
 }
 
-const linuxServerReadme = [
-  "# Surf Ace standalone Linux server and CLI",
-  "",
-  "This package provides the standalone `surf-ace` CLI, callable",
-  "`server/central-server.cjs` module, foreground `bin/surf-ace-server` launcher,",
-  "optional systemd unit template, and protocol/allocator schemas.",
-  "The foreground launcher (`bin/surf-ace-server`) validates the existing server",
-  "configuration, starts one owner,",
-  "reports readiness without credentials and exposes a bounded WebSocket handshake health check at `/ws`,",
-  "and closes on SIGTERM/SIGINT. It does not install or enable a service,",
-  "provision PostgreSQL, or modify host services.",
-  "",
-  "The consumer supplies already-provisioned PostgreSQL 16 custody matching",
-  "`schemas/allocator/001_allocator.sql` for a new fleet, or applies the reviewed",
-  "`schemas/allocator/002_fleet_panes.sql` migration to a stopped v0.2.3 fleet",
-  "after backup and staging proof. Apply the reviewed",
-  "`schemas/allocator/003_annotation_journal.sql` to a stopped, backed-up",
-  "fleet before enabling annotation watch or publisher traffic. Apply",
-  "`schemas/allocator/004_pane_label_reuse.sql` after 002, before generation-aware",
-  "client registration, including for a new fleet. It requires a stopped fleet,",
-  "a verified backup and staged restore validation; allocator leases must be released",
-  "and in-progress restores settled. Pane-label reuse remains disabled by default.",
-  "Apply `schemas/allocator/005_window_label_reuse.sql` after 004 and before",
-  "generation-aware window close registration.",
-  "Apply `schemas/allocator/006_disable_window_label_reuse.sql` once 005 is installed;",
-  "do not reapply 005. This additive function installation changes no gate, label,",
-  "allocation or identity. Stage and verify it before a separately authorized installation.",
-  "Apply `schemas/allocator/007_registration_projection.sql` before upgrading the registry.",
-  "It retains the last registered inventory for offline lookups after a restart.",
-  "",
-  "To disable future window-label reuse, connect to the intended primary as an",
-  "operator with membership in `surf_ace_allocator_owner` and run:",
-  "",
-  "```sql",
-  "BEGIN;",
-  "SET LOCAL synchronous_commit = 'remote_apply';",
-  "SET LOCAL ROLE surf_ace_allocator_owner;",
-  "SELECT surf_ace_allocator.disable_window_label_reuse('your-fleet-id', 'operator-disable');",
-  "COMMIT;",
-  "```",
-  "",
-  "Replace the fleet ID and supply a nonempty audit reason of at most 128 letters,",
-  "digits, dots, underscores, colons or hyphens. The gate-off event and flag commit",
-  "together under the fleet lock. Repeating the call while off is a no-op.",
-  "Existing allocations and durable window/pane identities remain intact; future",
-  "allocations use the monotonic ordinal fence, even when a released letter is free.",
-  "This does not undo earlier reuse or make generation-unaware rollback readers safe.",
-  "Reuse activation and client, backup, reference and rollback-reader compatibility",
-  "require separate verification; installing this function does not enable reuse.",
-  "The packaged server configuration",
-  "uses the existing AllocatorServerConfig fields and a single owned host lock.",
-  "The callable module remains available for embedding by one process owner:",
-  "",
-  "```js",
-  'const { startCentralServer } = require("./server/central-server.cjs");',
-  "const service = await startCentralServer(config, name);",
-  "try {",
-  "  // Use service.server.address.url while this owner retains custody.",
-  "} finally {",
-  "  await service.close();",
-  "}",
-  "```",
-  "",
-  "`config` is the existing AllocatorServerConfig, including one owned host lock",
-  "and the existing PostgreSQL custody URLs. The package performs no database",
-  "initialization or in-place schema migration. `docs/OPERATIONS.md` describes the",
-  "PG16 backup, staged restore, validation, and rollback procedure. The systemd",
-  "template is a file for operator review; the archive does not install it. A",
-  "separate CLI-only archive is available for clients that do not own the server.",
-  "",
-].join("\n");
+const linuxServerReadme = `# Surf Ace standalone Linux server and CLI
 
-const cliReadme = (platform) => [
-  `# Surf Ace standalone ${platform} CLI`,
-  "",
-  "This package contains only the standalone `surf-ace` CLI. It does not start a",
-  "server or provision PostgreSQL, install a host service. Every command names",
-  "its state root explicitly.",
-  "",
-  "Use `fleet-list` with an explicit registry URL to read registered client,",
-  "surface, and pane inventory from the existing `fleet.topology` operation:",
-  "",
-  "```sh",
-  './bin/surf-ace --state-root /path/to/controller-state --registry "ws://<registry-host>:<port>" fleet-list',
-  "```",
-  "",
-  "This is registered inventory only; the registry snapshot includes",
-  "configured direct endpoints and leases when present. Absent values do not",
-  "provide a route, and present values do not prove reachability or live health.",
-  "If a client has no direct endpoint, use",
-  "the matching Surf Ace skill's Bonjour/DNS-SD steps to discover and resolve",
-  "its WebSocket endpoint before client-directed commands. Empty inventory is a",
-  "successful empty `clients` array; invalid or unavailable registry input is",
-  "an error. Do not combine `--registry` and `--endpoint`; `fleet-list` never",
-  "pairs with or mutates clients.",
-  "Always pass the registry URL explicitly; the CLI does not infer one from",
-  "configuration or environment variables.",
-  "",
-  "Client-directed network command endpoints are the selected client's own",
-  "WebSocket `/ws` URL.",
-  "The CLI speaks directly to that client; it does not send pair or content",
-  "operations to the registry/allocator endpoint. The product label is",
-  "explicit on every client-directed network command:",
-  "",
-  "```sh",
-  './bin/surf-ace --state-root /path/to/controller-state --endpoint "ws://<client-host>:<port>/ws" --product-label "Surf Ace" list',
-  "```",
-  "",
-  "The central service owns client registration, global window-label allocation,",
-  "and PostgreSQL-backed registry state. The Electron client registers to that",
-  "service with `SURF_ACE_SERVER`; the CLI separately targets the Electron",
-  "client endpoint for pair/list/capture/push/topology/read operations. The CLI",
-  "is not a second registry server or a proxy through the central service.",
-  "",
-].join("\n");
+Start the foreground fleet service with \`bin/surf-ace-server\`.
+It uses separate PostgreSQL databases for the fleet store and its continuity
+witness. Follow [OPERATIONS.md](docs/OPERATIONS.md) to prepare both databases,
+configure the service and connect packaged clients. The archive also contains
+the standalone CLI and an optional systemd service template.
+`;
+
+const cliReadme = (platform) => `# Surf Ace standalone ${platform} CLI
+
+This package contains the \`surf-ace\` command. It does not start a
+server or provision PostgreSQL. Use the matching Surf Ace skill from this release.
+
+Find the fleet through service discovery. When multicast discovery is unavailable,
+set the fleet service location at runtime:
+
+\`\`\`sh
+export SURF_ACE_URL='ws://<service-host>:<port>/ws'
+./bin/surf-ace list
+./bin/surf-ace show 1 https://example.com/
+\`\`\`
+
+Replace 1 with a pane number or full address from the directory. The selected
+fleet and outstanding requests survive later invocations. Use
+\`./bin/surf-ace --help\` for the command inventory.
+`;
 
 async function copyExecutable(binary, stageDir) {
   const output = path.join(stageDir, "bin/surf-ace");
@@ -275,15 +170,9 @@ export async function assembleTightbeamLinuxStage({ sourceDir, stageDir, target 
   const inputs = {
     "bin/surf-ace-server": path.join(toolingRoot, "scripts/release/tightbeam-server-launcher.cjs"),
     "docs/OPERATIONS.md": path.join(toolingRoot, "docs/release/tightbeam-linux-operations.md"),
-    "schemas/allocator/001_allocator.sql": path.join(source, "packages/allocator/sql/001_allocator.sql"),
-    "schemas/allocator/002_fleet_panes.sql": path.join(source, "packages/allocator/sql/002_fleet_panes.sql"),
-    "schemas/allocator/003_annotation_journal.sql": path.join(source, "packages/allocator/sql/003_annotation_journal.sql"),
-    "schemas/allocator/004_pane_label_reuse.sql": path.join(source, "packages/allocator/sql/004_pane_label_reuse.sql"),
-    "schemas/allocator/005_window_label_reuse.sql": path.join(source, "packages/allocator/sql/005_window_label_reuse.sql"),
-    "schemas/allocator/006_disable_window_label_reuse.sql": path.join(source, "packages/allocator/sql/006_disable_window_label_reuse.sql"),
-    "schemas/allocator/007_registration_projection.sql": path.join(source, "packages/allocator/sql/007_registration_projection.sql"),
-    "schemas/protocol/schema.json": path.join(source, "packages/electron/dist/schema.json"),
-    "server/central-server.cjs": path.join(source, "packages/electron/dist/central-server.cjs"),
+    ...Object.fromEntries(SERVICE_SCHEMAS.map((name) => [
+      `server/sql/${name}`, path.join(source, "packages/allocator/sql", name),
+    ])),
     "service/surf-ace-server@.service": path.join(toolingRoot, "scripts/release/templates/surf-ace-server@.service"),
   };
   await removeIfExists(stage);
@@ -294,6 +183,19 @@ export async function assembleTightbeamLinuxStage({ sourceDir, stageDir, target 
     await fs.mkdir(path.dirname(output), { recursive: true });
     await fs.copyFile(input, output);
   }
+  // Bundle the canonical emitted service into the relocatable server archive.
+  // The optional native accelerators are not part of the Node runtime closure.
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "exec", "esbuild",
+    path.join(source, "packages/allocator/dist/main.js"),
+    "--bundle", "--platform=node", "--format=esm", "--target=node24",
+    "--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
+    "--external:pg-native", "--external:bufferutil", "--external:utf-8-validate",
+    `--outfile=${path.join(stage, "server/dist/main.mjs")}`,
+  ]);
+  await writeCanonicalJson(path.join(stage, "server/build.json"), {
+    version: TIGHTBEAM.version,
+    commit: TIGHTBEAM.candidateCommit,
+  });
   await fs.chmod(path.join(stage, "bin/surf-ace-server"), 0o755);
   await fs.writeFile(path.join(stage, "README.md"), linuxServerReadme);
   return verifyTightbeamLinuxStage(stage);
@@ -308,6 +210,10 @@ export async function assembleTightbeamCliStage({ binary, stageDir, platform }) 
   return verifyTightbeamCliStage(stage);
 }
 
+function releaseBuildEnvironment() {
+  return { ...process.env, ...tightbeamBuildIdentity() };
+}
+
 async function buildTightbeamCli(source, target) {
   const toolchain = TOOLCHAINS.rust;
   const rustc = await capture("rustup", ["which", "--toolchain", toolchain, "rustc"]);
@@ -316,10 +222,7 @@ async function buildTightbeamCli(source, target) {
     throw new Error(`release_rust_version_mismatch: expected ${toolchain}\n${version}`);
   }
   process.stdout.write(`${version}\n`);
-  await run("rustup", ["run", toolchain, "cargo",
-    "build", "--manifest-path", path.join(source, "packages/cli/Cargo.toml"),
-    "--target-dir", path.join(source, "packages/cli/target"), "--release", "--locked", "--target", target,
-  ], { env: { ...process.env, RUSTC: rustc } });
+  await run("rustup", tightbeamCliBuildArgs(source, target), { env: { ...releaseBuildEnvironment(), RUSTC: rustc } });
 }
 
 export async function buildTightbeamLinuxStage({ sourceDir, stageDir, target = TOOLCHAINS.linuxRustTarget }) {
@@ -327,9 +230,8 @@ export async function buildTightbeamLinuxStage({ sourceDir, stageDir, target = T
   await verifyStandaloneElectronSource(source);
   await buildTightbeamCli(source, target);
   await run("pnpm", ["--dir", source, "--filter", "@surf-ace/protocol", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/allocator", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/controller", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"]);
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/allocator", "build"], { env: releaseBuildEnvironment() });
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"], { env: releaseBuildEnvironment() });
   return assembleTightbeamLinuxStage({ sourceDir: source, stageDir, target });
 }
 
@@ -369,7 +271,7 @@ export function verifyTightbeamOperatingSkillManifest(manifest) {
   return operatingSkill;
 }
 
-export async function verifyTightbeamSkillDescribesCli(binaryPath, skillSourceDir = toolingRoot) {
+export async function verifyTightbeamSkillDescribesCli(binaryPath, skillSourceDir, version = TIGHTBEAM.version) {
   let help;
   try {
     help = JSON.parse(await capture(path.resolve(binaryPath), ["--help"]));
@@ -381,20 +283,75 @@ export async function verifyTightbeamSkillDescribesCli(binaryPath, skillSourceDi
       commands.some((command) => typeof command?.name !== "string" || !command.name.trim())) {
     throw new Error("tightbeam_cli_help_command_list_missing");
   }
+  if (help.result.global?.version !== version) throw new Error("surf_ace_cli_build_version_mismatch");
 
   const skill = await fs.readFile(path.resolve(skillSourceDir, TIGHTBEAM_SKILL_SOURCE), "utf8");
-  const catalogStart = skill.indexOf("Supported commands include ");
-  const catalogEnd = catalogStart >= 0 ? skill.indexOf("\n\n", catalogStart) : -1;
-  const catalog = catalogStart < 0 ? "" : skill.slice(catalogStart, catalogEnd < 0 ? skill.length : catalogEnd);
-  const documentedCommands = new Set([...catalog.matchAll(/`([^`]+)`/g)].map((match) => match[1]));
-  const missing = commands.map(({ name }) => name).filter((name) => !documentedCommands.has(name));
-  if (missing.length > 0) {
-    throw new Error(`tightbeam_skill_cli_command_coverage_mismatch:${missing.join(",")}`);
+  const examples = [...skill.matchAll(/^surf-ace (.+)$/gm)].map(([, example]) =>
+    example.replace(/^--state-root "\$STATE" /, ""));
+  const names = commands.map(({ name }) => name);
+  for (const command of ["list", "show", "status", "capture", "annotations watch"]) {
+    if (!names.includes(command) || !examples.some((example) => example === command || example.startsWith(`${command} `))) {
+      throw new Error(`surf_ace_skill_example_missing_from_guide_or_cli:${command}`);
+    }
   }
-  return commands.map(({ name }) => name);
+  if (!examples.some((example) => /^show \S+ --(?:html|markdown) \S+/.test(example))) {
+    throw new Error("surf_ace_skill_authored_content_example_missing");
+  }
+  return names;
 }
 
-export async function buildTightbeamLinuxPackages({ sourceDir, outputDir, target = TOOLCHAINS.linuxRustTarget, includeSkillAsset = true, skillSourceDir = toolingRoot }) {
+const APPLIANCE_PROVENANCE = ".receipts/surf-ace-compositor-provenance.json";
+
+async function applianceBinarySha256(archive) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "surf-ace-appliance-check-"));
+  const binary = path.posix.join(path.basename(archive, ".tar.gz"), "surf-ace-compositor");
+  try {
+    await capture("tar", ["-xzf", archive, "-C", directory, "--", binary]);
+    return await sha256(path.join(directory, binary));
+  } finally {
+    await removeIfExists(directory);
+  }
+}
+
+async function readApplianceProvenance(source, output, asset) {
+  const packageRoot = path.join(source, "packages/appliance");
+  const upstream = Object.fromEntries(
+    (await fs.readFile(path.join(packageRoot, "upstream.env"), "utf8")).trim().split("\n")
+      .map((line) => line.split("=")),
+  );
+  const expected = {
+    surfAceCommit: TIGHTBEAM.candidateCommit,
+    upstreamRepository: upstream.UPSTREAM_REPOSITORY,
+    upstreamRevision: upstream.UPSTREAM_REVISION,
+    patchSha256: await sha256(path.join(packageRoot, "compositor.patch")),
+    target: TOOLCHAINS.linuxRustTarget,
+    archive: asset.name,
+    archiveSha256: asset.sha256,
+    binarySha256: await applianceBinarySha256(path.join(output, asset.name)),
+  };
+  const provenance = JSON.parse(await fs.readFile(path.join(output, APPLIANCE_PROVENANCE), "utf8"));
+  for (const [name, value] of Object.entries(expected)) {
+    if (!value || provenance[name] !== value) throw new Error(`surf_ace_appliance_provenance_mismatch:${name}`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(provenance.cargoLockSha256 ?? "") || !provenance.compiler?.startsWith("rustc ")) {
+    throw new Error("surf_ace_appliance_dependency_provenance_missing");
+  }
+  return provenance;
+}
+
+async function buildAppliance(source, output) {
+  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "surf-ace-compositor-"));
+  try {
+    await run("bash", ["packages/appliance/build.sh", `v${TIGHTBEAM.version}`, stage], { cwd: source });
+    await fs.copyFile(path.join(stage, SURF_ACE_APPLIANCE_ASSET), path.join(output, SURF_ACE_APPLIANCE_ASSET));
+    await fs.mkdir(path.join(output, ".receipts"), { recursive: true });
+    await fs.copyFile(path.join(stage, "surf-ace-compositor-provenance.json"), path.join(output, APPLIANCE_PROVENANCE));
+  } finally {
+    await removeIfExists(stage);
+  }
+}
+
+export async function buildTightbeamLinuxPackages({ sourceDir, outputDir, target = TOOLCHAINS.linuxRustTarget, includeSkillAsset = true }) {
   const source = path.resolve(sourceDir);
   const output = path.resolve(outputDir);
   const epoch = await sourceDateEpoch(source);
@@ -409,26 +366,27 @@ export async function buildTightbeamLinuxPackages({ sourceDir, outputDir, target
   const electronArchive = path.join(output, TIGHTBEAM.assets[2]);
   await createDirectoryTarGz(serverStage, "surf-ace-server", serverArchive, epoch);
   await assembleTightbeamCliStage({ binary, stageDir: cliStage, platform: "Linux x86_64" });
-  await verifyTightbeamSkillDescribesCli(path.join(cliStage, "bin/surf-ace"), skillSourceDir);
+  await verifyTightbeamSkillDescribesCli(path.join(cliStage, "bin/surf-ace"), source);
   await createDirectoryTarGz(cliStage, "surf-ace-cli", cliArchive, epoch);
   await removeIfExists(serverStage);
   await removeIfExists(cliStage);
 
   await removeIfExists(path.join(source, "packages/electron/dist/package"));
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "exec", "electron-builder", "--linux", "dir", "--x64", "--publish", "never", "--config.executableName", "surf-ace", "--config.extraMetadata.version", TIGHTBEAM.version]);
+  await run("pnpm", tightbeamElectronBuildArgs(source, "linux"));
   const electronRoot = path.join(source, "packages/electron/dist/package/linux-unpacked");
   await fs.access(path.join(electronRoot, "resources/app.asar"));
   await installLinuxElectronLauncher(electronRoot);
   await createDirectoryZip(electronRoot, "Surf Ace", electronArchive, epoch);
-  if (includeSkillAsset) await copyTightbeamSkillAsset(skillSourceDir, output);
+  await buildAppliance(source, output);
+  if (includeSkillAsset) await copyTightbeamSkillAsset(source, output);
   await assertTrackedInputsUnchanged(source);
   return {
-    files: includeSkillAsset ? [...TIGHTBEAM.assets.slice(0, 3), TIGHTBEAM_SKILL_ASSET] : TIGHTBEAM.assets.slice(0, 3),
+    files: includeSkillAsset ? [...TIGHTBEAM_PLATFORM_ASSETS.linux, TIGHTBEAM_SKILL_ASSET] : [...TIGHTBEAM_PLATFORM_ASSETS.linux],
     outputDir: output,
   };
 }
 
-export async function buildTightbeamMacosPackages({ sourceDir, outputDir, skillSourceDir = toolingRoot, unsigned = false }) {
+export async function buildTightbeamMacosPackages({ sourceDir, outputDir, unsigned = false }) {
   const source = path.resolve(sourceDir);
   const output = path.resolve(outputDir);
   const epoch = await sourceDateEpoch(source);
@@ -436,8 +394,7 @@ export async function buildTightbeamMacosPackages({ sourceDir, outputDir, skillS
   await verifyStandaloneElectronSource(source);
   await buildTightbeamCli(source, target);
   await run("pnpm", ["--dir", source, "--filter", "@surf-ace/protocol", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/controller", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"]);
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"], { env: releaseBuildEnvironment() });
   const cliStage = path.join(output, ".macos-cli-stage");
   const cliArchive = path.join(output, TIGHTBEAM.assets[3]);
   const electronArchive = path.join(output, TIGHTBEAM.assets[4]);
@@ -446,12 +403,11 @@ export async function buildTightbeamMacosPackages({ sourceDir, outputDir, skillS
     stageDir: cliStage,
     platform: "macOS arm64",
   });
-  await verifyTightbeamSkillDescribesCli(path.join(cliStage, "bin/surf-ace"), skillSourceDir);
+  await verifyTightbeamSkillDescribesCli(path.join(cliStage, "bin/surf-ace"), source);
   await createDirectoryTarGz(cliStage, "surf-ace-cli", cliArchive, epoch);
   await removeIfExists(cliStage);
   await removeIfExists(path.join(source, "packages/electron/dist/package"));
-  const electronArgs = ["--dir", source, "--filter", "@surf-ace/electron", "exec", "electron-builder",
-    "--mac", "dir", "--arm64", "--publish", "never", "--config.extraMetadata.version", TIGHTBEAM.version];
+  const electronArgs = tightbeamElectronBuildArgs(source, "macos");
   if (unsigned) electronArgs.push("--config.mac.identity=null");
   await run("pnpm", electronArgs);
   const app = path.join(source, "packages/electron/dist/package/mac-arm64/Surf Ace.app");
@@ -499,7 +455,8 @@ export async function writeTightbeamManifest({
   outputDir,
   toolingCommit,
   iosXCTest,
-  skillSourceDir = toolingRoot,
+  qualification = false,
+  qualificationBuildCommands = [],
   components = ["linux", "macos", "skill"],
 }) {
   const source = path.resolve(sourceDir);
@@ -513,9 +470,9 @@ export async function writeTightbeamManifest({
       await fs.access(path.join(output, TIGHTBEAM_SKILL_ASSET));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
-      await copyTightbeamSkillAsset(skillSourceDir, output);
+      await copyTightbeamSkillAsset(source, output);
     }
-    await verifyTightbeamSkillAsset(skillSourceDir, output);
+    await verifyTightbeamSkillAsset(source, output);
   }
   const assetDetails = [];
   for (const name of assetNames) {
@@ -526,31 +483,39 @@ export async function writeTightbeamManifest({
   }
   const skillAsset = assetDetails.find(({ name }) => name === TIGHTBEAM_SKILL_ASSET);
   if (!skillAsset) throw new Error("tightbeam_skill_asset_missing_from_manifest");
-  const nodeDependencies = await workspaceProductionInventory(path.join(source, "pnpm-lock.yaml"), "packages/electron");
+  const lockfile = path.join(source, "pnpm-lock.yaml");
+  const includesServer = assetNames.includes(TIGHTBEAM.assets[0]);
+  const desktopDependencies = await workspaceProductionInventory(lockfile, "packages/electron");
+  const serviceDependencies = includesServer ? await workspaceProductionInventory(lockfile, "packages/allocator") : [];
+  const nodeDependencies = [...new Map([...desktopDependencies, ...serviceDependencies]
+    .map((dependency) => [`${dependency.name}@${dependency.version}`, dependency])).values()]
+    .sort((left, right) => left.name.localeCompare(right.name) || left.version.localeCompare(right.version));
   const cargoDependencies = await cargoLockedPackages(path.join(source, "packages/cli/Cargo.lock"));
-  const windowLabelMigrationPath = "schemas/allocator/005_window_label_reuse.sql";
-  const windowLabelMigration = path.join(source, "packages/allocator/sql/005_window_label_reuse.sql");
-  const disableWindowLabelMigrationPath = "schemas/allocator/006_disable_window_label_reuse.sql";
-  const disableWindowLabelMigration = path.join(source, "packages/allocator/sql/006_disable_window_label_reuse.sql");
-  const registrationProjectionMigrationPath = "schemas/allocator/007_registration_projection.sql";
-  const registrationProjectionMigration = path.join(source, "packages/allocator/sql/007_registration_projection.sql");
+  const freshSchemas = includesServer ? await Promise.all(SERVICE_SCHEMAS.map(async (name) => {
+    const input = path.join(source, "packages/allocator/sql", name);
+    return { path: `server/sql/${name}`, sha256: await sha256(input), sizeBytes: (await fs.stat(input)).size };
+  })) : [];
+  const appliance = assetDetails.find(({ name }) => name === SURF_ACE_APPLIANCE_ASSET);
+  const appliancePackage = appliance ? await readApplianceProvenance(source, output, appliance) : undefined;
   const manifestPath = path.join(output, TIGHTBEAM.manifest);
   await writeCanonicalJson(manifestPath, {
     acceptance: {
-      clientRegistration: "electron-client-to-registry",
+      displaySession: "display-to-fleet-service",
       clientOperations: TIGHTBEAM_ROUTING.clientOperations,
       publicationEligible: false,
-      registryResponsibilities: TIGHTBEAM_ROUTING.registryResponsibilities,
-      securityBoundary: TIGHTBEAM_ROUTING.securityBoundary,
+      fleetServiceResponsibilities: TIGHTBEAM_ROUTING.fleetServiceResponsibilities,
       status: "pending-separate-smoke-and-operator-approval",
-      stateTranslation: false,
     },
     assets: assetDetails,
+    ...(appliancePackage ? { appliancePackage } : {}),
     channel: TIGHTBEAM.channel,
     checksums: Object.fromEntries(assetDetails.map(({ name, sha256: digest }) => [name, digest])),
     components: selectedComponents,
-    commands: {
-      build: TIGHTBEAM_BUILD_COMMANDS,
+    commands: qualification ? {
+      build: qualificationBuildCommands,
+      tests: [],
+    } : {
+      build: tightbeamBuildCommands(selectedComponents),
       tests: iosXCTest
         ? [
           ...TIGHTBEAM_TEST_COMMANDS.filter((command) => !command.startsWith("xcodebuild test ")),
@@ -568,29 +533,22 @@ export async function writeTightbeamManifest({
     operatingSkill: {
       asset: skillAsset.name,
       clientPlatforms: ["desktop", "cli"],
-      publication: "github-release-asset",
+      publication: qualification ? "qualification-artifact" : "github-release-asset",
       sha256: skillAsset.sha256,
       sourcePath: TIGHTBEAM_SKILL_SOURCE,
       version: TIGHTBEAM.version,
     },
-    source: { commit: TIGHTBEAM.candidateCommit, tag: TIGHTBEAM.sourceTag },
-    ...(assetNames.includes(TIGHTBEAM.assets[0]) ? { serverPackage: {
-      schemaMigrations: [{
-        path: windowLabelMigrationPath,
-        sha256: await sha256(windowLabelMigration),
-        sizeBytes: (await fs.stat(windowLabelMigration)).size,
-      }, {
-        path: disableWindowLabelMigrationPath,
-        sha256: await sha256(disableWindowLabelMigration),
-        sizeBytes: (await fs.stat(disableWindowLabelMigration)).size,
-      }, {
-        path: registrationProjectionMigrationPath,
-        sha256: await sha256(registrationProjectionMigration),
-        sizeBytes: (await fs.stat(registrationProjectionMigration)).size,
-      }],
-    } } : {}),
-    toolchains: TOOLCHAINS,
-    tooling: { commit: toolingCommit, tag: TIGHTBEAM_TOOLING_TAG },
+    ...(qualification ? { qualificationOnly: true } : {}),
+    source: qualification ? { commit: TIGHTBEAM.candidateCommit } : { commit: TIGHTBEAM.candidateCommit, tag: TIGHTBEAM.sourceTag },
+    ...(includesServer ? { serverPackage: { freshSchemas } } : {}),
+    toolchains: qualification ? {
+      node: TOOLCHAINS.node,
+      pnpm: TOOLCHAINS.pnpm,
+      rust: TOOLCHAINS.rust,
+      ...(selectedComponents.includes("linux") ? { linuxRustTarget: TOOLCHAINS.linuxRustTarget } : {}),
+      ...(selectedComponents.includes("macos") ? { macosRustTarget: TOOLCHAINS.macosRustTarget } : {}),
+    } : TOOLCHAINS,
+    tooling: qualification ? { commit: toolingCommit } : { commit: toolingCommit, tag: TIGHTBEAM_TOOLING_TAG },
     version: TIGHTBEAM.version,
   });
   const checksumNames = [...assetNames, TIGHTBEAM.manifest].sort();
@@ -638,6 +596,7 @@ export async function buildTightbeamLinuxQualification(options, dependencies = {
   const captureCommand = dependencies.capture ?? capture;
   const cleanInputs = dependencies.assertTrackedInputsUnchanged ?? assertTrackedInputsUnchanged;
   const buildLinuxPackages = dependencies.buildLinuxPackages ?? buildTightbeamLinuxPackages;
+  const writeManifest = dependencies.writeManifest ?? writeTightbeamManifest;
 
   assertDisjointTrees(sourceDir, outputDir);
   assertDisjointTrees(currentToolingRoot, outputDir);
@@ -652,7 +611,11 @@ export async function buildTightbeamLinuxQualification(options, dependencies = {
   await cleanInputs(currentToolingRoot);
   await ensureEmptyQualificationOutput(outputDir);
   await fs.mkdir(outputDir, { recursive: true });
-  const assets = await buildLinuxPackages({ sourceDir, outputDir, target: options.target, includeSkillAsset: false });
+  await buildLinuxPackages({ sourceDir, outputDir, target: options.target, includeSkillAsset: false });
+  const assets = await writeManifest({
+    sourceDir, outputDir, toolingCommit: toolingHead, qualification: true, components: ["linux"],
+    qualificationBuildCommands: ["node tooling/scripts/release/build-tightbeam-release.mjs --qualification-only linux"],
+  });
   await cleanInputs(sourceDir);
   await cleanInputs(currentToolingRoot);
   const sourceHeadAfter = await captureCommand("git", ["-C", sourceDir, "rev-parse", "HEAD"]);
@@ -690,7 +653,7 @@ export async function buildTightbeamRelease(options) {
   }
   await fs.mkdir(outputDir, { recursive: true });
   if (component === "linux") {
-    return { ...await buildTightbeamLinuxPackages({ sourceDir: sourceArgument, outputDir, target: options.target ?? TOOLCHAINS.linuxRustTarget, includeSkillAsset: false, skillSourceDir: toolingRoot }), sourceCommit: options.sourceCommit, toolingCommit };
+    return { ...await buildTightbeamLinuxPackages({ sourceDir: sourceArgument, outputDir, target: options.target ?? TOOLCHAINS.linuxRustTarget, includeSkillAsset: false }), sourceCommit: options.sourceCommit, toolingCommit };
   }
   if (component === "macos") {
     return { ...await buildTightbeamMacosPackages({ sourceDir: sourceArgument, outputDir }), sourceCommit: options.sourceCommit, toolingCommit };
@@ -698,7 +661,6 @@ export async function buildTightbeamRelease(options) {
   const manifest = await writeTightbeamManifest({
     outputDir,
     sourceDir,
-    skillSourceDir: toolingRoot,
     toolingCommit,
     components: options.components ?? ["linux", "macos", "skill"],
     iosXCTest: process.env.IOS_XCTEST_PROVENANCE

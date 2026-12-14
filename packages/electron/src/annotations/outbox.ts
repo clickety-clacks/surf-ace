@@ -161,16 +161,17 @@ export function reconcileAssignments(state: AnnotationOutboxState, outcomes: Rea
   }
 }
 
-/** Record matching durable release evidence. Undefined means unresolved; null means retired without a known assignment. */
+/** Resolve released attribution and retain history still used by live local windows. */
 export function reconcileReleases(
   state: AnnotationOutboxState, fleetId: string, releasedRefs: ReadonlyArray<string>,
+  retainedWindowRefs?: ReadonlySet<string>,
 ): void {
   const released = new Set(releasedRefs);
   for (const window of state.windows) {
     if (window.fleetId !== fleetId) continue;
     const windowClosed = released.has(window.windowRef);
     if (windowClosed) {
-      window.finalized = true;
+      if (!retainedWindowRefs?.has(window.windowRef)) window.finalized = true;
       if (window.windowAssignment === undefined) window.windowAssignment = null;
     }
     for (const pending of window.pending) {
@@ -180,11 +181,12 @@ export function reconcileReleases(
       }
     }
   }
-  removeDrainedWindows(state);
+  removeDrainedWindows(state, fleetId);
 }
 
-function removeDrainedWindows(state: AnnotationOutboxState): void {
-  state.windows = state.windows.filter(window => !window.finalized || window.pending.length || window.trailingGap);
+function removeDrainedWindows(state: AnnotationOutboxState, fleetId?: string): void {
+  state.windows = state.windows.filter(window => (fleetId !== undefined && window.fleetId !== fleetId) ||
+    !window.finalized || window.pending.length || window.trailingGap);
 }
 
 /** A local final close stops new records but leaves any queued work in its original fleet. */
@@ -193,6 +195,49 @@ export function finalizeWindow(state: AnnotationOutboxState, windowRef: string):
     if (window.windowRef === windowRef) window.finalized = true;
   }
   removeDrainedWindows(state);
+}
+
+/** Move pending work for never-submitted panes before finalizing their retired parent. */
+export function reparentUnsubmittedAnnotations(
+  state: AnnotationOutboxState,
+  fleetId: string | null,
+  oldWindowRef: string,
+  newWindowRef: string,
+  paneRefs: ReadonlySet<string>,
+): void {
+  const source = state.windows.find(window => window.fleetId === fleetId && window.windowRef === oldWindowRef);
+  if (!source) return;
+
+  const moved: PendingPayload[] = [];
+  const retained: SourceWindow["pending"] = [];
+  let removed = 0n;
+  const shift = (sequence: string) => String(BigInt(sequence) - removed);
+  for (const record of source.pending) {
+    if (record.kind !== "source_gap" && record.paneAssignment === undefined && paneRefs.has(record.paneRef)) {
+      removed += 1n;
+      moved.push({ ...record, sourceSequence: String(removed) });
+      continue;
+    }
+
+    // The first moved record blocked this stream. The suffix after it has never been sent.
+    if (removed > 0n) {
+      record.sourceSequence = shift(record.sourceSequence);
+      if (record.kind === "source_gap") record.lostFromSequence = shift(record.lostFromSequence);
+    }
+    retained.push(record);
+  }
+  if (removed === 0n) return;
+
+  source.pending = retained;
+  source.nextSequence = shift(source.nextSequence);
+  if (source.trailingGap) {
+    source.trailingGap.lostFromSequence = shift(source.trailingGap.lostFromSequence);
+    source.trailingGap.sourceSequence = shift(source.trailingGap.sourceSequence);
+  }
+  state.windows.push({
+    fleetId, windowRef: newWindowRef, sourceEpoch: randomBytes(16).toString("hex"),
+    nextSequence: String(removed + 1n), pending: moved, finalized: false,
+  });
 }
 
 // The allocator uses UUID fleet IDs, signed bigint object IDs and integer assignment generations.

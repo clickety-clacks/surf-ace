@@ -1,0 +1,914 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import { join, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { promisify } from "node:util";
+import electron from "electron";
+import WS, { WebSocketServer } from "ws";
+import pixelEvidence from "../../../scripts/release/png-pixel-evidence.cjs";
+
+const exec = promisify(execFile);
+const serviceEntry = process.env.SURF_ACE_TEST_SERVICE;
+const cli = process.env.SURF_ACE_TEST_CLI;
+const out = resolve(process.argv[2] ?? "proof-output");
+assert(serviceEntry && cli && process.env.DATABASE_URL && process.env.WITNESS_DATABASE_URL,
+  "Set the real service and CLI paths and the isolated store and witness URLs.");
+await mkdir(out);
+const children = new Set();
+const desktopSockets = new Set();
+let desktopProxy;
+let proxyHTTP;
+let typed = "";
+let siteLoads = 0;
+let gatedPage;
+const site = createServer((request, response) => {
+  const page = new URL(request.url, "http://127.0.0.1");
+  if (page.pathname === "/typed") {
+    typed = page.searchParams.get("value");
+    return response.writeHead(204).end();
+  }
+  if (page.pathname === "/gated") {
+    gatedPage = response;
+    return;
+  }
+  if (page.pathname === "/page") siteLoads++;
+  response.writeHead(200, {
+    "content-type": "text/html", "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY",
+  });
+  response.end(`<!doctype html><title>Protected Surf Ace fixture</title>
+    <style>body{color:#fff;background:#206c9e;font:24px system-ui;padding:12px}
+    input{position:absolute;left:20px;top:72px}</style>
+    <h1>Protected website</h1><input aria-label="Test terminal input"
+    oninput="fetch('/typed?value='+encodeURIComponent(this.value))">`);
+});
+site.listen(0, "127.0.0.1");
+await once(site, "listening");
+
+function start(binary, args, env, log) {
+  const child = spawn(binary, args, { env, stdio: ["ignore", "ignore", "pipe"] });
+  child.stderr.pipe(createWriteStream(join(out, log)));
+  children.add(child);
+  child.once("exit", () => children.delete(child));
+  return child;
+}
+
+async function stop(child) {
+  if (!children.has(child)) return;
+  const done = once(child, "exit");
+  child.kill("SIGTERM");
+  await done;
+}
+
+async function until(operation, matches) {
+  for (;;) {
+    const result = await operation();
+    if (matches(result)) return result;
+    await pause(40);
+  }
+}
+
+function testPdf() {
+  const page = "0.71 0.31 0.12 rg 0 0 612 792 re f\n1 1 1 rg BT /F1 42 Tf 72 650 Td (A readable Surf Ace PDF) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let data = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = data.length;
+    data += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = data.length;
+  data += `xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) data += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  return data + `trailer\n<< /Root 1 0 R /Size ${offsets.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+
+productExercise: try {
+  const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
+  let servicePort;
+  const lines = createInterface({ input: service.stderr });
+  for await (const line of lines) {
+    if (line.startsWith("{")) {
+      const event = JSON.parse(line);
+      if (event.type === "listening") {
+        servicePort = event.port;
+        break;
+      }
+    }
+  }
+  assert(servicePort, "Service did not reach its listening state");
+  const address = `ws://127.0.0.1:${servicePort}/ws`;
+  const electronArgs = process.env.SURF_ACE_TEST_UNSANDBOXED === "1" ? ["--no-sandbox", "--disable-gpu"] : [];
+  const profile = join(out, "display");
+  const xdotool = process.env.SURF_ACE_TEST_XDOTOOL;
+  if (xdotool) electronArgs.push("--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0");
+  electronArgs.push(`--user-data-dir=${profile}`);
+  let partitioned = false;
+  let dropAssignment;
+  let rejectFrame;
+  proxyHTTP = createServer();
+  desktopProxy = new WebSocketServer({ server: proxyHTTP });
+  desktopProxy.on("connection", (client) => {
+    desktopSockets.add(client);
+    client.on("error", () => client.terminate());
+    client.once("close", () => desktopSockets.delete(client));
+    if (partitioned) return;
+    const upstream = new WS(address);
+    upstream.on("error", () => client.terminate());
+    client.once("close", () => upstream.terminate());
+    upstream.once("close", () => client.terminate());
+    const queued = [];
+    client.on("message", (data, binary) => {
+      if (!binary && rejectFrame) {
+        const message = JSON.parse(data.toString());
+        if (message.type === "annotation.append" && message.record.kind === "frame_commit") {
+          rejectFrame(message.record);
+          rejectFrame = undefined;
+          client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
+            code: "annotation_context_image_invalid", message: "Proof injected a correlated frame rejection" }));
+          return;
+        }
+      }
+      if (upstream.readyState === WS.OPEN) upstream.send(data, { binary });
+      else queued.push([data, binary]);
+    });
+    upstream.once("open", () => {
+      for (const [data, binary] of queued) upstream.send(data, { binary });
+      queued.length = 0;
+    });
+    upstream.on("message", (data, binary) => {
+      if (!binary && dropAssignment && dropAssignment(JSON.parse(data.toString()))) {
+        client.terminate();
+      } else if (client.readyState === WS.OPEN) {
+        client.send(data, { binary });
+      }
+    });
+  });
+  proxyHTTP.listen(0, "127.0.0.1");
+  await once(proxyHTTP, "listening");
+  const env = { ...process.env, SURF_ACE_URL: `ws://127.0.0.1:${proxyHTTP.address().port}/ws` };
+  function launch(build, log) {
+    return start(build ?? electron, build ? electronArgs : [...electronArgs, "."], env, log);
+  }
+  const buildA = process.env.SURF_ACE_TEST_ELECTRON_A;
+  const buildB = process.env.SURF_ACE_TEST_ELECTRON_B;
+  assert(!!buildA === !!buildB, "Supply both packaged launchers for the upgrade exercise.");
+  let desktop = launch(buildA, "desktop.log");
+
+  const targetList = async () => {
+    const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+    return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  };
+  function command(socket, method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const reply = ({ data }) => {
+        const response = JSON.parse(data);
+        if (response.id !== 1) return;
+        socket.removeEventListener("message", reply);
+        if (response.error) reject(new Error(response.error.message));
+        else resolve(response.result);
+      };
+      socket.addEventListener("message", reply);
+      socket.send(JSON.stringify({ id: 1, method, params }));
+    });
+  }
+  async function debugTarget(matches) {
+    const target = await until(() => targetList().then((items) => items.find(matches)).catch(() => null), Boolean);
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await once(socket, "open");
+    return { socket, target };
+  }
+
+  async function call(...args) {
+    const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args]).catch((error) => {
+      if (error.code === 1 && error.stdout && JSON.parse(error.stdout).state === "failed") return { stdout: error.stdout };
+      throw error;
+    });
+    const response = JSON.parse(stdout);
+    await writeFile(join(out, "cli.jsonl"), JSON.stringify({ args, response }) + "\n", { flag: "a" });
+    return response;
+  }
+
+  const directory = await until(() => call("list"), (value) => value.windows?.[0]?.online);
+  const first = directory.windows[0];
+  const pane = first.panes[0];
+  const label = `${first.windowLabel}${pane.paneLabel}`;
+  const siteUrl = `http://127.0.0.1:${site.address().port}/page`;
+  const show = await call("show", label, siteUrl);
+  assert.equal(show.state, "pending");
+  await until(() => call("status", show.requestId), ({ state }) => state === "displayed");
+  const screenshot = async (name, expected, address = label, ...flags) => {
+    const file = join(out, name);
+    const capture = await call("capture", address, "--out", file, ...flags);
+    const done = capture.state === "pending" ?
+      await until(() => call("status", capture.requestId), ({ state }) => state !== "pending") : capture;
+    assert.equal(done.state, "displayed", JSON.stringify(done));
+    const evidence = pixelEvidence.inspectScreenshotPixels((await readFile(file)).toString("base64"), expected);
+    assert.deepEqual([done.width, done.height], [evidence.width, evidence.height]);
+    return done;
+  };
+  await screenshot("website.png", ["206c9e"]);
+
+  if (xdotool) {
+    const x = (...args) => exec(xdotool, args);
+    const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    await x("mousemove", "--window", id, "70", "172", "click", "1", "type", "real terminal input");
+    await until(() => typed, (value) => value === "real terminal input");
+    await x("windowsize", id, "820", "605");
+    await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=820"));
+    const resized = await screenshot("resized.png", ["206c9e"]);
+    assert.equal(resized.width, 820);
+    const navigations = siteLoads;
+    await call("split", label, "--direction", "horizontal");
+    const split = await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 2);
+    const sibling = split.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+    assert((await screenshot("split-live-document.png", ["206c9e"])).width < resized.width);
+    await call("close", `${first.windowLabel}${sibling.paneLabel}`);
+    await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
+    assert.equal((await screenshot("sibling-closed.png", ["206c9e"])).width, resized.width);
+    assert.equal(siteLoads, navigations);
+    await x("mousemove", "--window", id, "70", "172", "click", "1", "key", "End", "type", " persists");
+    await until(() => typed, (value) => value === "real terminal input persists");
+  }
+
+  if (process.env.SURF_ACE_TEST_RETIRED_PARENT === "1") {
+    assert(xdotool, "Retired-window recovery uses X11 input");
+    const x = (...args) => exec(xdotool, args);
+    const byPid = () => x("search", "--onlyvisible", "--pid", String(desktop.pid), "--name", "Surf Ace")
+      .then(({ stdout }) => stdout.trim().split("\n"));
+    const installation = join(profile, "outbound", "installation.json");
+    const documents = join(profile, "outbound", "state.json");
+    const localState = async () => JSON.parse(await readFile(installation, "utf8")).state;
+    const layoutPanes = (tree) => "ref" in tree ? [tree] : tree.children.flatMap(layoutPanes);
+    const initial = (await localState()).windows[0];
+    const stablePane = initial.tree.blankEntryId;
+    const oldId = (await byPid())[0];
+    await x("windowmove", oldId, "48", "65");
+    await until(localState, (state) => state.windows[0].bounds?.x === 48);
+    const initialChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+    const initialEval = async (expression) => (await command(initialChrome.socket, "Runtime.evaluate", {
+      expression, returnByValue: true,
+    })).result.value;
+    const drawingButton = `document.querySelector('.pane button[aria-label="Draw or save annotation"]')`;
+    await initialEval(`${drawingButton}.click()`);
+    const [drawX, drawY] = await until(() => initialEval(`(() => {
+      const rect = document.querySelector("canvas.drawing")?.getBoundingClientRect();
+      return rect && [rect.left + 48, rect.top + 60];
+    })()`), Boolean);
+    const mouse = (type, x, y, buttons) => command(initialChrome.socket, "Input.dispatchMouseEvent",
+      { type, x, y, button: "left", buttons, clickCount: 1 });
+    await mouse("mousePressed", drawX, drawY, 1);
+    await mouse("mouseMoved", drawX + 64, drawY + 38, 1);
+    await mouse("mouseReleased", drawX + 64, drawY + 38, 0);
+    await until(() => initialEval("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
+    await initialEval(`${drawingButton}.click()`);
+    const originalDrawing = await until(async () => {
+      const { annotation, entryId } = await call("read", label);
+      if (annotation?.delivery !== "delivered") return;
+      return (await localState()).windows[0].tree.drawings?.[entryId];
+    }, Boolean);
+    await initialEval('document.querySelector("#open").click()');
+    initialChrome.socket.close();
+    await until(() => call("list"), ({ windows }) => windows?.length === 2 && windows.every(({ online }) => online));
+    await until(localState, (state) => state.confirmed === state.revision && state.windows.length === 2);
+    const previousInstallation = await readFile(installation);
+    const previousDocuments = await readFile(documents);
+
+    await call("close", label);
+    await until(() => call("list"), ({ windows }) => windows?.length === 1 && windows[0].windowId !== first.windowId);
+    await stop(desktop);
+    partitioned = true;
+    await writeFile(installation, previousInstallation);
+    await writeFile(documents, previousDocuments);
+    desktop = launch(buildB, "desktop-retired-restored.log");
+
+    const evaluate = async (socket, expression) => (await command(socket, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    const browser = await debugTarget(({ url }) => url === siteUrl);
+    const liveWindow = await until(async () => {
+      for (const id of await byPid().catch(() => [])) {
+        const { stdout } = await x("getwindowgeometry", "--shell", id);
+        if (stdout.includes("X=48\n")) return id;
+      }
+    }, Boolean);
+    const findChrome = (expression) => until(async () => {
+      const targets = await targetList().catch(() => []);
+      for (const target of targets.filter(({ url }) => url.endsWith("/chrome.html"))) {
+        const view = await debugTarget(({ id }) => id === target.id);
+        if (await evaluate(view.socket, expression)) return view;
+        view.socket.close();
+      }
+    }, Boolean);
+    const chrome = await findChrome(`document.querySelector(".pane input")?.value === ${JSON.stringify(siteUrl)}`);
+    const press = async (paneIndex, label) => {
+      await evaluate(chrome.socket, `Array.from(document.querySelectorAll(".pane"))[${paneIndex}]
+        ?.querySelector('button[aria-label="${label}"]')?.click()`);
+    };
+    async function drawStroke() {
+      const [left, top, count] = await until(() => evaluate(chrome.socket, `(() => {
+        const drawing = [...drawings.values()][0];
+        if (!drawing) return;
+        const bounds = drawing.canvas.getBoundingClientRect();
+        return [Math.round(bounds.left + 36), Math.round(bounds.top + 46), drawing.strokes.length];
+      })()`), Boolean);
+      await x("windowraise", liveWindow, "windowfocus", "--sync", liveWindow,
+        "mousemove", "--sync", "--window", liveWindow, String(left), String(top), "mousedown", "1",
+        "mousemove", "--sync", "--window", liveWindow, String(left + 40), String(top + 25), "mouseup", "1");
+      await until(() => evaluate(chrome.socket, "[...drawings.values()][0]?.strokes.length"),
+        (strokes) => strokes === count + 1);
+    }
+
+    await x("windowraise", liveWindow, "windowfocus", "--sync", liveWindow,
+      "mousemove", "--window", liveWindow, "70", "172", "click", "1", "type", "Offline form draft");
+    await until(() => typed, (value) => value === "Offline form draft");
+    assert.equal(await evaluate(browser.socket, "document.activeElement?.value"), "Offline form draft");
+    await press(0, "Split pane");
+    const withSplit = await until(localState, (state) => layoutPanes(state.windows[0].tree).length === 2);
+    const newPane = layoutPanes(withSplit.windows[0].tree)[1];
+    await until(() => evaluate(chrome.socket, 'document.querySelectorAll(".pane").length'), (count) => count === 2);
+
+    await press(1, "Draw or save annotation");
+    await drawStroke();
+    await press(1, "Draw or save annotation");
+    const offline = await until(async () => {
+      const state = await localState();
+      return state.annotations.windows.find(({ windowRef }) => windowRef === initial.ref)?.pending
+        .filter(({ paneRef }) => paneRef === newPane.ref);
+    }, (events) => events?.some(({ kind }) => kind === "frame_commit"));
+    assert.deepEqual(offline.map(({ kind }) => kind), ["live_delta", "frame_commit"]);
+    await until(() => evaluate(chrome.socket, '!document.querySelector("canvas.drawing")'), Boolean);
+    await press(1, "Draw or save annotation");
+    await drawStroke();
+    const draftBefore = await evaluate(chrome.socket, `(() => {
+      window.visibleDraft = document.querySelector("canvas.drawing");
+      return window.visibleDraft.toDataURL();
+    })()`);
+
+    partitioned = false;
+    for (const socket of desktopSockets) socket.terminate();
+    const repaired = await until(localState, (state) => {
+      const window = state.windows.find(({ tree }) => layoutPanes(tree).some(({ blankEntryId }) => blankEntryId === stablePane));
+      return window?.ref !== initial.ref && state.confirmed === state.revision && state.names.some(({ ref }) => ref === window?.ref);
+    });
+    const newWindow = repaired.windows.find(({ tree }) => layoutPanes(tree).some(({ blankEntryId }) => blankEntryId === stablePane));
+    const assignments = repaired.names.find(({ ref }) => ref === newWindow.ref);
+    const newPaneName = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[1].ref);
+    const historicalPane = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[0].ref);
+    const historicalAddress = `${assignments.windowLabel}${historicalPane.paneLabel}`;
+    const splitAddress = `${assignments.windowLabel}${newPaneName.paneLabel}`;
+    const retainedDrawing = await call("read", historicalAddress);
+    assert.deepEqual(retainedDrawing.annotation, { saved: true, delivery: "delivered" });
+    assert.notEqual(assignments.windowId, first.windowId);
+    assert((await targetList()).some(({ id }) => id === browser.target.id));
+    assert.equal(await evaluate(browser.socket, "document.querySelector('input').value"), "Offline form draft");
+    assert(await evaluate(chrome.socket, 'window.visibleDraft === document.querySelector("canvas.drawing")'));
+    assert.equal(await evaluate(chrome.socket, 'window.visibleDraft.toDataURL()'), draftBefore);
+    await press(1, "Draw or save annotation");
+
+    const journal = [];
+    const observer = spawn(cli, ["--service", address, "--state-root", join(out, "parent-reader"),
+      "annotations", "watch", "--consumer-id", "retired-parent-proof"], { stdio: ["ignore", "pipe", "pipe"] });
+    observer.stderr.pipe(createWriteStream(join(out, "parent-reader.log")));
+    children.add(observer);
+    observer.once("exit", () => children.delete(observer));
+    createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
+    const received = await until(() => journal.map(({ record }) => record).filter((record) =>
+      record?.source?.windowId === assignments.windowId && record?.source?.paneId === newPaneName.paneId),
+    (records) => records.filter(({ kind }) => kind === "frame_commit").length === 2);
+    assert.deepEqual(received.map(({ kind }) => kind), ["live_delta", "frame_commit", "live_delta", "frame_commit"]);
+    assert.deepEqual(received.map(({ sourceSequence }) => sourceSequence), ["1", "2", "3", "4"]);
+    assert.deepEqual(received.slice(0, 2).map(({ sourceEventId }) => sourceEventId), offline.map(({ sourceEventId }) => sourceEventId));
+    assert.equal(received[1].frame.frameId, offline[1].frame.frameId);
+    const retainedReceipt = (state) => state.annotations.windows
+      .find(({ windowRef }) => windowRef === initial.ref)?.receipts
+      ?.find(({ sourceEventId }) => sourceEventId === originalDrawing.eventId);
+    const beforeRestart = await until(localState, (state) => state.annotations.windows
+      .find(({ windowRef }) => windowRef === newWindow.ref)?.receipts
+      ?.some(({ sourceEventId }) => sourceEventId === received.at(-1).sourceEventId));
+    const originalReceipt = retainedReceipt(beforeRestart);
+    assert(originalReceipt, "Recovered content keeps its prior delivery receipt");
+    assert(beforeRestart.windows.find(({ ref }) => ref === newWindow.ref).historicalRefs.includes(initial.ref));
+
+    chrome.socket.close();
+    browser.socket.close();
+    await stop(desktop);
+    desktop = launch(buildB, "desktop-repaired-relaunched.log");
+    await until(() => call("list"), ({ windows }) => windows?.some((window) =>
+      window.online && window.windowId === assignments.windowId &&
+      window.panes.some(({ paneId }) => paneId === historicalPane.paneId)));
+    const relaunched = await call("read", historicalAddress);
+    assert.equal(relaunched.entryId, retainedDrawing.entryId);
+    assert.deepEqual(relaunched.annotation, retainedDrawing.annotation);
+    assert.deepEqual(retainedReceipt(await localState()), originalReceipt);
+    await screenshot("historical-drawing-relaunched.png", ["206c9e", "f2654c"], historicalAddress, "--include-drawings");
+
+    const relaunchedChrome = await findChrome(`Array.from(document.querySelectorAll(".pane .badge")).some(
+      (badge) => badge.textContent === ${JSON.stringify(historicalAddress)})`);
+    async function closeLocalPane(address) {
+      return evaluate(relaunchedChrome.socket, `(() => {
+        const pane = Array.from(document.querySelectorAll(".pane")).find(
+          (row) => row.querySelector(".badge")?.textContent === ${JSON.stringify(address)});
+        const button = pane?.querySelector('button[aria-label="Close pane"]');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`);
+    }
+    assert(await closeLocalPane(splitAddress));
+    await until(() => call("list"), ({ windows }) => windows?.some((window) =>
+      window.online && window.windowId === assignments.windowId && window.panes.length === 1));
+    assert.deepEqual((await call("read", historicalAddress)).annotation, retainedDrawing.annotation);
+    assert.deepEqual(retainedReceipt(await localState()), originalReceipt);
+    assert(await closeLocalPane(historicalAddress));
+    await until(() => call("list"), ({ windows }) => windows?.length === 1 &&
+      !windows.some(({ windowId }) => windowId === assignments.windowId));
+    const closed = await until(localState, (state) => state.confirmed === state.revision &&
+      !state.windows.some(({ ref }) => ref === newWindow.ref));
+    assert.equal(retainedReceipt(closed), undefined);
+    assert(!closed.annotations.windows.some(({ windowRef }) => windowRef === initial.ref || windowRef === newWindow.ref));
+    relaunchedChrome.socket.close();
+
+    await writeFile(join(out, "retired-parent-journal.jsonl"), journal.map((record) => JSON.stringify(record)).join("\n") + "\n");
+    await writeFile(join(out, "retired-parent-ui.json"), JSON.stringify({
+      priorRef: initial.ref, priorWindowId: first.windowId, repairedRef: newWindow.ref,
+      repairedWindowId: assignments.windowId, repairedPaneId: newPaneName.paneId,
+      liveForm: "Offline form draft", sameBrowser: true, sameDrawingCanvas: true,
+      historicalDrawing: {
+        eventId: originalDrawing.eventId, cursor: originalReceipt.cursor, deliveryAfterRelaunch: relaunched.annotation.delivery,
+        keptAfterSiblingClose: true, retiredAfterFinalLocalClose: true,
+      },
+    }, null, 2));
+    console.log("The repaired window kept the live form and draft. The historical receipt and drawing pixels survived a real relaunch and sibling close, then the final local close drained both local streams.");
+    break productExercise;
+  }
+
+  const file = join(out, "fixture.pdf");
+  await writeFile(file, testPdf());
+  const pdf = await call("show", label, "--pdf", file);
+  assert.equal(pdf.state, "pending");
+  const committedPdf = await until(() => call("status", pdf.requestId), ({ state, entryId }) =>
+    state !== "pending" && !!entryId);
+  assert.notEqual(committedPdf.state, "failed");
+  const painted = await screenshot("immediate-pdf.png", ["b54f1f"]);
+  assert.equal(painted.entryId, committedPdf.entryId);
+
+  const observed = await call("inspect", label);
+  assert.equal(observed.entryId, painted.entryId);
+  assert.equal(observed.history.length, 2);
+  await stop(desktop);
+  desktop = launch(buildB, "desktop-restored.log");
+  const restored = await until(() => call("list"), (value) => value.windows?.[0]?.online);
+  assert.equal(restored.windows[0].windowId, first.windowId);
+  assert.equal(restored.windows[0].panes[0].paneId, pane.paneId);
+  assert.equal((await call("inspect", label)).entryId, painted.entryId);
+  const after = await screenshot("restored-pdf.png", ["b54f1f"]);
+  assert.equal(after.entryId, painted.entryId);
+  assert((await stat(join(out, "restored-pdf.png"))).size > 0);
+
+  if (xdotool) {
+    const x = (...args) => exec(xdotool, args);
+    const windowId = async () => (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    let id = await windowId();
+    let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+    const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    async function clickControl(title, paneLabel = label, useRenderer = false) {
+      const control = `Array.from(document.querySelectorAll('.pane:not([hidden])')).filter(row =>
+        row.querySelector('.badge').textContent === ${JSON.stringify(paneLabel)}).flatMap(row =>
+        Array.from(row.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === ${JSON.stringify(title)}))[0]`;
+      if (useRenderer) {
+        await until(() => evaluate(`!!(${control})`), Boolean);
+        await evaluate(`(${control}).click()`);
+        return;
+      }
+      const expression = `(() => {
+        const button = ${control};
+        if (!button) return;
+        const rect = button.getBoundingClientRect();
+        return [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)];
+      })()`;
+      const [px, py] = await until(() => evaluate(expression), Boolean);
+      await x("windowraise", id, "windowfocus", "--sync", id, "mousemove", "--window", id, String(px), String(py), "click", "1");
+    }
+    async function strokePosition() {
+      return until(() => evaluate(`(() => {
+        const canvas = document.querySelector('.drawing');
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        return [rect.x + 45, rect.y + 125];
+      })()`), Boolean);
+    }
+    async function drawStroke([left, top], useRenderer = false) {
+      if (useRenderer) {
+        const send = (type, x, y, buttons) => command(chrome, "Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+        await send("mousePressed", left, top, 1);
+        await send("mouseMoved", left + 105, top + 35, 1);
+        await send("mouseReleased", left + 105, top + 35, 0);
+        return;
+      }
+      await x("windowraise", id, "windowfocus", "--sync", id,
+        "mousemove", "--sync", "--window", id, String(left), String(top), "mousedown", "1",
+        "mousemove", "--sync", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
+    }
+    try {
+      const profileStore = join(profile, "outbound", "installation.json");
+      await clickControl("Increase content size");
+      await until(async () => JSON.parse(await readFile(profileStore, "utf8")).state.windows[0].tree.scale, (scale) => scale > 1);
+      const zoomed = await screenshot("zoomed-pdf.png", ["b54f1f"]);
+      assert.equal(zoomed.entryId, after.entryId);
+      assert.deepEqual([zoomed.width, zoomed.height], [after.width, after.height]);
+      assert(zoomed.presentationRevision > after.presentationRevision);
+      const beforeBody = (await readFile(join(out, "restored-pdf.png"))).toString("base64");
+      const afterBody = (await readFile(join(out, "zoomed-pdf.png"))).toString("base64");
+      const difference = await command(chrome, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+        (async () => {
+          const bodies = await Promise.all(${JSON.stringify([beforeBody, afterBody])}.map(async (data) => {
+            const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+            const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+            const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
+            return ctx.getImageData(0, 60, image.width, image.height - 60).data;
+          }));
+          return bodies[0].some((value, index) => value !== bodies[1][index]);
+        })()` });
+      assert.equal(difference.result.value, true);
+
+      if (process.env.SURF_ACE_TEST_LOCAL_SAVE_FAILURE === "1") {
+        const observer = spawn(cli, ["--service", address, "--state-root", join(out, "fence-reader"),
+          "annotations", "watch", "--consumer-id", "drawing-save-fence"], { stdio: ["ignore", "pipe", "pipe"] });
+        children.add(observer);
+        observer.once("exit", () => children.delete(observer));
+        observer.stderr.pipe(createWriteStream(join(out, "fence-reader.log")));
+        const journal = [];
+        createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
+        await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
+
+        const drawingButton = `document.querySelector('.pane:not([hidden]) button[aria-label="Draw or save annotation"]')`;
+        await evaluate(`${drawingButton}.click()`);
+        await drawStroke(await strokePosition());
+        await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
+        const draftBase = await screenshot("open-pdf-draft-base.png", ["b54f1f"]);
+        const draftPaint = await screenshot("open-pdf-draft-drawing.png", ["b54f1f", "f2654c"], label, "--include-drawings");
+        const draftBasePixels = (await readFile(join(out, "open-pdf-draft-base.png"))).toString("base64");
+        assert.throws(() => pixelEvidence.inspectScreenshotPixels(draftBasePixels, ["f2654c"]),
+          /capture_screenshot_expected_pixels_missing:f2654c/);
+        assert.equal(draftBase.entryId, zoomed.entryId);
+        assert.equal(draftPaint.entryId, zoomed.entryId);
+        assert.equal(draftBase.presentationRevision, draftPaint.presentationRevision);
+        assert.deepEqual(draftBase.composition, draftPaint.composition);
+        assert.deepEqual([draftPaint.width, draftPaint.height], [draftBase.width, draftBase.height]);
+        await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))');
+        await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+        await evaluate(`${drawingButton}.click()`);
+        console.log("An open PDF draft captured its frozen page with and without live strokes. Opened a fresh draft for the held-write proof.");
+        const stroke = await strokePosition();
+        const fifo = profileStore + ".new";
+        const releasedFifo = join(out, "flush-failure-pipe");
+        await exec("mkfifo", [fifo]);
+        let movedPipe = false;
+        try {
+          await drawStroke(stroke);
+          const taskDir = `/proc/${desktop.pid}/task`;
+          await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
+            readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
+          (waits) => waits.includes("wait_for_partner"));
+          console.log("The stroke flush is blocked on the private staging pipe.");
+          await evaluate(`${drawingButton}.click()`);
+          await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
+          await rename(fifo, releasedFifo);
+          movedPipe = true;
+          const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
+          const [status] = await once(drain, "exit");
+          assert.equal(status, 0);
+        } finally {
+          await unlink(movedPipe ? releasedFifo : fifo).catch(() => {});
+        }
+        const staged = await until(() => journal.find(({ record }) => record?.kind === "frame_commit"), Boolean);
+        const deliveredRecords = journal.map(({ record }) => record).filter(Boolean);
+        assert.deepEqual(deliveredRecords.map(({ kind }) => kind), ["live_delta", "frame_commit"]);
+        const [delta, frame] = deliveredRecords;
+        assert.equal(delta.frameId, frame.frame.frameId);
+        assert.equal(delta.strokes.length, 1);
+        assert.equal(delta.strokes[0].strokeId, frame.frame.strokes[0].strokeId);
+        assert.equal(staged.record.entryId, after.entryId);
+        await writeFile(join(out, "fence-journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+        console.log("Same-size PDF zoom changed page pixels. Done waited for a held local stroke write, then the live delta preceded the frame with the same stroke ID after that write failed.");
+        break productExercise;
+      }
+
+      const split = await call("split", label, "--direction", "horizontal");
+      assert.equal(split.state, "pending");
+      const layout = await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 2);
+      const second = layout.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+      const secondLabel = `${first.windowLabel}${second.paneLabel}`;
+      await clickControl("Expand pane");
+      await until(() => evaluate("document.querySelectorAll('.pane:not([hidden])').length"), (count) => count === 1);
+      const hiddenUrl = `${siteUrl}?hidden=1`;
+      const hidden = await call("show", secondLabel, hiddenUrl);
+      const loaded = await until(() => call("status", hidden.requestId), ({ state }) => ["loaded", "displayed", "failed"].includes(state));
+      assert.equal(loaded.state, "loaded");
+      await clickControl("Restore pane layout");
+      await until(() => evaluate("document.querySelectorAll('.pane:not([hidden])').length"), (count) => count === 2);
+      const revealed = await screenshot("revealed.png", ["206c9e"], secondLabel);
+      assert.equal(revealed.entryId, loaded.entryId);
+
+      const crashed = await debugTarget(({ url }) => url === hiddenUrl);
+      void command(crashed.socket, "Page.crash").catch(() => {});
+      await once(crashed.socket, "close");
+      const replacement = await debugTarget(({ id, url }) => id !== crashed.target.id && url === hiddenUrl);
+      replacement.socket.close();
+      assert.equal((await screenshot("recovered.png", ["206c9e"], secondLabel)).entryId, loaded.entryId);
+
+      await clickControl("Draw or save annotation", secondLabel);
+      const stroke = await strokePosition();
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
+      await drawStroke(stroke);
+      await clickControl("Draw or save annotation", secondLabel);
+      const statePath = join(profile, "outbound", "installation.json");
+      const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
+      const queued = await until(async () => {
+        const state = await localState();
+        return state.annotations.windows.flatMap(({ pending }) => pending).find(({ frame }) => frame?.entryId === loaded.entryId);
+      }, Boolean);
+      assert.equal(queued.frame.strokes.length, 1);
+      const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
+        .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
+      assert.equal(delta.delta.strokes[0].strokeId, queued.frame.strokes[0].strokeId);
+      await writeFile(join(out, "offline-done.json"), JSON.stringify({
+        sourceEventId: queued.sourceEventId, sourceSequence: queued.sourceSequence, frameId: queued.frame.frameId,
+        entryId: loaded.entryId, strokeId: queued.frame.strokes[0].strokeId, deltaEventId: delta.sourceEventId,
+      }) + "\n");
+      chrome.close();
+      await stop(desktop);
+      desktop = launch(buildB, "desktop-offline.log");
+      const offlineChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      offlineChrome.socket.close();
+      const restoredQueue = (await localState()).annotations.windows.flatMap(({ pending }) => pending);
+      assert(restoredQueue.some(({ sourceEventId }) => sourceEventId === queued.sourceEventId));
+      const observer = spawn(cli, ["--service", address, "--state-root", join(out, "reader"),
+        "annotations", "watch", "--consumer-id", "desktop-proof"], { stdio: ["ignore", "pipe", "pipe"] });
+      children.add(observer);
+      observer.once("exit", () => children.delete(observer));
+      observer.stderr.pipe(createWriteStream(join(out, "reader.log")));
+      const journal = [];
+      createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
+      await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online);
+      const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
+      assert.equal(delivered.entryId, loaded.entryId);
+      await until(() => journal.find(({ record }) => record?.sourceEventId === queued.sourceEventId), Boolean);
+      const records = journal.filter(({ type }) => type === "annotation.record");
+      assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
+        ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
+      ]);
+      await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+      await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit. The fleet acknowledged both IDs in order and the public reader observed them.");
+
+      const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
+      if (primaryControl) {
+        ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+        id = await windowId();
+        await clickControl("Draw or save annotation", secondLabel, true);
+        const stroke = await strokePosition();
+        const [joinedSocket] = desktopSockets;
+        assert.equal(desktopSockets.size, 1);
+        const serviceLog = () => readFile(join(out, "service.log"), "utf8");
+        await exec(primaryControl, ["stop"]);
+        let queuedAfterLoss;
+        try {
+          await until(serviceLog, (log) => log.includes('"type":"storeUnavailable"'));
+          await drawStroke(stroke, true);
+          await clickControl("Draw or save annotation", secondLabel, true);
+          queuedAfterLoss = await until(async () => (await localState()).annotations.windows.flatMap(({ pending }) => pending)
+            .find(({ frame }) => frame?.entryId === loaded.entryId && frame.frameId !== queued.frame.frameId), Boolean);
+        } finally {
+          await exec(primaryControl, ["start"]);
+        }
+        const accepted = await until(() => journal.find(({ record }) => record?.sourceEventId === queuedAfterLoss.sourceEventId), Boolean);
+        assert(desktopSockets.has(joinedSocket), "The producer should keep the same joined socket during store loss");
+        assert.equal(accepted.record.frame.frameId, queuedAfterLoss.frame.frameId);
+        await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+        console.log("An annotation committed during primary storage loss reached the reader after recovery through the same joined socket.");
+      }
+
+      const gapChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      chrome.close();
+      chrome = gapChrome.socket;
+      id = await windowId();
+      let rejectedFrame;
+      rejectFrame = (record) => { rejectedFrame = record; };
+      await clickControl("Draw or save annotation", secondLabel, true);
+      await drawStroke(await strokePosition(), true);
+      await clickControl("Draw or save annotation", secondLabel, true);
+      const gapRead = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "gap");
+      assert(gapRead.annotation.saved);
+      const deliveryGap = await until(() => journal.find(({ record }) => record?.sourceEventId === rejectedFrame.sourceEventId), Boolean);
+      assert.equal(deliveryGap.record.kind, "source_gap");
+      assert.equal(deliveryGap.record.sourceSequence, rejectedFrame.sourceSequence);
+      assert.equal((await screenshot("drawing-after-rejection.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings")).entryId, loaded.entryId);
+      console.log("A correlated frame rejection produced a same-sequence journal gap, and read and capture still showed the saved drawing.");
+
+
+      const beforeClose = await localState();
+      const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      chrome.close();
+      chrome = existingChrome.socket;
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
+      await evaluate('document.querySelector("#open").click()');
+      const newChrome = await debugTarget(({ id, url }) => id !== existingChrome.target.id && url.endsWith("/chrome.html"));
+      chrome.close();
+      chrome = newChrome.socket;
+      await clickControl("Draw or save annotation", "Pending name", true);
+      await drawStroke(await strokePosition(), true);
+      await clickControl("Draw or save annotation", "Pending name", true);
+      const closedSource = await until(async () => {
+        const state = await localState();
+        const window = state.windows.find(({ ref }) => ref === beforeClose.nextRef);
+        const source = state.annotations.windows.find(({ windowRef }) => windowRef === window?.ref);
+        const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
+        return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
+      }, Boolean);
+      await clickControl("Close pane", "Pending name", true);
+      await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
+        [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const closed = await until(() => journal.find(({ record }) => record?.sourceEventId === closedSource.eventId), Boolean);
+      assert.equal(closed.record.source.windowId, null);
+      assert.equal(closed.record.source.paneId, null);
+      await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+      console.log("Done in a never-claimed window survived final close. Its null window and pane releases qualified the preserved frame for the public journal.");
+      await stop(observer);
+    } finally {
+      chrome.close();
+    }
+  }
+
+  const gatedUrl = `http://127.0.0.1:${site.address().port}/gated`;
+  await call("show", label, `${gatedUrl}?paint`);
+  await until(() => gatedPage, Boolean);
+  const delayedPath = join(out, "delayed-new-entry.png");
+  const delayed = await call("capture", label, "--out", delayedPath);
+  assert.equal(delayed.state, "pending");
+  assert.equal((await call("status", delayed.requestId)).state, "pending");
+  gatedPage.writeHead(200, { "content-type": "text/html" });
+  gatedPage.end(`<!doctype html><title>Delayed entry</title><style>body{background:#356627}</style><h1>New entry</h1>`);
+  const delayedDone = await until(() => call("status", delayed.requestId), ({ state }) => state !== "pending");
+  assert.equal(delayedDone.state, "displayed");
+  pixelEvidence.inspectScreenshotPixels((await readFile(delayedPath)).toString("base64"), ["356627"]);
+  gatedPage = undefined;
+
+  const gated = await call("show", label, `${gatedUrl}?crash`);
+  await until(() => gatedPage, Boolean);
+  const interrupted = await call("capture", label, "--out", join(out, "interrupted.png"));
+  assert.equal(interrupted.state, "pending");
+  const statePath = join(profile, "outbound", "installation.json");
+  const reserved = await until(async () => {
+    const { state } = JSON.parse(await readFile(statePath, "utf8"));
+    return Object.values(state.receipts).find((receipt) => receipt.requestId === interrupted.requestId)?.captureReservation;
+  }, Boolean);
+  assert.equal(reserved.entryId, (await call("inspect", label)).entryId);
+  assert(gated.requestId);
+  const crashed = once(desktop, "exit");
+  desktop.kill("SIGKILL");
+  await crashed;
+  gatedPage.end();
+  desktop = launch(buildB, "desktop-capture-recovery.log");
+  await until(() => call("list"), (value) => value.windows?.[0]?.online);
+  if (xdotool) {
+    const x = (...args) => exec(xdotool, args);
+    const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    await x("windowsize", id, "904", "680");
+    await until(() => call("read", label), ({ viewport }) => viewport?.width > reserved.viewport.width);
+  }
+  assert.equal((await call("inspect", label)).entryId, reserved.entryId);
+  const oldCapture = await call("status", interrupted.requestId);
+  assert.equal(oldCapture.state, "failed");
+  assert.equal(oldCapture.code, "capture_unavailable");
+  assert.match(oldCapture.message, /original capture frame is unavailable after relaunch/);
+  await assert.rejects(stat(join(out, "interrupted.png")), { code: "ENOENT" });
+  gatedPage?.end();
+
+  const rollback = process.env.SURF_ACE_TEST_ROLLBACK;
+  if (rollback === "1" || rollback === "quarantine") {
+    const before = await call("list");
+    const extra = before.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+    assert(extra, "The rollback exercise requires the X11 proof's second pane");
+    const extraLabel = `${first.windowLabel}${extra.paneLabel}`;
+    const snapshot = await readFile(statePath);
+    const savedState = JSON.parse(snapshot).state;
+    const saved = (await call("inspect", extraLabel)).entryId;
+    await call("close", extraLabel);
+    await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
+    let newerReservation, newEntry;
+    if (rollback === "1") {
+      let lost;
+      dropAssignment = (message) => {
+        if (message.type !== "assign" || message.windows.length !== 2) return false;
+        lost = message;
+        dropAssignment = undefined;
+        return true;
+      };
+      await call("open", label);
+      const current = await until(() => call("list"), (value) => value.windows?.length === 2 && value.windows.every((window) => window.online));
+      newerReservation = current.windows.find((window) => window.windowId !== first.windowId);
+      const replayed = lost.windows.find((window) => window.windowId !== first.windowId);
+      assert.equal(newerReservation.windowId, replayed.windowId);
+      assert.equal(newerReservation.panes[0].paneId, replayed.panes[0].paneId);
+      await writeFile(join(out, "lost-assignment.json"), JSON.stringify({ lost, replayed: newerReservation }) + "\n");
+    }
+    await stop(desktop);
+    await writeFile(statePath, snapshot);
+    if (rollback === "1") partitioned = true;
+    desktop = launch(buildB, "desktop-rollback.log");
+    const rollbackTrace = async () => (await readFile(join(out, "desktop-rollback.log"), "utf8").catch((error) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    }))
+      .split("\n").filter((line) => line.startsWith("{") && line.endsWith("}")).map((line) => JSON.parse(line));
+    if (rollback === "1") {
+      const x = (...args) => exec(xdotool, args);
+      await until(async () => (await rollbackTrace()).find(({ type }) => type === "badgeTrace"), Boolean);
+      const windowIds = async () => (await x("search", "--name", "^Surf Ace$").catch(() => ({ stdout: "" })))
+        .stdout.trim().split("\n").filter(Boolean);
+      const [restoredId] = await until(windowIds, (ids) => ids.length === 1);
+      const oldChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      oldChrome.socket.close();
+      const { stdout } = await x("getwindowgeometry", "--shell", restoredId);
+      const width = Number(stdout.match(/^WIDTH=(\d+)$/m)?.[1]);
+      assert(width > 0);
+      await x("mousemove", "--window", restoredId, String(width - 54), "23", "click", "1");
+      const offlineUrl = `${siteUrl}?distinct-offline=1`;
+      const newChrome = await debugTarget(({ url, id }) => url.endsWith("/chrome.html") && id !== oldChrome.target.id);
+      const expression = `(() => {
+        const input = document.querySelector('.pane input');
+        if (!input || windowRef !== ${JSON.stringify(savedState.nextRef)}) return false;
+        input.value = ${JSON.stringify(offlineUrl)};
+        input.form.requestSubmit();
+        return true;
+      })()`;
+      await until(() => command(newChrome.socket, "Runtime.evaluate", { expression, returnByValue: true }), ({ result }) => result.value === true);
+      newChrome.socket.close();
+      newEntry = await until(async () => {
+        const { state } = JSON.parse(await readFile(statePath, "utf8"));
+        const next = state.windows.find(({ ref }) => ref === savedState.nextRef);
+        return next?.tree.history.find(({ url }) => url === offlineUrl);
+      }, Boolean);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
+      assert.equal(recovered.windows[0].windowId, first.windowId);
+      const replacement = recovered.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+      assert.notEqual(replacement.paneId, extra.paneId);
+      const reboundLabel = `${first.windowLabel}${replacement.paneLabel}`;
+      assert.equal((await call("inspect", reboundLabel)).entryId, saved);
+      const repaired = recovered.windows.find(({ windowId }) => windowId !== first.windowId && windowId !== newerReservation.windowId);
+      assert(repaired);
+      assert.notEqual(repaired.panes[0].paneId, newerReservation.panes[0].paneId);
+      const repairedLabel = `${repaired.windowLabel}${repaired.panes[0].paneLabel}`;
+      const idFor = async (windowLabel) => until(() => x("search", "--name", `^Surf Ace · ${windowLabel}$`)
+        .then(({ stdout }) => stdout.trim().split("\n").at(-1)).catch(() => null), Boolean);
+      const oldId = await idFor(first.windowLabel);
+      const repairedId = await idFor(repaired.windowLabel);
+      await x("windowmove", oldId, "0", "0", "windowsize", oldId, "780", "680");
+      await x("windowmove", repairedId, "800", "0", "windowsize", repairedId, "780", "680");
+      await until(() => call("read", reboundLabel), (observed) => observed.viewport?.width === 388);
+      await until(() => call("read", repairedLabel), (observed) => observed.viewport?.width === 780);
+      assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
+      assert.equal((await screenshot("distinct-offline.png", ["206c9e"], repairedLabel)).entryId, newEntry.entryId);
+      console.log("A rolled-back snapshot recovered its retired pane with a fresh ID. A new offline window colliding with newer live refs also kept its own content and received distinct IDs.");
+    } else {
+      const blocked = await until(async () => (await rollbackTrace()).find((event) => event.type === "inventoryReconciliation"), Boolean);
+      assert.equal(blocked.code, "stale_inventory");
+      assert.equal((await call("list")).windows[0].online, false);
+      const { state } = JSON.parse(await readFile(statePath, "utf8"));
+      assert(JSON.stringify(state.windows).includes(saved));
+      assert.equal((await rollbackTrace()).filter(({ message }) => message?.type === "announce").length, 1);
+      console.log("An older snapshot stayed unnamed and kept local content when the service lacked the accepted-revision recovery detail.");
+    }
+    const traces = (await rollbackTrace()).filter((event) => event.type === "badgeTrace");
+    assert(traces.every((trace) => trace.windows.every((window) => window.panes.every((item) => item.paneId !== extra.paneId))));
+  }
+  console.log("Real service and CLI drove protected Chromium, immediate binary PDF capture, and receipt/history restoration across clean quit.");
+  if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
+} finally {
+  await Promise.all([...children].map(stop));
+  for (const socket of desktopSockets) socket.terminate();
+  desktopProxy?.close();
+  proxyHTTP?.close();
+  site.closeAllConnections();
+  site.close();
+}
