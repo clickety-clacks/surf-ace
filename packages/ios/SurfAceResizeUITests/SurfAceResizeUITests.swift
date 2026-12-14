@@ -111,6 +111,8 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(linkToFirst.waitForExistence(timeout: 15))
         linkToFirst.tap()
         XCTAssertTrue(next.waitForExistence(timeout: 15))
+        let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
+        if restoreToolbar.exists { restoreToolbar.tap() }
         let back = app.buttons["Browser Back"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 15))
         back.tap()
