@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the packaged compositor itself on an already isolated nested display."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -81,6 +82,14 @@ def rect(x, y, width, height):
     return dict(x=x, y=y, width=width, height=height)
 
 
+def renderer_witness(entry, color, region, scale):
+    width = round(region["width"] * scale)
+    height = round(region["height"] * scale)
+    bgra = bytes((*reversed(color), 255)) * (width * height)
+    return dict(entry_id=entry, renderer_frame=dict(frameId=entry + "-frame",
+                width=width, height=height, pixelSha256=hashlib.sha256(bgra).hexdigest()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compositor", type=Path, required=True)
@@ -157,7 +166,12 @@ def main():
                 assert reply["geometry"]["outputId"]
                 if entry is not None:
                     assert reply["geometry"]["presentedEntry"]["entry_id"] == entry
-                    assert reply["geometry"]["rendererBufferSerial"] > 0
+                    if pane == "renderer":
+                        assert reply["geometry"]["rendererFrameId"] == entry + "-frame"
+                        assert reply["geometry"]["rendererBufferSerial"] > 0
+                    else:
+                        assert reply["geometry"]["nativeLaunchToken"] == "fixture-launch"
+                        assert reply["geometry"]["nativeBufferSerial"] > 0
                 return reply["geometry"]
             return None
 
@@ -192,9 +206,11 @@ def main():
             overlays = [dict(regionId="top", paneId="native", paneInstanceId="binding",
                              kind="native_pane", rect=rect(0, 0, 20, 20), zIndex=1, captures=["pointer_button"])]
             control = layout_for(observed, 1, generation, tiles, overlays)
-            witness_location = dict(x=right["x"] + 12, y=right["height"] / 2)
+            scale = status()["displayScale"]["factor"]
+            native_witness = dict(entry_id="native-entry", native_launch_token="fixture-launch")
             control["layout"]["entry_witnesses"] = {
-                "renderer": {"entry_id": "entry-a", "samples": [dict(**witness_location, rgb=list(BLUE))]},
+                "renderer": renderer_witness("entry-a", BLUE, right, scale),
+                "native": native_witness,
             }
             reply = applied(request("pane_presentation.set", request=control))
             assert reply["pane_presentation"] == control
@@ -225,7 +241,8 @@ def main():
             until("native primary and accessory did not attach", group_ready)
             desired = layout_for(observed, 2, generation, tiles, overlays)
             desired["layout"]["entry_witnesses"] = {
-                "renderer": {"entry_id": "entry-b", "samples": [dict(**witness_location, rgb=list(GREEN))]},
+                "renderer": renderer_witness("entry-b", GREEN, right, scale),
+                "native": native_witness,
             }
             applied(request("pane_presentation.set", request=desired))
             late = scratch / "early-entry-b.png"
@@ -248,6 +265,8 @@ def main():
                 return BLUE in colors and ORANGE in colors
 
             until("focused accessory must overlap visible underlying pixels", focused_colors)
+            _, native_frame = capture("native-entry", 2, observed, focus, "native", "native-entry")
+            assert ORANGE in palette(native_frame), "native capture omitted the visible accessory"
 
             group = group_ready()
             accessory = next(member for member in group["members"] if member["role"] != "primary")

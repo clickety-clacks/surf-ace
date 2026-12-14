@@ -20,17 +20,29 @@ import {
 } from "../pane-presentation.js";
 
 export type ApplianceRect = { x: number; y: number; width: number; height: number };
-export type EntryWitness = {
-  entryId: string | null;
-  samples: ReadonlyArray<{ x: number; y: number; rgb: readonly [number, number, number] }>;
+export type RendererFrame = {
+  frameId: string;
+  pixelSha256: string;
+  width: number;
+  height: number;
 };
+
+type EntryWitness = { entry_id: string | null } &
+  ({ renderer_frame: RendererFrame } | { native_launch_token: string });
 
 export type AppliancePresentation = {
   windowRef: string;
   windowIncarnation: string;
+  windowTitle: string;
   revision: number;
   materialization: NativePaneMaterialization;
-  panes: ReadonlyArray<{ paneRef: string; entryId: string | null; viewport: ApplianceRect; entryWitness?: EntryWitness }>;
+  panes: ReadonlyArray<{
+    paneRef: string;
+    entryId: string | null;
+    viewport: ApplianceRect;
+    rendererFrame?: RendererFrame;
+    nativeBinding?: string;
+  }>;
   selected: { paneId: number; paneLineageId: string; overlay: ApplianceRect; content: ApplianceRect } | null;
   overlays: readonly CompositorOverlayRegion[];
 };
@@ -38,7 +50,7 @@ export type AppliancePresentation = {
 type Layout = {
   panes: Record<string, ApplianceRect>;
   overlay_regions: readonly CompositorOverlayRegion[];
-  entry_witnesses?: Record<string, { entry_id: string | null; samples: EntryWitness["samples"] }>;
+  entry_witnesses?: Record<string, EntryWitness>;
 };
 
 type ApplianceRoute = PresentationWindowRoute & { window_incarnation: string };
@@ -74,7 +86,10 @@ export type CaptureGeometry = {
   displayScaleFactor: number;
   rotation: 0 | 90 | 180 | 270;
   outputId: string;
-  rendererBufferSerial: number;
+  rendererBufferSerial?: number;
+  rendererFrameId?: string;
+  nativeLaunchToken?: string;
+  nativeBufferSerial?: number;
   presentedEntry: { entry_id: string | null };
 };
 
@@ -181,6 +196,14 @@ export class ApplianceBridge {
     });
   }
 
+  private entryWitness(snapshot: AppliancePresentation, pane: AppliancePresentation["panes"][number]): EntryWitness | undefined {
+    const binding = pane.nativeBinding ??
+      snapshot.materialization.panes.find(({ id }) => String(id) === pane.paneRef)?.binding_id;
+    if (binding) return { entry_id: pane.entryId, native_launch_token: binding };
+    if (pane.rendererFrame) return { entry_id: pane.entryId, renderer_frame: pane.rendererFrame };
+    return undefined;
+  }
+
   async capture(input: {
     windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number;
   }): Promise<ApplianceCapture> {
@@ -212,9 +235,13 @@ export class ApplianceBridge {
         });
         if (response.ok !== true) throw new Error(String(response.error));
         const frame = response.geometry as RawCaptureGeometry | undefined;
-        if (!frame || !isDeepStrictEqual(frame.presentation, presentation) ||
+        const witness = this.entryWitness(applied.snapshot, pane);
+        const witnessed = witness && frame && ("native_launch_token" in witness
+          ? frame.nativeLaunchToken === witness.native_launch_token && Number.isSafeInteger(frame.nativeBufferSerial)
+          : frame.rendererFrameId === witness.renderer_frame.frameId && Number.isSafeInteger(frame.rendererBufferSerial));
+        if (!witnessed || !frame || !isDeepStrictEqual(frame.presentation, presentation) ||
             frame.presentedEntry?.entry_id !== input.entryId || !frame.outputId ||
-            !Number.isSafeInteger(frame.rendererBufferSerial) || degrees[frame.rotation] === undefined) {
+            degrees[frame.rotation] === undefined) {
           throw new Error("compositor returned no matching entry, output and presentation evidence");
         }
         const geometry = { ...frame, rotation: degrees[frame.rotation] };
@@ -316,10 +343,8 @@ export class ApplianceBridge {
         );
         const instances = nativePaneInstanceIdsForCompositor(snapshot.materialization);
         const entryWitnesses = Object.fromEntries(snapshot.panes.flatMap((pane) => {
-          const witness = pane.entryWitness;
-          return witness && witness.entryId === pane.entryId
-            ? [[compositorPaneIdForSurface(surfaceRef, pane.paneRef), { entry_id: witness.entryId, samples: witness.samples }]]
-            : [];
+          const witness = this.entryWitness(snapshot, pane);
+          return witness ? [[compositorPaneIdForSurface(surfaceRef, pane.paneRef), witness]] : [];
         }));
         const layout: Layout = {
           ...(Object.keys(entryWitnesses).length ? { entry_witnesses: entryWitnesses } : {}),

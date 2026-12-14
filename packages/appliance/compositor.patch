@@ -1,3 +1,15 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d29f2df..5a1a6e8 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1799,6 +1799,7 @@ dependencies = [
+  "rustix 1.1.4",
+  "serde",
+  "serde_json",
++ "sha2",
+  "smithay",
+  "thiserror 1.0.69",
+  "wayland-client",
 diff --git a/packaging/README.txt b/packaging/README.txt
 index ce0fbcc..7d928bd 100644
 --- a/packaging/README.txt
@@ -305,10 +317,10 @@ index d24cf08..dc0c407 100644
      #[serde(
 diff --git a/src/pane_presentation.rs b/src/pane_presentation.rs
 new file mode 100644
-index 0000000..f4facd2
+index 0000000..1f412bb
 --- /dev/null
 +++ b/src/pane_presentation.rs
-@@ -0,0 +1,826 @@
+@@ -0,0 +1,836 @@
 +//! Ephemeral presentation policy. Callers validate the bound main-app source;
 +//! this module fences its generation and keeps tiled geometry out of the ledger.
 +use crate::model::{NativePanePresentationGeneration, OverlayRect, PaneGeometry, StatusSnapshot};
@@ -463,14 +475,24 @@ index 0000000..f4facd2
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 +pub struct EntryWitness {
 +    pub entry_id: Option<String>,
-+    pub samples: Vec<FrameSample>,
++    #[serde(flatten)]
++    pub source: EntrySource,
 +}
 +
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-+pub struct FrameSample {
-+    pub x: f64,
-+    pub y: f64,
-+    pub rgb: [u8; 3],
++#[serde(untagged)]
++pub enum EntrySource {
++    Renderer { renderer_frame: RendererFrame },
++    Native { native_launch_token: String },
++}
++
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "camelCase")]
++pub struct RendererFrame {
++    pub frame_id: String,
++    pub pixel_sha256: String,
++    pub width: u32,
++    pub height: u32,
 +}
 +
 +#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1136,10 +1158,10 @@ index 0000000..f4facd2
 +    }
 +}
 diff --git a/src/root_geometry.rs b/src/root_geometry.rs
-index 7a815f4..b170348 100644
+index 7a815f4..bcbe284 100644
 --- a/src/root_geometry.rs
 +++ b/src/root_geometry.rs
-@@ -126,6 +126,16 @@ pub struct CommittedRootGeometry {
+@@ -126,6 +126,22 @@ pub struct CommittedRootGeometry {
  #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
  #[serde(rename_all = "camelCase")]
  pub struct CaptureGeometry {
@@ -1147,6 +1169,12 @@ index 7a815f4..b170348 100644
 +    pub output_id: Option<String>,
 +    #[serde(default, skip_serializing_if = "Option::is_none")]
 +    pub renderer_buffer_serial: Option<u64>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub renderer_frame_id: Option<String>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub native_launch_token: Option<String>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub native_buffer_serial: Option<u64>,
 +    #[serde(default, skip_serializing_if = "Option::is_none")]
 +    pub presented_entry: Option<crate::pane_presentation::EntryExpectation>,
 +    #[serde(skip)]
@@ -1156,12 +1184,15 @@ index 7a815f4..b170348 100644
      pub logical_rect: LogicalRect,
      pub physical_pixel_rect: PhysicalPixelRect,
      pub coordinate_space: String,
-@@ -572,6 +582,11 @@ impl RootGeometrySnapshot {
+@@ -572,6 +588,14 @@ impl RootGeometrySnapshot {
  
      pub fn capture_geometry(self, logical_rect: LogicalRect) -> CaptureGeometry {
          CaptureGeometry {
 +            output_id: None,
 +            renderer_buffer_serial: None,
++            renderer_frame_id: None,
++            native_launch_token: None,
++            native_buffer_serial: None,
 +            presented_entry: None,
 +            entry_witness: None,
 +            presentation: None,
@@ -1169,7 +1200,7 @@ index 7a815f4..b170348 100644
              physical_pixel_rect: self.physical_crop(logical_rect),
              coordinate_space: "root4_oriented_logical".to_string(),
 diff --git a/src/runtime.rs b/src/runtime.rs
-index e3b12e9..ff318ea 100644
+index e3b12e9..a2ffb7d 100644
 --- a/src/runtime.rs
 +++ b/src/runtime.rs
 @@ -460,10 +460,14 @@ fn run_host_test_scripted_running(
@@ -1362,7 +1393,7 @@ index e3b12e9..ff318ea 100644
      buffer: wl_buffer::WlBuffer,
      kind: SurfaceBufferKind,
      target: Rectangle<i32, Logical>,
-@@ -7847,11 +7909,30 @@ impl RuntimeWaylandState {
+@@ -7847,11 +7909,53 @@ impl RuntimeWaylandState {
      }
  
      fn root_pane_capture_geometries(&self) -> Vec<(PaneId, crate::root_geometry::CaptureGeometry)> {
@@ -1379,26 +1410,49 @@ index e3b12e9..ff318ea 100644
 +        let serial = main.and_then(|surface| self.host_surface_buffers.get(&surface_key(surface))
 +            .map(|buffer| buffer.buffer_serial));
 +        let mut captures = projection.captures.clone();
-+        for (_, geometry) in &mut captures {
++        for (pane_id, geometry) in &mut captures {
++            use crate::pane_presentation::{EntryExpectation, EntrySource};
++
 +            geometry.output_id = Some(self.output.name());
-+            geometry.renderer_buffer_serial = serial;
-+            if geometry.entry_witness.as_ref().is_some_and(|witness| {
-+                !witness.samples.iter().all(|sample| {
-+                    self.surface_under_point_for_capture(
-+                        (sample.x, sample.y).into(),
-+                        OverlayCaptureCapability::PointerHover,
-+                        &projection.topology,
-+                    ).is_some_and(|(seen, _)| main.is_some_and(|root| surface_tree_contains(root, &seen)))
-+                })
-+            }) {
-+                geometry.entry_witness = None;
++            let Some(witness) = geometry.entry_witness.as_ref() else {
++                continue;
++            };
++            match &witness.source {
++                EntrySource::Renderer { .. } => geometry.renderer_buffer_serial = serial,
++                EntrySource::Native { native_launch_token } => {
++                    let Some(surface) = self.native_pane_toplevels.get(pane_id).map(ToplevelSurface::wl_surface) else {
++                        continue;
++                    };
++                    let primary_id = surface_id(surface).to_string();
++                    let Some(buffer) = self.host_surface_buffers.get(&surface_key(surface)) else {
++                        continue;
++                    };
++                    let Some((_, native_projection)) = projection.native_materializations.iter()
++                        .find(|(candidate, _)| candidate == pane_id) else {
++                        continue;
++                    };
++                    if surface_buffer_matches_root_geometry_generation(
++                        Some(buffer), Some(projection.committed.snapshot.generation), *native_projection,
++                    ) && projection.topology.presentation_native_visible(&pane_id.0)
++                        && projection.topology.native_pane_window_groups.iter().any(|group|
++                            &group.pane_id == pane_id
++                                && group.launch_token.as_ref() == Some(native_launch_token)
++                                && group.primary_window_id.as_ref() == Some(&primary_id))
++                    {
++                        geometry.native_launch_token = Some(native_launch_token.clone());
++                        geometry.native_buffer_serial = Some(buffer.buffer_serial);
++                        geometry.presented_entry = Some(EntryExpectation {
++                            entry_id: witness.entry_id.clone(),
++                        });
++                    }
++                }
 +            }
 +        }
 +        captures
      }
  
      fn root_display_scale(&self) -> f64 {
-@@ -8072,6 +8153,7 @@ impl RuntimeWaylandState {
+@@ -8072,6 +8176,7 @@ impl RuntimeWaylandState {
              #[cfg(test)]
              surface_admission_warning_count: 0,
              pending_native_pane_accessory_geometry: HashMap::new(),
@@ -1406,7 +1460,7 @@ index e3b12e9..ff318ea 100644
              ordinary_keyboard_focus: None,
              popups: Vec::new(),
              pressed_pointer_buttons: HashSet::new(),
-@@ -8086,6 +8168,7 @@ impl RuntimeWaylandState {
+@@ -8086,6 +8191,7 @@ impl RuntimeWaylandState {
              applied_output_rotation,
              applied_root_geometry_generation,
              staged_root_geometry: None,
@@ -1414,7 +1468,7 @@ index e3b12e9..ff318ea 100644
              presentation_root_geometry: None,
              active_root_geometry_consumers,
              native_clip_program: None,
-@@ -8254,11 +8337,19 @@ impl RuntimeWaylandState {
+@@ -8254,11 +8360,19 @@ impl RuntimeWaylandState {
          let serial = SERIAL_COUNTER.next_serial();
          if state == ButtonState::Pressed && !pointer.is_grabbed() {
              let (_, status) = self.input_operation_snapshot();
@@ -1435,7 +1489,7 @@ index e3b12e9..ff318ea 100644
              pointer.motion(
                  self,
                  surface_under.clone(),
-@@ -8467,10 +8558,16 @@ impl RuntimeWaylandState {
+@@ -8467,10 +8581,16 @@ impl RuntimeWaylandState {
      fn apply_focus_route(&mut self) {
          let (requested_target, shell_overlay_focus_requested) = {
              let state = lock_state(&self.shared_state);
@@ -1456,7 +1510,7 @@ index e3b12e9..ff318ea 100644
          };
          let requested_native_owner_disappeared = matches!(
              requested_target.as_ref(),
-@@ -8634,8 +8731,25 @@ impl RuntimeWaylandState {
+@@ -8634,8 +8754,25 @@ impl RuntimeWaylandState {
          )
      }
  
@@ -1483,7 +1537,7 @@ index e3b12e9..ff318ea 100644
      }
  
      // The stack is stored bottom-to-top. GLES and hit testing both consume
-@@ -8658,8 +8772,28 @@ impl RuntimeWaylandState {
+@@ -8658,8 +8795,28 @@ impl RuntimeWaylandState {
          pane_id: &PaneId,
          surface: &ToplevelSurface,
      ) -> Option<Rectangle<i32, Logical>> {
@@ -1514,7 +1568,7 @@ index e3b12e9..ff318ea 100644
          let requested_size = surface.current_state().size.unwrap_or_else(|| {
              Size::new(
                  ((pane.size.w as f64 * 1.4).ceil() as i32)
-@@ -8681,6 +8815,55 @@ impl RuntimeWaylandState {
+@@ -8681,6 +8838,55 @@ impl RuntimeWaylandState {
          Some(Rectangle::new((x, y).into(), size))
      }
  
@@ -1570,7 +1624,7 @@ index e3b12e9..ff318ea 100644
      fn native_pane_window_id_for_surface(
          &self,
          pane_id: &PaneId,
-@@ -9085,6 +9268,33 @@ impl RuntimeWaylandState {
+@@ -9085,6 +9291,33 @@ impl RuntimeWaylandState {
          }
      }
  
@@ -1604,7 +1658,7 @@ index e3b12e9..ff318ea 100644
      fn assign_main_role(&mut self, surface: ToplevelSurface) {
          if self.main_toplevel.is_none() {
              let Some(client_pid) = self.client_pid_for_toplevel(&surface) else {
-@@ -9700,6 +9910,25 @@ impl RuntimeWaylandState {
+@@ -9700,6 +9933,25 @@ impl RuntimeWaylandState {
          capture: OverlayCaptureCapability,
          status: &crate::model::StatusSnapshot,
      ) -> Option<(WlSurface, Point<f64, Logical>)> {
@@ -1630,7 +1684,7 @@ index e3b12e9..ff318ea 100644
          let pane_rect = |pane_id: &PaneId| {
              status
                  .panes
-@@ -9712,7 +9941,9 @@ impl RuntimeWaylandState {
+@@ -9712,7 +9964,9 @@ impl RuntimeWaylandState {
              let RuntimeSurfaceRole::NativePane(pane_id) = &popup.owner_role else {
                  continue;
              };
@@ -1641,7 +1695,7 @@ index e3b12e9..ff318ea 100644
                  continue;
              }
              let local = self.popup_geometry_local(&popup.surface);
-@@ -9727,7 +9958,11 @@ impl RuntimeWaylandState {
+@@ -9727,7 +9981,11 @@ impl RuntimeWaylandState {
                                  && same_surface(accessory.surface.wl_surface(), &parent)
                          })
                          .and_then(|accessory| {
@@ -1654,7 +1708,7 @@ index e3b12e9..ff318ea 100644
                          })
                          .map(|rect| rect.loc)
                  })
-@@ -9750,12 +9985,20 @@ impl RuntimeWaylandState {
+@@ -9750,12 +10008,20 @@ impl RuntimeWaylandState {
          }
  
          for accessory in self.native_pane_accessories_top_first() {
@@ -1679,7 +1733,7 @@ index e3b12e9..ff318ea 100644
                  continue;
              };
              let hit = pos.x >= rect.loc.x as f64
-@@ -9821,6 +10064,9 @@ impl RuntimeWaylandState {
+@@ -9821,6 +10087,9 @@ impl RuntimeWaylandState {
          }
  
          for (pane_id, native) in &self.native_pane_toplevels {
@@ -1689,7 +1743,7 @@ index e3b12e9..ff318ea 100644
              let Some(rect) = pane_rect(pane_id) else {
                  continue;
              };
-@@ -10301,7 +10547,7 @@ impl RuntimeWaylandState {
+@@ -10301,7 +10570,7 @@ impl RuntimeWaylandState {
      }
  
      fn sync_output_rotation_reconfigure_if_needed(&mut self) {
@@ -1698,7 +1752,7 @@ index e3b12e9..ff318ea 100644
              let state = lock_state(&self.shared_state);
              let committed = state.root_geometry_projections();
              (
-@@ -10320,18 +10566,24 @@ impl RuntimeWaylandState {
+@@ -10320,18 +10589,24 @@ impl RuntimeWaylandState {
                          stage_runtime_root_geometry_consumers(&state, committed).ok()
                      }
                  }),
@@ -1727,7 +1781,7 @@ index e3b12e9..ff318ea 100644
          let main_id = self
              .main_toplevel
              .as_ref()
-@@ -10347,6 +10599,39 @@ impl RuntimeWaylandState {
+@@ -10347,6 +10622,39 @@ impl RuntimeWaylandState {
              None
          };
          state.set_runtime_surface_roles(main_id, overlay_id, overlay_pane);
@@ -1767,7 +1821,7 @@ index e3b12e9..ff318ea 100644
      }
  
      fn prune_dead_surfaces(&mut self) {
-@@ -10421,7 +10706,6 @@ impl RuntimeWaylandState {
+@@ -10421,7 +10729,6 @@ impl RuntimeWaylandState {
          let mut main_elements = Vec::new();
          let mut main_overlay_region_elements = Vec::new();
          let mut main_popup_elements = Vec::new();
@@ -1775,7 +1829,7 @@ index e3b12e9..ff318ea 100644
          let mut cropped_native_pane_elements = Vec::new();
          let mut ordinary_toplevel_elements = Vec::new();
          let mut native_pane_accessory_elements = Vec::new();
-@@ -10521,6 +10805,9 @@ impl RuntimeWaylandState {
+@@ -10521,6 +10828,9 @@ impl RuntimeWaylandState {
          let mut native_pane_ids: Vec<_> = self.native_pane_toplevels.keys().cloned().collect();
          native_pane_ids.sort();
          for pane_id in native_pane_ids {
@@ -1785,7 +1839,7 @@ index e3b12e9..ff318ea 100644
              let Some(native) = self.native_pane_toplevels.get(&pane_id) else {
                  continue;
              };
-@@ -10603,12 +10890,20 @@ impl RuntimeWaylandState {
+@@ -10603,12 +10913,20 @@ impl RuntimeWaylandState {
          }
  
          for accessory in self.native_pane_accessories_top_first() {
@@ -1810,7 +1864,7 @@ index e3b12e9..ff318ea 100644
                  continue;
              };
              if self
-@@ -10626,14 +10921,23 @@ impl RuntimeWaylandState {
+@@ -10626,14 +10944,23 @@ impl RuntimeWaylandState {
                  ));
                  continue;
              }
@@ -1836,7 +1890,7 @@ index e3b12e9..ff318ea 100644
          }
  
          for popup in &self.popups {
-@@ -10664,7 +10968,13 @@ impl RuntimeWaylandState {
+@@ -10664,7 +10991,13 @@ impl RuntimeWaylandState {
              let RuntimeSurfaceRole::NativePane(ref pane_id) = popup.owner_role else {
                  continue;
              };
@@ -1851,7 +1905,7 @@ index e3b12e9..ff318ea 100644
                  continue;
              }
              let pane_origin = pinned_status
-@@ -10680,8 +10990,11 @@ impl RuntimeWaylandState {
+@@ -10680,8 +11013,11 @@ impl RuntimeWaylandState {
                      &accessory.pane_id == pane_id
                          && same_surface(accessory.surface.wl_surface(), &parent)
                  }) {
@@ -1865,7 +1919,7 @@ index e3b12e9..ff318ea 100644
                          base = rect.loc;
                      }
                  }
-@@ -10693,14 +11006,23 @@ impl RuntimeWaylandState {
+@@ -10693,14 +11029,23 @@ impl RuntimeWaylandState {
                  continue;
              }
              let popup_geo = self.popup_geometry_local(&popup.surface);
@@ -1891,7 +1945,7 @@ index e3b12e9..ff318ea 100644
          }
  
          for (index, ordinary) in self.ordinary_toplevels.iter().enumerate().rev() {
-@@ -10734,11 +11056,11 @@ impl RuntimeWaylandState {
+@@ -10734,11 +11079,11 @@ impl RuntimeWaylandState {
          // Smithay expects top-to-bottom order; otherwise an opaque main surface
          // can cull the overlay before it is drawn. The compositor cursor is
          // drawn in the final output pass so it is not clipped by scene surfaces.
@@ -1905,7 +1959,7 @@ index e3b12e9..ff318ea 100644
              RenderElementSource::NativePaneAccessory,
              native_pane_accessory_elements,
          );
-@@ -10758,7 +11080,6 @@ impl RuntimeWaylandState {
+@@ -10758,7 +11103,6 @@ impl RuntimeWaylandState {
              RenderElementSource::NativePane,
              cropped_native_pane_elements,
          );
@@ -1913,7 +1967,7 @@ index e3b12e9..ff318ea 100644
          capture.push(RenderElementSource::MainPopup, main_popup_elements);
          capture.push(
              RenderElementSource::OrdinaryToplevel,
-@@ -11186,6 +11507,7 @@ impl RuntimeWaylandState {
+@@ -11186,6 +11530,7 @@ impl RuntimeWaylandState {
                      id,
                      SurfaceBufferSnapshot {
                          buffer,
@@ -1921,7 +1975,7 @@ index e3b12e9..ff318ea 100644
                          kind,
                          size,
                          surface_size,
-@@ -11327,6 +11649,7 @@ impl RuntimeWaylandState {
+@@ -11327,6 +11672,7 @@ impl RuntimeWaylandState {
          let id = surface_key(surface);
          self.host_surface_buffers.remove(&id);
          self.surface_material_serials.remove(&id);
@@ -1929,7 +1983,7 @@ index e3b12e9..ff318ea 100644
      }
  
      fn host_scene_surfaces(
-@@ -11346,6 +11669,7 @@ impl RuntimeWaylandState {
+@@ -11346,6 +11692,7 @@ impl RuntimeWaylandState {
                      main.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -1937,7 +1991,7 @@ index e3b12e9..ff318ea 100644
                      &mut surfaces,
                  );
              }
-@@ -11357,6 +11681,7 @@ impl RuntimeWaylandState {
+@@ -11357,6 +11704,7 @@ impl RuntimeWaylandState {
                      overlay.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -1945,7 +1999,7 @@ index e3b12e9..ff318ea 100644
                      &mut surfaces,
                  );
              }
-@@ -11365,6 +11690,9 @@ impl RuntimeWaylandState {
+@@ -11365,6 +11713,9 @@ impl RuntimeWaylandState {
          let mut native_pane_ids: Vec<_> = self.native_pane_toplevels.keys().cloned().collect();
          native_pane_ids.sort();
          for pane_id in native_pane_ids {
@@ -1955,7 +2009,7 @@ index e3b12e9..ff318ea 100644
              let Some(native) = self.native_pane_toplevels.get(&pane_id) else {
                  continue;
              };
-@@ -11404,13 +11732,20 @@ impl RuntimeWaylandState {
+@@ -11404,13 +11755,20 @@ impl RuntimeWaylandState {
                      native.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -1977,7 +2031,7 @@ index e3b12e9..ff318ea 100644
                  continue;
              }
              if !self
-@@ -11419,9 +11754,11 @@ impl RuntimeWaylandState {
+@@ -11419,9 +11777,11 @@ impl RuntimeWaylandState {
              {
                  continue;
              }
@@ -1992,7 +2046,7 @@ index e3b12e9..ff318ea 100644
                  continue;
              };
              let mapping =
-@@ -11430,6 +11767,7 @@ impl RuntimeWaylandState {
+@@ -11430,6 +11790,7 @@ impl RuntimeWaylandState {
                  accessory.surface.wl_surface(),
                  (0, 0).into(),
                  mapping,
@@ -2000,7 +2054,7 @@ index e3b12e9..ff318ea 100644
                  &mut surfaces,
              );
          }
-@@ -11439,7 +11777,9 @@ impl RuntimeWaylandState {
+@@ -11439,7 +11800,9 @@ impl RuntimeWaylandState {
                  continue;
              }
              if let RuntimeSurfaceRole::NativePane(pane_id) = &popup.owner_role {
@@ -2011,7 +2065,7 @@ index e3b12e9..ff318ea 100644
                      continue;
                  }
              }
-@@ -11490,9 +11830,11 @@ impl RuntimeWaylandState {
+@@ -11490,9 +11853,11 @@ impl RuntimeWaylandState {
                                      && same_surface(accessory.surface.wl_surface(), &parent)
                              })
                          {
@@ -2026,7 +2080,7 @@ index e3b12e9..ff318ea 100644
                                  base = rect.loc;
                              }
                          }
-@@ -11504,6 +11846,12 @@ impl RuntimeWaylandState {
+@@ -11504,6 +11869,12 @@ impl RuntimeWaylandState {
                  }
              };
              surfaces.push(HostSceneSurface {
@@ -2039,7 +2093,7 @@ index e3b12e9..ff318ea 100644
                  buffer: snapshot.buffer.clone(),
                  kind: snapshot.kind,
                  target,
-@@ -11522,6 +11870,7 @@ impl RuntimeWaylandState {
+@@ -11522,6 +11893,7 @@ impl RuntimeWaylandState {
          surface: &WlSurface,
          base_loc: Point<i32, Logical>,
          mapping: RoleSurfaceMapping,
@@ -2047,7 +2101,7 @@ index e3b12e9..ff318ea 100644
          surfaces: &mut Vec<HostSceneSurface>,
      ) {
          with_surface_tree_downward(
-@@ -11567,6 +11916,7 @@ impl RuntimeWaylandState {
+@@ -11567,6 +11939,7 @@ impl RuntimeWaylandState {
                              None
                          };
                          surfaces.push(HostSceneSurface {
@@ -2055,7 +2109,7 @@ index e3b12e9..ff318ea 100644
                              buffer: snapshot.buffer.clone(),
                              kind: snapshot.kind,
                              target: mapping.map_rect(Rectangle::new(offset, size)),
-@@ -11622,6 +11972,9 @@ impl RuntimeWaylandState {
+@@ -11622,6 +11995,9 @@ impl RuntimeWaylandState {
                          &surface.buffer,
                          target_rect,
                          damage_rect,
@@ -2065,7 +2119,7 @@ index e3b12e9..ff318ea 100644
                          surface.native_materialization,
                          surface.native_sampling,
                          root_geometry.rotation,
-@@ -11705,6 +12058,14 @@ impl CompositorHandler for RuntimeWaylandState {
+@@ -11705,6 +12081,14 @@ impl CompositorHandler for RuntimeWaylandState {
          });
          self.capture_surface_buffer_commit(surface);
          self.update_native_pane_member_map_state(surface);
@@ -2080,7 +2134,7 @@ index e3b12e9..ff318ea 100644
      }
  }
  
-@@ -11776,6 +12137,9 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11776,6 +12160,9 @@ impl XdgShellHandler for RuntimeWaylandState {
              .iter()
              .find(|accessory| accessory.surface.wl_surface() == &surface)
          {
@@ -2090,7 +2144,7 @@ index e3b12e9..ff318ea 100644
              self.configure_native_pane_accessory(&accessory.surface, &accessory.pane_id);
          }
      }
-@@ -11923,6 +12287,14 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11923,6 +12310,14 @@ impl XdgShellHandler for RuntimeWaylandState {
              self.surface_material_serials.remove(&popup_id);
          }
          self.promote_pending_toplevels();
@@ -2105,7 +2159,7 @@ index e3b12e9..ff318ea 100644
          self.sync_runtime_status_with_roles();
          self.apply_focus_route();
      }
-@@ -11969,6 +12341,9 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11969,6 +12364,9 @@ impl XdgShellHandler for RuntimeWaylandState {
  
      fn title_changed(&mut self, surface: ToplevelSurface) {
          self.handle_surface_identity_update(&surface);
@@ -2115,7 +2169,7 @@ index e3b12e9..ff318ea 100644
      }
  }
  
-@@ -12110,10 +12485,63 @@ fn clear_host_scene_background(
+@@ -12110,10 +12508,63 @@ fn clear_host_scene_background(
      }
  }
  
@@ -2179,7 +2233,7 @@ index e3b12e9..ff318ea 100644
      native_materialization: Option<crate::root_geometry::NativeBufferProjection>,
      native_sampling: Option<NativeSurfaceSampling>,
      rotation: OutputRotation,
-@@ -12126,9 +12554,13 @@ fn blit_shm_surface(
+@@ -12126,9 +12577,13 @@ fn blit_shm_surface(
          return false;
      }
  
@@ -2196,7 +2250,7 @@ index e3b12e9..ff318ea 100644
      let Some(clipped) = clipped else {
          return false;
      };
-@@ -12172,6 +12604,14 @@ fn blit_shm_surface(
+@@ -12172,6 +12627,14 @@ fn blit_shm_surface(
              }
              let dst_row = (dst_y_i32 as usize).saturating_mul(target_stride);
              for rel_x in clipped_left..clipped_right {
@@ -2211,19 +2265,19 @@ index e3b12e9..ff318ea 100644
                  let (sample_x, sample_y) = native_sampling.map_or_else(
                      || {
                          native_source_sample(
-@@ -12734,6 +13174,11 @@ fn same_surface(left: &WlSurface, right: &WlSurface) -> bool {
+@@ -12734,6 +13197,11 @@ fn same_surface(left: &WlSurface, right: &WlSurface) -> bool {
      surface_key(left) == surface_key(right)
  }
  
 +fn appliance_window_incarnation(window: &ToplevelSurface) -> Option<String> {
 +    toplevel_identity(window).1
-+        .and_then(|title| title.strip_prefix("Surf Ace Appliance: ").map(str::to_owned))
++        .and_then(|title| title.strip_prefix("Surf Ace · ").map(str::to_owned))
 +}
 +
  fn surface_tree_contains(root: &WlSurface, candidate: &WlSurface) -> bool {
      let mut found = false;
      with_surface_tree_downward(
-@@ -13207,6 +13652,13 @@ mod tests {
+@@ -13207,6 +13675,13 @@ mod tests {
  
      fn spawn_real_shm_surface_tree(
          socket: UnixStream,
@@ -2237,7 +2291,7 @@ index e3b12e9..ff318ea 100644
      ) -> (mpsc::Receiver<(u32, u32, u32)>, mpsc::Sender<()>) {
          let (ready_tx, ready_rx) = mpsc::channel();
          let (release_tx, release_rx) = mpsc::channel();
-@@ -13249,8 +13701,24 @@ mod tests {
+@@ -13249,8 +13724,24 @@ mod tests {
              for pixel in pixels[root_bytes..root_bytes + child_bytes].chunks_exact_mut(4) {
                  pixel.copy_from_slice(&[0x00, 0xff, 0x00, 0xff]);
              }
@@ -2264,7 +2318,7 @@ index e3b12e9..ff318ea 100644
              }
              assert_eq!(
                  rustix::io::pwrite(&fd, &pixels, 0).expect("fixture pixels must write"),
-@@ -18353,7 +18821,8 @@ mod tests {
+@@ -18353,7 +18844,8 @@ mod tests {
                  Arc::new(super::RuntimeClientState::default()),
              )
              .unwrap();
@@ -2274,7 +2328,7 @@ index e3b12e9..ff318ea 100644
          let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
  
          while !wayland.native_pane_toplevels.contains_key(&pane_id) {
-@@ -18476,6 +18945,20 @@ mod tests {
+@@ -18476,6 +18968,20 @@ mod tests {
                  .is_some_and(|(surface, _)| same_surface(&surface, popup.wl_surface())),
              "mapped popup should become hit-testable only after its pane is focused"
          );
@@ -2295,7 +2349,7 @@ index e3b12e9..ff318ea 100644
          wayland.forward_pointer_motion(popup_center, 10);
          wayland.forward_pointer_button(0x110, ButtonState::Pressed, 11);
          let keyboard_focus = wayland
-@@ -18514,9 +18997,372 @@ mod tests {
+@@ -18514,9 +19020,372 @@ mod tests {
                  .any(|member| member.id == popup_window_id && member.focused),
              "physical accessory click should focus the popup within its own pane group"
          );
@@ -2669,10 +2723,18 @@ index e3b12e9..ff318ea 100644
      fn missing_native_focus_owner_returns_to_main_surface_not_overlay() {
          let shared_state = Arc::new(Mutex::new(CompositorState::new(
 diff --git a/src/screen_capture.rs b/src/screen_capture.rs
-index c6f3a95..cfd8951 100644
+index c6f3a95..4f3bc77 100644
 --- a/src/screen_capture.rs
 +++ b/src/screen_capture.rs
-@@ -16,6 +16,31 @@ struct ScreenCaptureFrames {
+@@ -1,6 +1,7 @@
+ use crate::model::{OutputRotation, PaneId};
+ use crate::output_rotation_model::{CapturePixelRotation, OutputRotationModel};
+ use crate::root_geometry::{CaptureGeometry, LogicalRect, RootGeometrySnapshot};
++use sha2::{Digest, Sha256};
+ use std::fs::File;
+ use std::io::{self, BufWriter};
+ use std::path::Path;
+@@ -16,6 +17,31 @@ struct ScreenCaptureFrames {
      committed: Option<ScreenCaptureFrame>,
      staging_generation: Option<u64>,
      staged: Option<ScreenCaptureFrame>,
@@ -2704,38 +2766,48 @@ index c6f3a95..cfd8951 100644
  }
  
  #[derive(Clone)]
-@@ -29,6 +54,38 @@ struct ScreenCaptureFrame {
+@@ -29,6 +55,48 @@ struct ScreenCaptureFrame {
  }
  
  impl ScreenCaptureFrame {
-+    fn verify_entry_witnesses(&mut self, root: RootGeometrySnapshot) {
++    fn verify_entry_witnesses(&mut self) {
++        use crate::pane_presentation::{EntryExpectation, EntrySource};
++
 +        for (_, geometry) in &mut self.pane_captures {
-+            let Some(witness) = geometry.entry_witness.take() else { continue };
-+            if geometry.renderer_buffer_serial.is_none() || witness.samples.is_empty() {
++            let Some(witness) = geometry.entry_witness.take() else {
++                continue;
++            };
++            let EntrySource::Renderer { renderer_frame } = witness.source else {
++                continue;
++            };
++            if geometry.renderer_buffer_serial.is_none() {
 +                continue;
 +            }
-+            if witness.samples.iter().all(|sample| {
-+                if !sample.x.is_finite() || !sample.y.is_finite()
-+                    || sample.x < 0.0 || sample.y < 0.0
-+                    || sample.x >= root.logical_size.width || sample.y >= root.logical_size.height
-+                {
-+                    return false;
-+                }
-+                let pixel = root.physical_crop(LogicalRect {
-+                    x: sample.x, y: sample.y, width: 1.0, height: 1.0,
-+                });
-+                let x = pixel.x as usize + pixel.width as usize / 2;
-+                let y = pixel.y as usize + pixel.height as usize / 2;
-+                if x >= self.src_width || y >= self.src_height {
-+                    return false;
-+                }
-+                let index = (y * self.src_width + x) * 4;
-+                self.packed_xrgb8888.get(index..index + 3)
-+                    .is_some_and(|pixel| [pixel[2], pixel[1], pixel[0]] == sample.rgb)
-+            }) {
-+                geometry.presented_entry = Some(crate::pane_presentation::EntryExpectation {
-+                    entry_id: witness.entry_id,
-+                });
++            let crop = geometry.physical_pixel_rect;
++            let Ok(pixels) = crop_xrgb8888(
++                &self.packed_xrgb8888,
++                self.src_width,
++                self.src_height,
++                crop.x as usize,
++                crop.y as usize,
++                crop.width as usize,
++                crop.height as usize,
++            ) else {
++                continue;
++            };
++            let (width, height, mut pixels) = rotate_scanout_to_view(
++                &pixels, crop.width as usize, crop.height as usize, self.output_rotation,
++            );
++            if width != renderer_frame.width as usize || height != renderer_frame.height as usize {
++                continue;
++            }
++            // Scanout XRGB has unspecified padding. Chromium hashes opaque BGRA.
++            for pixel in pixels.chunks_exact_mut(4) {
++                pixel[3] = 255;
++            }
++            if format!("{:x}", Sha256::digest(&pixels)) == renderer_frame.pixel_sha256 {
++                geometry.renderer_frame_id = Some(renderer_frame.frame_id);
++                geometry.presented_entry = Some(EntryExpectation { entry_id: witness.entry_id });
 +            }
 +        }
 +    }
@@ -2743,7 +2815,7 @@ index c6f3a95..cfd8951 100644
      fn view_xrgb8888(&self) -> (usize, usize, Vec<u8>) {
          rotate_scanout_to_view(
              &self.packed_xrgb8888,
-@@ -40,6 +97,28 @@ impl ScreenCaptureFrame {
+@@ -40,6 +108,28 @@ impl ScreenCaptureFrame {
  }
  
  impl ScreenCaptureStore {
@@ -2772,7 +2844,7 @@ index c6f3a95..cfd8951 100644
      #[cfg(test)]
      pub(crate) fn root4_generations_for_test(&self) -> (Option<u64>, Option<u64>) {
          let guard = match self.inner.lock() {
-@@ -101,7 +180,7 @@ impl ScreenCaptureStore {
+@@ -101,7 +191,7 @@ impl ScreenCaptureStore {
              Ok(guard) => guard,
              Err(poisoned) => poisoned.into_inner(),
          };
@@ -2781,13 +2853,13 @@ index c6f3a95..cfd8951 100644
              src_width,
              src_height,
              output_rotation: root_geometry.rotation,
-@@ -109,10 +188,14 @@ impl ScreenCaptureStore {
+@@ -109,10 +199,14 @@ impl ScreenCaptureStore {
              root_geometry: Some(root_geometry),
              pane_captures: pane_captures.to_vec(),
          };
 -        if guard.staging_generation == Some(root_geometry.generation) {
 -            guard.staged = Some(frame);
-+        frame.verify_entry_witnesses(root_geometry);
++        frame.verify_entry_witnesses();
 +        if let Some(readback) = &mut guard.drm_readback {
 +            for (_, geometry) in &mut frame.pane_captures {
 +                geometry.output_id = Some(readback.output_id.clone());
@@ -2799,7 +2871,7 @@ index c6f3a95..cfd8951 100644
          }
      }
  
-@@ -156,8 +239,10 @@ impl ScreenCaptureStore {
+@@ -156,8 +250,10 @@ impl ScreenCaptureStore {
          };
          guard.staging_generation == Some(generation)
              && guard
@@ -2811,7 +2883,7 @@ index c6f3a95..cfd8951 100644
                  .and_then(|frame| frame.root_geometry)
                  .is_some_and(|geometry| geometry.generation == generation)
      }
-@@ -273,6 +358,8 @@ impl ScreenCaptureStore {
+@@ -273,6 +369,8 @@ impl ScreenCaptureStore {
          &self,
          path: &Path,
          pane_id: &PaneId,
@@ -2820,7 +2892,7 @@ index c6f3a95..cfd8951 100644
      ) -> io::Result<CaptureGeometry> {
          let frame = {
              let guard = match self.inner.lock() {
-@@ -289,6 +376,18 @@ impl ScreenCaptureStore {
+@@ -289,6 +387,18 @@ impl ScreenCaptureStore {
              .find(|(candidate, _)| candidate == pane_id)
              .map(|(_, geometry)| geometry.clone())
              .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "pane capture unavailable"))?;
@@ -2839,7 +2911,7 @@ index c6f3a95..cfd8951 100644
          let crop = geometry.physical_pixel_rect;
          let xrgb8888 = crop_xrgb8888(
              &frame.packed_xrgb8888,
-@@ -304,6 +403,18 @@ impl ScreenCaptureStore {
+@@ -304,6 +414,18 @@ impl ScreenCaptureStore {
      }
  }
  
@@ -2858,7 +2930,7 @@ index c6f3a95..cfd8951 100644
  fn crop_xrgb8888(
      pixels: &[u8],
      src_width: usize,
-@@ -459,6 +570,39 @@ mod tests {
+@@ -459,6 +581,39 @@ mod tests {
      use crate::root_geometry::RootGeometryAuthority;
      use serde_json::json;
  
@@ -3710,3 +3782,13 @@ index dced6b1..dc26cad 100644
      fn terminal_process() -> ProcessSpec {
          ProcessSpec {
              command: "foot".to_string(),
+diff --git a/Cargo.toml b/Cargo.toml
+index ec8f750..d5d4b1c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,4 +13,5 @@ serde_json = "1.0.117"
+ thiserror = "1.0.61"
+ png = "0.17.16"
++sha2 = "0.10.9"
+ smithay = { version = "0.7.0", default-features = false, features = ["backend_winit", "backend_drm", "backend_gbm", "backend_udev", "backend_libinput", "backend_session_libseat", "wayland_frontend"] }
+ rustix = { version = "1.0.7", features = ["process"] }

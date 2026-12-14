@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { registerHooks } from "node:module";
+import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,11 +19,14 @@ const { ApplianceBridge } = await import(pathToFileURL(sourcePath));
 
 const first = new ApplianceBridge(socketPath);
 const replacement = new ApplianceBridge(socketPath);
-const activate = (incarnation) => writeFile(titlePath, "Surf Ace Appliance: " + incarnation + "\n");
+const title = (incarnation) => "Surf Ace · " + incarnation;
+const activate = (incarnation) => writeFile(titlePath, title(incarnation) + "\n");
+const bgra = Buffer.alloc(200 * 200 * 4, Buffer.from([0x90, 0x3c, 0x18, 0xff]));
+const pixelSha256 = createHash("sha256").update(bgra).digest("hex");
 
 function snapshot(windowRef, windowIncarnation, entryId) {
   return {
-    windowRef, windowIncarnation, revision: 1,
+    windowRef, windowIncarnation, windowTitle: title(windowIncarnation), revision: 1,
     materialization: {
       panes: [], op: "native_pane.update",
       focus: {
@@ -32,7 +36,7 @@ function snapshot(windowRef, windowIncarnation, entryId) {
     },
     panes: [{
       paneRef: "8", entryId, viewport: { x: 0, y: 0, width: 100, height: 100 },
-      entryWitness: { entryId, samples: [{ x: 20, y: 20, rgb: [0x18, 0x3c, 0x90] }] },
+      rendererFrame: { frameId: entryId + "-frame", pixelSha256, width: 200, height: 200 },
     }],
     selected: null, overlays: [],
   };
@@ -51,6 +55,7 @@ async function capture(bridge, windowRef, entryId, file) {
     const frame = await bridge.capture({ windowRef, paneRef: "8", entryId, presentationRevision: 1 });
     if (frame.ok) {
       assert.equal(frame.geometry.presentedEntry.entry_id, entryId);
+      assert.equal(frame.geometry.rendererFrameId, entryId + "-frame");
       assert.equal(frame.geometry.rotation, 0);
       assert.ok(frame.geometry.outputId);
       await writeFile(join(output, file), frame.png);
