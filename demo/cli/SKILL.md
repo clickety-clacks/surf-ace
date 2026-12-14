@@ -7,7 +7,9 @@ description: Drive a pane in the outbound Surf Ace demonstration using the stand
 
 Use the demo build of `surf-ace`. Run `surf-ace --help` for syntax and fleet
 location options. Keep the same CLI state directory when following up on a
-request.
+request. If the CLI reports `fleet_mismatch`, check the intended fleet
+location. To deliberately join a different fleet, select a fresh
+`SURF_ACE_DEMO_STATE` directory.
 
 1. Run `surf-ace list` and choose an online pane by its number or full label.
 2. Open a website with `surf-ace show 114 https://example.com/`. To show a

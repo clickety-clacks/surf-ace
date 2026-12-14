@@ -159,7 +159,6 @@ pub fn locate(
     controller: &str,
     desired_fleet: Option<&str>,
     saved_urls: &[&str],
-    allow_replacement: bool,
 ) -> Result<Connection, Value> {
     let hint = env::var("SURF_ACE_DEMO_URL").ok();
     if let Some(url) = &hint {
@@ -182,7 +181,7 @@ pub fn locate(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut seen = HashSet::new();
-    let mut replacement = None;
+    let mut saw_other_fleet = false;
     let mut last_error = failure(
         "service_unavailable",
         "No demo fleet service was discovered",
@@ -198,12 +197,7 @@ pub fn locate(
                 Ok(connection) if desired_fleet.is_none_or(|id| id == connection.fleet.id) => {
                     return Ok(connection);
                 }
-                Ok(connection) if allow_replacement && replacement.is_none() => {
-                    replacement = Some(connection);
-                }
-                Ok(_) => {
-                    last_error = failure("fleet_mismatch", "The service is in a different fleet")
-                }
+                Ok(_) => saw_other_fleet = true,
                 Err(ConnectFailure::Transport(error)) => {
                     last_error = failure("service_unavailable", error);
                 }
@@ -249,6 +243,13 @@ pub fn locate(
                 continue;
             }
         }
-        return replacement.ok_or(last_error);
+        return Err(if saw_other_fleet {
+            failure(
+                "fleet_mismatch",
+                "No reachable service belongs to the saved fleet",
+            )
+        } else {
+            last_error
+        });
     }
 }

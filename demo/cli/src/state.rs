@@ -71,8 +71,26 @@ impl State {
         read_optional(&self.0.join("fleet.json"))
     }
 
-    pub fn save_fleet(&self, fleet: &Fleet) -> io::Result<()> {
-        save_json(&self.0.join("fleet.json"), fleet)
+    pub fn remember_fleet(&self, fleet: &Fleet) -> io::Result<bool> {
+        let path = self.0.join("fleet.json");
+        let bound = match self.fleet()? {
+            Some(bound) => bound,
+            None => match json_file(&path, fleet)?.persist_noclobber(&path) {
+                Ok(_) => {
+                    sync_parent(&path)?;
+                    return Ok(true);
+                }
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    read_json(&path)?
+                }
+                Err(error) => return Err(error.error),
+            },
+        };
+        if bound.id != fleet.id {
+            return Ok(false);
+        }
+        save_json(&path, fleet)?;
+        Ok(true)
     }
 
     pub fn request(&self, id: Uuid) -> io::Result<Option<Request>> {
