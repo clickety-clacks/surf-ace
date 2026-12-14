@@ -270,7 +270,10 @@ async function start() {
     { role: "editMenu" },
   ]);
   Menu.setApplicationMenu(menu);
-  fleet = new Fleet(store, process.env.SURF_ACE_DEMO_URL, command, (status) => views.setStatus(status), () => views.present());
+  fleet = new Fleet(
+    store, process.env.SURF_ACE_DEMO_URL, command, (status) => views.setStatus(status), () => views.present(),
+    app.commandLine.getSwitchValue("move-to") || undefined,
+  );
   await views.present();
   fleet.start();
   for (const [key, receipt] of Object.entries(store.state.receipts)) {
@@ -278,7 +281,11 @@ async function start() {
   }
 }
 
-void start().catch((error: unknown) => {
-  console.error(error);
-  app.exit(1);
-});
+if (app.requestSingleInstanceLock()) {
+  void start().catch((error: unknown) => {
+    console.error(error);
+    app.exit(1);
+  });
+} else {
+  app.quit();
+}

@@ -8,6 +8,12 @@ const next = document.querySelector("#next");
 const sheet = document.querySelector("#document");
 let pageNumber = 1;
 let revision = 0;
+let pageCount = 0;
+
+window.presentPDF = () => {
+  status.textContent = `${pageNumber} / ${pageCount}`;
+  document.body.classList.add("ready");
+};
 
 try {
   const worker = new Worker(resource("/pdfjs/pdf.worker.mjs"), { type: "module" });
@@ -23,6 +29,7 @@ try {
     cMapPacked: true,
     wasmUrl: resource("/wasm/"),
   }).promise;
+  pageCount = pdf.numPages;
 
   async function render() {
     const ticket = ++revision;
@@ -40,7 +47,7 @@ try {
     }).promise;
     if (ticket !== revision) return;
     sheet.replaceChildren(canvas);
-    status.textContent = `${pageNumber} / ${pdf.numPages}`;
+    if (document.body.classList.contains("ready")) window.presentPDF();
     previous.disabled = pageNumber <= 1;
     next.disabled = pageNumber >= pdf.numPages;
     window.pdfResult.resolve();

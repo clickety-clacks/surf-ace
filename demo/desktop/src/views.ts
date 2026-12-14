@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { BrowserWindow, ipcMain, type Rectangle, WebContentsView } from "electron";
+import { BrowserWindow, ipcMain, type NativeImage, type Rectangle, screen, WebContentsView } from "electron";
 import { current, panes, type Entry, type State, type Tree } from "./model.js";
 
 export type LocalEdit =
@@ -10,6 +10,13 @@ const origin = "surf-view://app";
 const toolbar = 47;
 const header = 42;
 const spacing = 4;
+
+// The packaged PDF viewer reveals its canvas and changes its toolbar in
+// one DOM update. Sample that toolbar in Chromium's actual captured frame.
+function hasPdfPage(image: NativeImage) {
+  const [blue, green, red] = image.crop({ x: 1, y: 1, width: 1, height: 1 }).toBitmap();
+  return red < 170 && green > 195 && blue > 155 && green > blue;
+}
 
 function layout(tree: Tree, rect: Rectangle): { ref: string; rect: Rectangle }[] {
   if ("ref" in tree) return [{ ref: tree.ref, rect }];
@@ -32,6 +39,9 @@ type PaneView = {
   phase: "loading" | "loaded" | "displayed" | "failed";
   message?: string;
   observing: boolean;
+  pdfPaint?: Promise<void>;
+  pdfFrame?: NativeImage;
+  finishPdfPaint?: () => void;
 };
 type Frame = {
   window: BrowserWindow;
@@ -98,8 +108,12 @@ export class Views {
     });
     window.on("resize", refresh);
     window.on("show", refresh);
-    window.on("hide", refresh);
-    window.on("minimize", refresh);
+    const hidden = () => {
+      for (const pane of frame.panes.values()) pane.finishPdfPaint?.();
+      refresh();
+    };
+    window.on("hide", hidden);
+    window.on("minimize", hidden);
     window.on("restore", refresh);
     window.on("close", (event) => {
       if (this.quitting) return;
@@ -118,6 +132,7 @@ export class Views {
 
   private closeView(pane: PaneView) {
     pane.epoch++;
+    pane.finishPdfPaint?.();
     if (!pane.view.webContents.isDestroyed()) pane.view.webContents.close();
   }
 
@@ -162,10 +177,20 @@ export class Views {
       }
       const chrome = leaves.map(({ ref, rect }) => {
         const localPane = currentPanes.find((candidate) => candidate.ref === ref)!;
-        const pane = frame.panes.get(ref) ?? this.createPaneView(frame, ref);
         const entry = current(localPane);
+        const previousPane = frame.panes.get(ref);
+        // A different PDF gets its own surface so its first frame cannot be
+        // confused with the previous document's ready frame.
+        if (entry?.kind === "pdf" && previousPane?.entry && previousPane.entry.entryId !== entry.entryId) {
+          frame.panes.delete(ref);
+          frame.window.contentView.removeChildView(previousPane.view);
+          this.closeView(previousPane);
+        }
+        const pane = frame.panes.get(ref) ?? this.createPaneView(frame, ref);
         const label = windowName?.panes.find((candidate) => candidate.ref === ref)?.paneLabel;
         const height = Math.max(0, rect.height - header);
+        const previous = pane.view.getBounds();
+        if (pane.pdfPaint && (previous.width !== rect.width || previous.height !== height)) this.awaitPdfPaint(pane);
         pane.view.setBounds({ ...rect, y: rect.y + header, height });
         pane.view.setVisible(rect.width > 0 && height > 0);
         if (pane.entry?.entryId !== entry?.entryId || pane.epoch === 0) this.navigate(frame, ref, pane, entry);
@@ -235,10 +260,21 @@ export class Views {
     return pane;
   }
 
+  private awaitPdfPaint(pane: PaneView) {
+    pane.finishPdfPaint?.();
+    pane.pdfFrame = undefined;
+    pane.pdfPaint = new Promise((resolve) => { pane.finishPdfPaint = resolve; });
+  }
+
   private navigate(frame: Frame, ref: string, pane: PaneView, entry?: Entry) {
     const contents = pane.view.webContents;
     if (pane.observing) contents.endFrameSubscription();
     pane.observing = false;
+    pane.finishPdfPaint?.();
+    pane.finishPdfPaint = undefined;
+    pane.pdfPaint = undefined;
+    pane.pdfFrame = undefined;
+    if (entry?.kind === "pdf") this.awaitPdfPaint(pane);
     const epoch = ++pane.epoch;
     pane.entry = entry;
     pane.phase = "loading";
@@ -253,6 +289,7 @@ export class Views {
       pane.phase = "loaded";
       if (entry) this.observation({ paneRef: ref, entryId: entry.entryId, phase: "loaded" });
       this.observeFrame(frame, ref, pane);
+      if (entry?.kind === "pdf") await contents.executeJavaScript("window.presentPDF()");
       this.redraw();
     })().catch((error) => {
       if (pane.epoch !== epoch) return;
@@ -269,10 +306,21 @@ export class Views {
     pane.observing = true;
     view.webContents.beginFrameSubscription(false, (image) => {
       if (pane.epoch !== epoch || image.isEmpty() || !this.visible(frame) || !view.getVisible()) return;
-      view.webContents.endFrameSubscription();
-      pane.observing = false;
+      if (entry?.kind === "pdf") {
+        if (!hasPdfPage(image)) return;
+        const viewport = view.getBounds();
+        const { width, height } = image.getSize();
+        const scale = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
+        if (width !== Math.round(viewport.width * scale) || height !== Math.round(viewport.height * scale)) return;
+        pane.pdfFrame = image;
+        pane.finishPdfPaint?.();
+      } else {
+        view.webContents.endFrameSubscription();
+        pane.observing = false;
+      }
+      if (pane.phase !== "loaded") return;
       pane.phase = "displayed";
-        if (entry) this.observation({ paneRef: ref, entryId: entry.entryId, phase: "displayed" });
+      if (entry) this.observation({ paneRef: ref, entryId: entry.entryId, phase: "displayed" });
     });
   }
 
@@ -286,9 +334,16 @@ export class Views {
       if (pane.phase === "failed") throw new Error(pane.message);
       if (!this.visible(frame) || !pane.view.getVisible()) throw new Error("The pane has no visible viewport");
       const bounds = pane.view.getBounds();
-      const image = await pane.view.webContents.capturePage(undefined, { stayAwake: true }).catch((error: Error) => {
-        throw new Error("Chromium could not copy the pane frame: " + error.message);
-      });
+      let image: NativeImage;
+      if (pane.pdfPaint) {
+        await pane.pdfPaint;
+        if (!pane.pdfFrame || !this.visible(frame)) throw new Error("The PDF page was not presented in the requested viewport");
+        image = pane.pdfFrame;
+      } else {
+        image = await pane.view.webContents.capturePage(undefined, { stayAwake: true }).catch((error: Error) => {
+          throw new Error("Chromium could not copy the pane frame: " + error.message);
+        });
+      }
       const currentBounds = pane.view.getBounds();
       if (pane.epoch !== epoch || bounds.width !== currentBounds.width || bounds.height !== currentBounds.height) {
         throw new Error("The presentation changed during capture");
