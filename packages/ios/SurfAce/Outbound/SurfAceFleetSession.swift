@@ -102,7 +102,8 @@ final class SurfAceFleetSession {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
         }
         let origin = try await runtime.reserveOutboundAnnotationOrigin(
-            eventId: record.sourceEventId, source: SurfAceOutboundJournalOrigin(record.source), binding: binding)
+            eventId: record.sourceEventId, kind: record.kind,
+            source: SurfAceOutboundJournalOrigin(record.source), binding: binding)
         record.source = origin.wire
         guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")

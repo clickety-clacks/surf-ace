@@ -393,13 +393,15 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         }
     }
 
-    mutating func prepareAnnotationOrigin(eventId: String, origin: SurfAceOutboundJournalOrigin,
+    mutating func prepareAnnotationOrigin(eventId: String, kind: String, origin: SurfAceOutboundJournalOrigin,
                                         binding: SurfAceFleetBinding) throws -> SurfAceOutboundJournalOrigin {
         guard let member = current, member.binding == binding,
               member.confirmedRevision == inventoryRevision else {
             throw SurfAceFleetError("offline", "The drawing source inventory is not confirmed")
         }
-        if let existing = sentAnnotationOrigins?[eventId] { return existing }
+        // A definitively rejected frame can be replaced by a window-scoped gap with the same event ID.
+        let attempt = kind + ":" + eventId
+        if let existing = sentAnnotationOrigins?[attempt] { return existing }
         let aliases = member.annotationRefMoves ?? [:]
         var prepared = origin
         if let next = aliases[origin.windowRef], origin.windowAssignment == member.names[next]?.assignment {
@@ -410,7 +412,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             prepared.paneRef = next
         }
         var submitted = sentAnnotationOrigins ?? [:]
-        submitted[eventId] = prepared
+        submitted[attempt] = prepared
         sentAnnotationOrigins = submitted
         return prepared
     }
