@@ -162,6 +162,41 @@ enum SurfAceOutboundCommands {
          "contentRevision": .integer(contentRevision(pane))]
     }
 
+    static func recordBrowserVisit(_ url: URL, surfaceId: String, paneId: Int64, expectedContentId: String,
+                                   state: inout SurfAceLocklessAuthorityState) throws -> String? {
+        guard var surface = state.liveSurfaces[surfaceId], var pane = surface.panes[String(paneId)],
+              pane.history.visible.contentId == expectedContentId, !pane.annotationMode,
+              entry(pane.history.visible)?["url"] != .string(url.absoluteString) else { return nil }
+        if let back = pane.history.back.last, entry(back)?["url"] == .string(url.absoluteString) {
+            _ = try SurfAceLocklessContentOperations.navigate(state: &state, surfaceId: surfaceId,
+                paneId: paneId, direction: .back)
+            return state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.contentId
+        }
+        if let forward = pane.history.forward.last, entry(forward)?["url"] == .string(url.absoluteString) {
+            _ = try SurfAceLocklessContentOperations.navigate(state: &state, surfaceId: surfaceId,
+                paneId: paneId, direction: .forward)
+            return state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.contentId
+        }
+        let previous = pane.history.visible
+        let id = UUID().uuidString
+        pane.history.back.append(previous)
+        pane.history.forward.removeAll()
+        pane.history.visible = SurfAceLocklessHistoryEntry(
+            annotations: .object(["drawingData": .string(""), "strokesById": .object([:])]),
+            content: .object(["url": .string(url.absoluteString),
+                              "payload": .object(["kind": .string("browserURL"), "url": .string(url.absoluteString)])]),
+            contentId: id, contentType: "html", historyEntryId: id,
+            lastVisibleSequence: pane.history.nextVisibleSequence, provenance: previous.provenance,
+            revision: pane.history.nextRevision
+        )
+        pane.history.nextRevision += 1
+        pane.history.nextVisibleSequence += 1
+        surface.panes[String(paneId)] = pane
+        surface.surfaceRevision += 1
+        state.liveSurfaces[surfaceId] = surface
+        return id
+    }
+
     static func historyEntries(_ pane: SurfAceLocklessPaneMaterial) -> [SurfAceFleetFields] {
         (pane.history.back + [pane.history.visible] + pane.history.forward.reversed()).compactMap(entry)
     }

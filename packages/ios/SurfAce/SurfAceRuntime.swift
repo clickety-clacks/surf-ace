@@ -1240,7 +1240,8 @@ final class SurfAceRuntime {
 
     private func projectLocklessAuthorityState(
         _ state: SurfAceLocklessAuthorityState,
-        connectedSceneKey: String? = nil
+        connectedSceneKey: String? = nil,
+        observedBrowserEntryId: String? = nil
     ) throws {
         var reidentifiedSurface = false
         for surface in surfaces {
@@ -1303,7 +1304,8 @@ final class SurfAceRuntime {
             guard let topology = topologies[surface.surfaceId] else { continue }
             let labelsConfirmed = state.registryBinding?.clientId == identity?.clientId
                 && state.liveSurfaces[surface.surfaceId]?.windowLabelConfirmed != false
-            project(topology: topology, onto: surface, labelsConfirmed: labelsConfirmed)
+            project(topology: topology, onto: surface, labelsConfirmed: labelsConfirmed,
+                    observedBrowserEntryId: observedBrowserEntryId)
             if let authoritySurface = state.liveSurfaces[surface.surfaceId] {
                 surface.topologyEpoch = Int(authoritySurface.topologyRevision)
                 surface.surfaceEpoch = Int(authoritySurface.surfaceRevision)
@@ -1363,7 +1365,8 @@ final class SurfAceRuntime {
     func project(
         topology: SurfAcePersistedSurfaceTopology,
         onto surface: SurfAceSurfaceModel,
-        labelsConfirmed: Bool = true
+        labelsConfirmed: Bool = true,
+        observedBrowserEntryId: String? = nil
     ) {
         surface.windowLabel = labelsConfirmed ? topology.windowLabel : ""
         surface.name = topology.name
@@ -1392,7 +1395,9 @@ final class SurfAceRuntime {
             // Existing representables keep their bridge when authority state changes.
             // Publish a new visible revision, but never reload for receipt/label updates.
             if visibleEntryChanged {
-                pane.bridge?.render(entry: renderableEntry(nextEntry), restoreViewport: nil)
+                let adopted = nextEntry.contentId != nil && nextEntry.contentId == observedBrowserEntryId
+                    && pane.bridge?.adoptBrowserEntry(nextEntry) == true
+                if !adopted { pane.bridge?.render(entry: renderableEntry(nextEntry), restoreViewport: nil) }
                 if committedOutboundState?.outbound != nil { restorePaneDrawing(surfaceId: surface.surfaceId, pane: pane) }
             }
         }
@@ -2054,8 +2059,26 @@ final class SurfAceRuntime {
         )
     }
 
+    func recordOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String, url: URL) -> Bool {
+        guard let adapter = locklessAdapter, adapter.committedRegistrationSnapshot().outbound != nil else { return false }
+        Task { @MainActor in
+            do {
+                let changed = try await adapter.outboundEdit { state in
+                    try SurfAceOutboundCommands.recordBrowserVisit(url, surfaceId: surfaceId, paneId: Int64(paneId),
+                                                                  expectedContentId: contentId, state: &state)
+                }
+                guard let changed else { return }
+                try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot(), observedBrowserEntryId: changed)
+                noteOutboundPresentation(surfaceId: surfaceId, paneId: paneId, contentId: changed, phase: "loaded", message: nil)
+            } catch {
+                pane(surfaceId: surfaceId, paneId: paneId)?.toast = error.localizedDescription
+            }
+        }
+        return true
+    }
+
     func handleNavigationEvent(surfaceId: String, paneId: Int, url: String, sentAt: Int64?) {
-        guard let pane = pane(surfaceId: surfaceId, paneId: paneId),
+        guard committedOutboundState?.outbound == nil, let pane = pane(surfaceId: surfaceId, paneId: paneId),
               pane.currentEntry.contentType == .html,
               let contentId = pane.currentEntry.contentId,
               let normalized = normalizeURL(url) else {

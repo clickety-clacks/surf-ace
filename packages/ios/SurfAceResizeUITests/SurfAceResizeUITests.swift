@@ -51,6 +51,11 @@ final class SurfAceResizeUITests: XCTestCase {
         restored.name = "Foreground restored local annotation"
         restored.lifetime = .keepAlways
         add(restored)
+        let next = app.links["Open next card"].firstMatch
+        if next.exists {
+            next.tap()
+            XCTAssertTrue(app.staticTexts["Next local card"].firstMatch.waitForExistence(timeout: 10))
+        }
         XCUIDevice.shared.orientation = .portrait
     }
 
