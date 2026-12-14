@@ -446,12 +446,12 @@ export class Views {
         const title = windowName ? `Surf Ace · ${windowName.windowLabel}` : "Surf Ace";
         if (frame.window.getTitle() !== title) frame.window.setTitle(title);
       }
+      const chromeDividers = frame.popOut ? [] : dividers.map((divider) => ({
+        ...divider, paneRef: frame.panes.get(divider.paneRef)!.id,
+      }));
       await frame.ready;
-      if (this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
+      if (update !== this.updateNumber || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
       try {
-        const chromeDividers = frame.popOut ? [] : dividers.map((divider) => ({
-          ...divider, paneRef: frame.panes.get(divider.paneRef)!.id,
-        }));
         await frame.window.webContents.executeJavaScript(
           `renderChrome(${JSON.stringify({ windowRef: frame.id, indicator: windowName?.windowLabel, status: this.error || this.status, panes: chrome, dividers: chromeDividers })})`,
         );
