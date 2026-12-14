@@ -1,10 +1,12 @@
 // Launches the actual service and drives its public WebSocket API with
 // simulated displays and agents. The supplied databases must be disposable.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 import { Client } from 'pg';
 import WebSocket from 'ws';
 
@@ -13,6 +15,9 @@ const WITNESS_DATABASE_URL = process.env.WITNESS_DATABASE_URL;
 const SECOND_DATABASE_URL = process.env.SECOND_DATABASE_URL;
 const SECOND_WITNESS_DATABASE_URL = process.env.SECOND_WITNESS_DATABASE_URL;
 const STALE_DATABASE_URL = process.env.STALE_DATABASE_URL;
+const EXERCISE_STORE_CONTROL = process.env.EXERCISE_STORE_CONTROL;
+assert(EXERCISE_STORE_CONTROL, 'Set EXERCISE_STORE_CONTROL to the disposable primary stop/start helper');
+const controlPrimary = operation => promisify(execFile)(EXERCISE_STORE_CONTROL, [operation]);
 const databases = [DATABASE_URL, WITNESS_DATABASE_URL, SECOND_DATABASE_URL, SECOND_WITNESS_DATABASE_URL, STALE_DATABASE_URL];
 assert(databases.every(Boolean) && new Set(databases).size === databases.length,
   'Set the five distinct disposable PostgreSQL database URLs shown in the README');
@@ -30,7 +35,7 @@ function launch(database, witness, fault) {
   const witnessURL = new URL(witness);
   witnessURL.searchParams.set('application_name', applicationName + '-witness');
   const nodeArgs = fault ? ['--require', './exercise-before-commit.cjs'] : [];
-  const child = spawn(process.execPath, [...nodeArgs, 'dist/server.js'], {
+  const child = spawn(process.execPath, [...nodeArgs, 'dist/main.js'], {
     env: {
       ...process.env,
       DATABASE_URL: databaseURL.toString(),
@@ -66,10 +71,21 @@ class Peer {
     this.closed = once(this.socket, 'close');
     this.nextId = 0;
     this.waiting = new Map();
+    this.transfers = new Map();
     this.socket.on('message', (data, binary) => {
-      assert(!binary);
+      if (binary) {
+        const hex = data.subarray(0, 16).toString('hex');
+        const transferId = [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
+        this.transfers.get(transferId).binary(data.readBigUInt64BE(16), data.subarray(24));
+        return;
+      }
       const message = JSON.parse(data.toString());
       assert.equal(message.v, 1);
+      if (message.type.startsWith('transfer.')) {
+        this.transfers.get(message.transferId)?.control(message);
+        return;
+      }
+      if (this.ignore?.(message)) return;
       const waiter = this.waiting.get(message.id);
       if (waiter) {
         this.waiting.delete(message.id);
@@ -98,6 +114,65 @@ class Peer {
     });
   }
 
+  offer(bytes) {
+    const transferId = randomUUID();
+    let sent = 0;
+    const descriptor = {
+      transferId, byteLength: String(bytes.length),
+      mediaType: 'application/octet-stream', sha256: createHash('sha256').update(bytes).digest('hex'),
+    };
+    this.transfers.set(transferId, {
+      control: message => {
+        if (message.type === 'transfer.complete') {
+          assert.equal(sent, bytes.length);
+          this.transfers.delete(transferId);
+          return;
+        }
+        assert.equal(message.type, 'transfer.ready');
+        assert.equal(Number(message.nextOffset), sent);
+        const through = Math.min(sent + Number(message.bytes), bytes.length);
+        while (sent < through) {
+          const end = Math.min(sent + 64 * 1024, through);
+          const header = Buffer.alloc(24);
+          Buffer.from(transferId.replaceAll('-', ''), 'hex').copy(header);
+          header.writeBigUInt64BE(BigInt(sent), 16);
+          this.socket.send(Buffer.concat([header, bytes.subarray(sent, end)]));
+          sent = end;
+        }
+      },
+    });
+    return descriptor;
+  }
+
+  take(descriptor, holdCredit) {
+    const samples = [];
+    let offset = 0;
+    const length = Number(descriptor.byteLength);
+    const id = descriptor.transferId;
+    const grant = () => this.send({
+      type: 'transfer.ready', transferId: id, nextOffset: String(offset), bytes: String(Math.min(65536, length - offset)),
+    });
+    return new Promise(resolve => {
+      this.transfers.set(id, {
+        binary: (received, payload) => {
+          assert.equal(received, BigInt(offset));
+          samples.push(payload);
+          offset += payload.length;
+          if (offset < length) grant();
+          else {
+            const bytes = Buffer.concat(samples);
+            assert.equal(createHash('sha256').update(bytes).digest('hex'), descriptor.sha256);
+            this.send({ type: 'transfer.complete', transferId: id, byteLength: descriptor.byteLength });
+            this.transfers.delete(id);
+            resolve(bytes);
+          }
+        },
+      });
+      if (holdCredit) holdCredit(grant);
+      else grant();
+    });
+  }
+
   async open() {
     await once(this.socket, 'open');
     return this;
@@ -115,19 +190,21 @@ async function display(service, enrollment) {
     role: 'display',
     installationId: enrollment?.installationId ?? null,
     fleetId: enrollment?.fleetId ?? null,
+    build, capabilities,
   }), 'welcome');
   return { peer, welcome };
 }
 
 async function agent(service, controllerId) {
   const peer = await new Peer(service.port).open();
-  expect(await peer.ask('hello', { role: 'agent', controllerId }), 'welcome');
+  expect(await peer.ask('hello', { role: 'agent', controllerId, fleetId: null, build, capabilities }), 'welcome');
   return peer;
 }
 
-const localWindow = (ref, ...panes) => ({ ref, panes: panes.map(ref => ({ ref })) });
-const inventory = (revision, windows, releases = []) => ({ revision, windows, releases: releases.map(ref => ({ ref })) });
-const sameLocalRefs = inventory(1, [localWindow('window-1', 'pane-1', 'pane-2'), localWindow('window-2', 'pane-3')]);
+const claim = ref => ({ ref, assignment: null });
+const localWindow = (ref, ...panes) => ({ ...claim(ref), panes: panes.map(claim) });
+const inventory = (revision, windows, releases = []) => ({ revision, windows, releases: releases.map(claim) });
+const sameLocalRefs = inventory(1, [localWindow('1', '2', '3'), localWindow('4', '5')]);
 const announce = async (display, value) => expect(await display.peer.ask('announce', value), 'assign').windows;
 const confirm = async (display, revision) => expect(await display.peer.ask('confirm', { revision }), 'confirmed');
 const list = async agent => expect(await agent.ask('list'), 'directory');
@@ -213,18 +290,27 @@ function receipts(display, hold = () => false) {
   const records = new Map();
   const observed = [];
   function attach(peer) {
-    peer.onDispatch = message => {
+    peer.onDispatch = async message => {
       const { id, controllerId, requestId } = message;
       const key = JSON.stringify([controllerId, requestId]);
       assert(['invoke', 'status'].includes(message.type));
       if (message.type === 'invoke' && !records.has(key)) {
+        if (message.args.file) {
+          const bytes = await peer.take(message.args.file);
+          assert.deepEqual(bytes, largePayload);
+        }
         observed.push(message);
         records.set(key, message.action === 'capture'
-          ? { state: 'displayed', png: largePayload, width: 1, height: 1, entryId: requestId }
+          ? { state: 'displayed', width: 1, height: 1, entryId: requestId }
           : { state: 'committed', entryId: requestId });
       }
       if (!hold(message)) {
-        peer.send({ id, type: 'result', controllerId, requestId, ...records.get(key) ?? { state: 'not_committed' } });
+        const result = records.get(key) ?? { state: 'not_committed' };
+        if (result.state === 'displayed') {
+          peer.send({ id, type: 'result', controllerId, requestId, ...result, png: peer.offer(largePayload) });
+        } else {
+          peer.send({ id, type: 'result', controllerId, requestId, ...result });
+        }
       }
     };
   }
@@ -248,7 +334,7 @@ async function readWitness() {
   const witness = new Client({ connectionString: WITNESS_DATABASE_URL });
   await witness.connect();
   try {
-    const { rows } = await witness.query('SELECT fleet_id, accepted_head, prepared_head FROM demo_fleet_witness');
+    const { rows } = await witness.query('SELECT fleet_id, accepted_head, prepared_head FROM outbound_fleet_witness');
     assert.equal(rows.length, 1);
     return rows[0];
   } finally {
@@ -266,16 +352,26 @@ async function copyDatabase(source, destination) {
   assert.deepEqual(results, [[0, null], [0, null]]);
 }
 
-const largePayload = Buffer.alloc(4 * 1024 * 1024, 0x53).toString('base64');
+const largePayload = Buffer.alloc(4 * 1024 * 1024, 0x53);
+const build = {
+  version: process.env.SURF_ACE_BUILD_VERSION,
+  commit: process.env.SURF_ACE_BUILD_COMMIT,
+  platform: process.platform,
+};
+const capabilities = {
+  actions: ['show', 'open', 'split', 'close', 'inspect', 'capture'],
+  contentKinds: ['url', 'pdf'], annotations: ['append', 'consume'], binaryParts: true,
+};
 const db = new Client({ connectionString: DATABASE_URL, application_name: 'demo-exercise' });
 try {
+  db.on('error', () => {});
   await db.connect();
   const boot = launch(DATABASE_URL, WITNESS_DATABASE_URL, 'bootstrap');
   await atPrecommit(boot);
   const bootstrapWitness = await readWitness();
   assert.equal(bootstrapWitness.accepted_head, null);
   assert(bootstrapWitness.prepared_head);
-  assert.equal((await db.query('SELECT id FROM fleet')).rowCount, 0);
+  assert.equal((await db.query('SELECT id FROM outbound_fleet')).rowCount, 0);
   boot.child.kill('SIGKILL');
   assert.deepEqual(await boot.exited, [null, 'SIGKILL']);
   assert(!traces.some(event => event.run === boot.run && event.type === 'listening'));
@@ -290,7 +386,7 @@ try {
   const contender = launch(DATABASE_URL, WITNESS_DATABASE_URL);
   assert.deepEqual(await contender.exited, [1, null]);
   assert(!traces.some(event => event.run === contender.run && event.type === 'listening'));
-  assert(traces.some(event => event.run === contender.run && event.message.includes('active demo fleet writer')));
+  assert(traces.some(event => event.run === contender.run && event.message.includes('active fleet writer')));
 
   const [a, b, c, reader] = await Promise.all([
     display(first), display(first), display(first), agent(first, 'reader'),
@@ -308,18 +404,56 @@ try {
   const initial = await list(reader);
   assert.equal(initial.windows.length, 4);
   assert.deepEqual((await list(reader)).windows, initial.windows);
+  const drawing = await display(first);
+  const retiredDrawing = inventory(1, [], ['1', '2']);
+  const retirement = expect(await drawing.peer.ask('announce', retiredDrawing), 'assign');
+  assert.deepEqual(retirement.released, [{ ref: '1' }, { ref: '2' }]);
+  assert.deepEqual(retirement.windows, []);
+  await confirm(drawing, 1);
+  const png = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63507048f80f00030401c0802870da0000000049454e44ae426082', 'hex',
+  );
+  const frame = {
+    sourceEpoch: '0123456789abcdef0123456789abcdef', sourceSequence: '1',
+    sourceEventId: 'offline-drawing', entryId: 'entry-before-close', kind: 'frame_commit',
+    source: { windowRef: '1', paneRef: '2', windowAssignment: null, paneAssignment: null },
+    frame: {
+      frameId: 'offline-frame', contextKey: 'offline-context', openedAt: 1797200000000, updatedAt: 1797200000001,
+      viewport: { x: 0, y: 0, width: 1, height: 1, scale: 1, scrollOffset: { x: 0, y: 0 } },
+      strokes: [{
+        strokeId: 'stroke', points: [{ x: 0.25, y: 0.5, pressure: 0.6 }],
+        bbox: { x: 0.25, y: 0.5, width: 0, height: 0 }, startedAt: 1797200000000, endedAt: 1797200000001,
+      }],
+    },
+  };
+  const append = peer => {
+    const image = { ...peer.offer(png), mediaType: 'image/png' };
+    return peer.ask('annotation.append', { record: { ...frame, frame: { ...frame.frame, image } } });
+  };
+  let droppedReceipt;
+  drawing.peer.ignore = message => {
+    if (message.type !== 'annotation.appended') return false;
+    droppedReceipt = message;
+    return true;
+  };
+  const lostAppend = assert.rejects(append(drawing.peer), /Transport closed/);
+  await until(() => droppedReceipt !== undefined);
+  drawing.peer.socket.terminate();
+  await lostAppend;
+  assert.equal(droppedReceipt.duplicate, false);
   console.log(JSON.stringify({ type: 'concurrentJoinVerified', installations: 3, reservedWindows: 6, publishedWindows: 4 }));
 
   // Block a new allocation before commit. Agent hello, list and forwarding
   // should still work while the fleet store has a transaction waiting.
-  await db.query('BEGIN; LOCK TABLE objects IN ACCESS EXCLUSIVE MODE');
-  const aNext = inventory(2, [...sameLocalRefs.windows, localWindow('window-extra', 'pane-extra')]);
+  await db.query('BEGIN; LOCK TABLE outbound_objects IN ACCESS EXCLUSIVE MODE');
+  const aNext = inventory(2, [...sameLocalRefs.windows, localWindow('6', '7')]);
   const uncommitted = a.peer.ask('announce', aNext);
   const allocationLost = assert.rejects(uncommitted, /Transport closed/);
   await until(async () => {
+    await db.query('SELECT pg_stat_clear_snapshot()');
     const blocked = await db.query(`SELECT 1 FROM pg_stat_activity
       WHERE datname = current_database() AND pid <> pg_backend_pid()
-      AND wait_event_type = 'Lock' AND query LIKE '%FROM objects WHERE installation_id%'`);
+      AND wait_event_type = 'Lock' AND query LIKE '%FROM outbound_objects WHERE installation_id%'`);
     return blocked.rowCount > 0;
   });
   const alpha = receipts(a, message => message.type === 'invoke' && message.requestId === 'restart');
@@ -339,23 +473,25 @@ try {
   assert.equal((await list(two)).windows.length, 4);
   const invoke = (peer, controllerId, requestId, target, action, args = {}) =>
     peer.ask('invoke', { controllerId, requestId, target, action, args });
-  bulk.socket.pause();
-  const capture = invoke(bulk, 'bulk', 'large-capture', bTarget, 'capture');
   const captureStarted = performance.now();
-  await until(() => beta.observed.some(message => message.requestId === 'large-capture'));
+  const capture = expect(await invoke(bulk, 'bulk', 'large-capture', bTarget, 'capture'), 'result');
+  let permitCapture;
+  const download = bulk.take(capture.png, grant => { permitCapture = grant; });
   const controlStarted = performance.now();
+  const sourceBlob = one.offer(largePayload);
   const [show, inspect] = await Promise.all([
-    invoke(one, 'one', 'large-upload', aTarget, 'show', { kind: 'pdf', data: largePayload }),
+    invoke(one, 'one', 'large-upload', aTarget, 'show', { kind: 'pdf', file: sourceBlob }),
     invoke(two, 'two', 'small-control', aTarget, 'inspect'),
   ]);
-  const controlMs = performance.now() - controlStarted;
   assert.equal(expect(show, 'result').state, 'pending');
   assert.equal(expect(inspect, 'result').state, 'committed');
-  bulk.socket.resume();
-  assert.equal(expect(await capture, 'result').png, largePayload);
-  console.log(JSON.stringify({ type: 'transferVerified', base64Bytes: largePayload.length, controlMs, captureMs: performance.now() - captureStarted }));
   await until(() => alpha.observed.some(message => message.requestId === 'large-upload'));
-  assert.equal(alpha.observed.find(message => message.requestId === 'large-upload').args.data, largePayload);
+  assert.notEqual(alpha.observed.find(message => message.requestId === 'large-upload').args.file.transferId, sourceBlob.transferId);
+  assert.equal(expect(await invoke(bulk, 'bulk', 'capture-owner-control', bTarget, 'inspect'), 'result').state, 'committed');
+  const controlMs = performance.now() - controlStarted;
+  permitCapture();
+  assert.deepEqual(await download, largePayload);
+  console.log(JSON.stringify({ type: 'transferVerified', bytes: largePayload.length, controlMs, captureMs: performance.now() - captureStarted }));
 
   const status = (peer, requestId, target) => peer.ask('status', { controllerId: 'one', requestId, target });
   const handoff = expect(await invoke(one, 'one', 'stalled-write', aTarget, 'show', { kind: 'url', url: 'https://example.com' }), 'result');
@@ -367,6 +503,9 @@ try {
   await one.closed;
   const resumed = await agent(first, 'one');
   assert.equal(expect(await status(resumed, 'stalled-write', aTarget), 'result').state, 'pending');
+  const inFlightConflict = await invoke(resumed, 'one', 'stalled-write', aTarget, 'show',
+    { kind: 'url', url: 'https://example.com/different' });
+  assert.equal(expect(inFlightConflict, 'error').code, 'request_conflict');
   assert(!alpha.observed.some(message => message.requestId === 'stalled-write'));
   respondAlpha(stalled);
   await until(async () => {
@@ -375,7 +514,7 @@ try {
     return receipt.state === 'committed';
   });
   assert.equal(alpha.observed.filter(message => message.requestId === 'stalled-write').length, 1);
-  console.log(JSON.stringify({ type: 'stalledWriteVerified', initial: 'pending', afterCallerExit: 'pending', final: 'committed' }));
+  console.log(JSON.stringify({ type: 'stalledWriteVerified', initial: 'pending', afterCallerExit: 'pending', conflictRefused: true, final: 'committed' }));
 
   assert.equal(expect(await invoke(resumed, 'one', 'restart', aTarget, 'show',
     { kind: 'url', url: 'https://example.com' }), 'result').state, 'pending');
@@ -383,7 +522,7 @@ try {
   first.child.kill('SIGKILL');
   await Promise.all([first.exited, allocationLost]);
   await db.query('ROLLBACK');
-  const saved = await db.query('SELECT inventory FROM installations WHERE id = $1', [a.welcome.installationId]);
+  const saved = await db.query('SELECT inventory FROM outbound_installations WHERE id = $1', [a.welcome.installationId]);
   assert.equal(saved.rows[0].inventory.revision, 1);
   console.log(JSON.stringify({ type: 'interruptionVerified', lostBeforeCommit: 1, forwardedDuringLock: 4, payloadBytes: largePayload.length }));
 
@@ -398,9 +537,39 @@ try {
   // Restart restores both confirmed and unconfirmed durable allocations.
   const second = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
   assert.equal(second.fleetId, first.fleetId);
-  const [aAgain, cAgain, observer] = await Promise.all([
-    display(second, a.welcome), display(second, c.welcome), agent(second, 'one'),
+  const [aAgain, cAgain, observer, drawingAgain] = await Promise.all([
+    display(second, a.welcome), display(second, c.welcome), agent(second, 'one'), display(second, drawing.welcome),
   ]);
+  await announce(drawingAgain, retiredDrawing);
+  await confirm(drawingAgain, 1);
+  const replay = expect(await append(drawingAgain.peer), 'annotation.appended');
+  assert(replay.duplicate);
+  for (const field of ['cursor', 'sourceId', 'committedAt']) assert.deepEqual(replay[field], droppedReceipt[field]);
+
+  async function readDrawing(service, consumerId, action) {
+    const peer = await agent(service, consumerId);
+    let seen;
+    peer.onDispatch = async event => {
+      expect(event, 'annotation.record');
+      assert.equal(event.consumerId, consumerId);
+      assert.deepEqual(event.record.source, { sourceId: replay.sourceId, windowId: null, paneId: null });
+      assert.deepEqual(await peer.take(event.record.frame.image), png);
+      seen = event.cursor;
+    };
+    const reading = expect(await peer.ask(action, { consumerId }), 'annotation.watching');
+    return { reading, received: () => seen };
+  }
+  const [annotationA, annotationB] = await Promise.all([
+    readDrawing(second, 'reader-a', 'annotation.watch'),
+    readDrawing(second, 'reader-b', 'annotation.watch'),
+  ]);
+  await until(() => annotationA.received() && annotationB.received());
+  const ackClient = await agent(second, 'ack-reader-a');
+  const ack = expect(await ackClient.ask('annotation.ack', {
+    consumerId: 'reader-a', leaseId: annotationA.reading.leaseId, throughCursor: annotationA.received(),
+  }), 'annotation.acked');
+  assert.deepEqual(ack.ackCursor, replay.cursor);
+  console.log(JSON.stringify({ type: 'annotationReplayVerified', duplicate: true, cursor: replay.cursor, historicalSource: true }));
   const offline = await list(observer);
   assert(offline.windows.every(window => !window.online));
   assert.equal(expect(await invoke(observer, 'one', 'offline', bTarget, 'inspect'), 'error').code, 'offline');
@@ -427,7 +596,7 @@ try {
   assert.deepEqual(await announce(successor, afterClose), aNames.slice(1));
   await confirm(successor, 2);
   const bAgain = await display(second, b.welcome);
-  const bNext = inventory(2, [...sameLocalRefs.windows, localWindow('fresh-window', 'fresh-pane')]);
+  const bNext = inventory(2, [...sameLocalRefs.windows, localWindow('8', '9')]);
   const reassigned = (await announce(bAgain, bNext)).at(-1);
   await confirm(bAgain, 2);
   const owners = await list(observer);
@@ -449,27 +618,49 @@ try {
   // A new store enrolls independently even if a previous binding is supplied.
   const other = await launch(SECOND_DATABASE_URL, SECOND_WITNESS_DATABASE_URL).ready;
   assert.notEqual(other.fleetId, second.fleetId);
-  const migrant = await display(other, a.welcome);
-  const otherNames = await announce(migrant, sameLocalRefs);
+  const wrongFleet = await new Peer(other.port).open();
+  const mismatch = await wrongFleet.ask('hello', {
+    role: 'display', fleetId: a.welcome.fleetId, installationId: a.welcome.installationId, build, capabilities,
+  });
+  assert.equal(expect(mismatch, 'error').code, 'fleet_mismatch');
+  assert.equal(mismatch.details.fleetId, other.fleetId);
+  const newDisplay = await display(other);
+  assert.equal(newDisplay.welcome.installationId, '1');
+  const otherNames = await announce(newDisplay, sameLocalRefs);
   assert.equal(otherNames[0].windowLabel, 'a');
   assert.equal(otherNames[0].panes[0].paneLabel, 1);
-  await confirm(migrant, 1);
+  await confirm(newDisplay, 1);
   const otherAgent = await agent(other, 'one');
-  assert.equal(expect(await invoke(otherAgent, 'one', 'other-fleet', aTarget, 'inspect'), 'error').code, 'stale_target');
+  assert.equal(expect(await invoke(otherAgent, 'one', 'other-fleet', aTarget, 'inspect'), 'error').code, 'fleet_mismatch');
 
-  const writer = await db.query(
-    `SELECT pg_terminate_backend(pid) AS stopped FROM pg_stat_activity
-     WHERE datname = current_database() AND application_name = $1`, [second.applicationName],
-  );
-  assert.deepEqual(writer.rows, [{ stopped: true }]);
+  const witnessAdmin = new Client({ connectionString: WITNESS_DATABASE_URL });
+  await witnessAdmin.connect();
+  try {
+    const writer = await witnessAdmin.query(
+      `SELECT pg_terminate_backend(pid) AS stopped FROM pg_stat_activity
+       WHERE datname = current_database() AND application_name = $1`, [second.applicationName + '-witness'],
+    );
+    assert.deepEqual(writer.rows, [{ stopped: true }]);
+  } finally {
+    await witnessAdmin.end();
+  }
   await observer.closed;
   assert.deepEqual(await second.exited, [1, null]);
   const third = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
   const thirdReader = await agent(third, 'reader');
   const recovered = await list(thirdReader);
   assert.equal(recovered.fleetId, first.fleetId);
+  const [resumedReaderA, resumedReaderB] = await Promise.all([
+    readDrawing(third, 'reader-a', 'annotation.resume'),
+    readDrawing(third, 'reader-b', 'annotation.resume'),
+  ]);
+  assert.deepEqual(resumedReaderA.reading.ackCursor, replay.cursor);
+  assert.equal(resumedReaderB.reading.ackCursor, null);
+  await until(() => resumedReaderB.received());
+  assert.equal(resumedReaderA.received(), undefined);
+  console.log(JSON.stringify({ type: 'annotationConsumersVerified', a: replay.cursor, b: null }));
   assert.deepEqual(recovered.windows, owners.windows.map(window => ({ ...window, online: false })));
-  console.log(JSON.stringify({ type: 'writerLossVerified', recoveredWindows: recovered.windows.length }));
+  console.log(JSON.stringify({ type: 'witnessLossVerified', recoveredWindows: recovered.windows.length }));
 
   // Block witness acceptance after the primary commits, with the prepared
   // head durable in the separate database. Restart must finish that head.
@@ -489,7 +680,7 @@ try {
         RETURN NEW;
       END
       $$;
-      CREATE TRIGGER pause_acceptance BEFORE UPDATE ON demo_fleet_witness
+      CREATE TRIGGER pause_acceptance BEFORE UPDATE ON outbound_fleet_witness
         FOR EACH ROW EXECUTE FUNCTION pause_acceptance();
     `);
     await witness.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 2)');
@@ -504,15 +695,15 @@ try {
       blockedPid = blocked.rows[0]?.pid;
       return blockedPid !== undefined;
     });
-    const pin = await witness.query('SELECT accepted_head, prepared_head FROM demo_fleet_witness');
-    const head = await db.query('SELECT continuity_head FROM fleet');
+    const pin = await witness.query('SELECT accepted_head, prepared_head FROM outbound_fleet_witness');
+    const head = await db.query('SELECT continuity_head FROM outbound_fleet');
     assert.equal(pin.rows[0].prepared_head, head.rows[0].continuity_head);
     assert.notEqual(pin.rows[0].accepted_head, head.rows[0].continuity_head);
     third.child.kill('SIGKILL');
     await Promise.all([third.exited, lost]);
     const stopped = await witness.query('SELECT pg_terminate_backend($1) AS stopped', [blockedPid]);
     assert.deepEqual(stopped.rows, [{ stopped: true }]);
-    await witness.query('ROLLBACK; DROP TRIGGER pause_acceptance ON demo_fleet_witness; DROP FUNCTION pause_acceptance()');
+    await witness.query('ROLLBACK; DROP TRIGGER pause_acceptance ON outbound_fleet_witness; DROP FUNCTION pause_acceptance()');
   } finally {
     await witness.end();
   }
@@ -530,12 +721,12 @@ try {
   assert.equal(armed, 'armed-before-commit');
   const revisedWithRelease = inventory(3, [
     sameLocalRefs.windows[1],
-    localWindow('window-after-crash', 'pane-after-crash'),
-  ], ['window-1']);
+    localWindow('10', '11'),
+  ], ['1']);
   const retryNeeded = assert.rejects(cFourth.peer.ask('announce', revisedWithRelease), /Transport closed/);
   await atPrecommit(fourth);
   const interruptedWitness = await readWitness();
-  const interruptedStore = await db.query('SELECT continuity_head FROM fleet');
+  const interruptedStore = await db.query('SELECT continuity_head FROM outbound_fleet');
   assert.equal(interruptedWitness.accepted_head, interruptedStore.rows[0].continuity_head);
   assert(interruptedWitness.prepared_head);
   assert.notEqual(interruptedWitness.prepared_head, interruptedWitness.accepted_head);
@@ -571,6 +762,30 @@ try {
     type: 'precommitAllocationRecovered', revision: 3, continuedFleet: true,
     incumbentPreserved: true, retryReplayed: true, staleWhilePreparedRefused: true,
   }));
+
+  // Stop the allocation PostgreSQL process while the independent witness
+  // and the display connection keep running.
+  receipts(cFifth);
+  const controller = await agent(fifth, 'outage-controller');
+  const duringOutage = destination(fifth.fleetId, c.welcome.installationId, reassignedC[0]);
+  await controlPrimary('stop');
+  await until(() => traces.some(event => event.run === fifth.run && event.type === 'storeUnavailable'));
+  const cached = await list(fifthReader);
+  assert(cached.windows.some(window => window.windowId === duringOutage.windowId && window.online));
+  assert.equal(expect(await invoke(controller, 'outage-controller', 'read-while-store-down', duringOutage, 'inspect'),
+    'result').state, 'committed');
+  const pong = once(cFifth.peer.socket, 'pong');
+  cFifth.peer.socket.ping('still-joined');
+  const [challenge] = await pong;
+  assert.equal(challenge.toString(), 'still-joined');
+  const offlineClaim = inventory(4, [...revisedWithRelease.windows, localWindow('12', '13')], ['1']);
+  assert.equal(expect(await cFifth.peer.ask('announce', offlineClaim), 'error').code, 'service_unavailable');
+  await controlPrimary('start');
+  await until(() => traces.some(event => event.run === fifth.run && event.type === 'storeRecovered'));
+  const recoveredClaims = await announce(cFifth, offlineClaim);
+  assert.equal(recoveredClaims.length, 3);
+  await confirm(cFifth, 4);
+  console.log(JSON.stringify({ type: 'primaryOutageVerified', routedWhileDown: true, resumedWithoutRejoin: true }));
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);
