@@ -267,6 +267,18 @@ from a disposable copy of its stale CLI state must be refused.
 
 ## Check additional product boundaries
 
+To exercise a restored creation counter, quit a joined test display and
+save its disposable profile. Reopen the profile, create a window, and
+record its assigned window and pane IDs. Quit, restore the earlier
+profile, and keep the fleet connection offline while creating another
+window through the display UI. Record both local creation refs and the
+fleet's existing assignment. Reconnect and check that the distinct
+offline window receives fresh refs and IDs. The earlier fleet refs
+stay reserved. Repeat with an offline close before reconnect and check
+that its release uses the repaired refs. A previously sent annotation
+retains its original journal source, and a new offline drawing uses the
+repaired source on its first append.
+
 Use `--stage closed-source --annotation-checkpoints FILE --review-screens`
 with an isolated fresh fleet and a previously unenrolled display to prove
 Done followed by close before first claim. The checkpoint carries the

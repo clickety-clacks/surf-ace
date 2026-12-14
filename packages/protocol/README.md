@@ -51,6 +51,24 @@ announcing it. An exact replay at the accepted revision still
 recovers the original assignment. An inventory `stale_assignment`
 identifies the rejected `ref`.
 
+Keep the creation provenance from the restored snapshot until the
+saved fleet first reconciles it. The welcome's `highestRef` is the
+greatest reference already accepted, so advance the next reference
+with `max(nextRef, highestRef + 1)` using exact integer arithmetic.
+For example, a restored counter of 6 can issue offline refs 6 and 7
+before reconnecting. The counter is already 8 when the fleet reports
+`highestRef: "7"`. Use the recorded creation provenance to identify
+the collision even though the current counter is above the high-water mark.
+
+Re-key those unverified offline creations above the high-water mark
+before the first repaired announce, including pending local closes.
+Carry their content and close intent to the fresh refs and leave the
+colliding fleet refs reserved. Preserve verified assignments and exact
+previously sent inventory replays. Keep original source refs and
+assignments on journal records already attributed or sent. For
+never-submitted records belonging to distinct recovered work, bind
+their source to the repaired ref before their first append.
+
 The existing TypeScript package exposes the generated definitions and the
 binary codec at `@surf-ace/protocol/outbound`. After editing the schema run
 `node packages/protocol/scripts/generate-outbound-types.mjs`. The product
