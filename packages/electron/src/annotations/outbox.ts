@@ -195,6 +195,49 @@ export function finalizeWindow(state: AnnotationOutboxState, windowRef: string):
   removeDrainedWindows(state);
 }
 
+/** Move pending work for never-submitted panes before finalizing their retired parent. */
+export function reparentUnsubmittedAnnotations(
+  state: AnnotationOutboxState,
+  fleetId: string | null,
+  oldWindowRef: string,
+  newWindowRef: string,
+  paneRefs: ReadonlySet<string>,
+): void {
+  const source = state.windows.find(window => window.fleetId === fleetId && window.windowRef === oldWindowRef);
+  if (!source) return;
+
+  const moved: PendingPayload[] = [];
+  const retained: SourceWindow["pending"] = [];
+  let removed = 0n;
+  const shift = (sequence: string) => String(BigInt(sequence) - removed);
+  for (const record of source.pending) {
+    if (record.kind !== "source_gap" && record.paneAssignment === undefined && paneRefs.has(record.paneRef)) {
+      removed += 1n;
+      moved.push({ ...record, sourceSequence: String(removed) });
+      continue;
+    }
+
+    // The first moved record blocked this stream. The suffix after it has never been sent.
+    if (removed > 0n) {
+      record.sourceSequence = shift(record.sourceSequence);
+      if (record.kind === "source_gap") record.lostFromSequence = shift(record.lostFromSequence);
+    }
+    retained.push(record);
+  }
+  if (removed === 0n) return;
+
+  source.pending = retained;
+  source.nextSequence = shift(source.nextSequence);
+  if (source.trailingGap) {
+    source.trailingGap.lostFromSequence = shift(source.trailingGap.lostFromSequence);
+    source.trailingGap.sourceSequence = shift(source.trailingGap.sourceSequence);
+  }
+  state.windows.push({
+    fleetId, windowRef: newWindowRef, sourceEpoch: randomBytes(16).toString("hex"),
+    nextSequence: String(removed + 1n), pending: moved, finalized: false,
+  });
+}
+
 // The allocator uses UUID fleet IDs, signed bigint object IDs and integer assignment generations.
 // Reserve their serialized representation for unresolved offline sources before admitting the payload.
 const MAX_FLEET_BINDING = "00000000-0000-0000-0000-000000000000";

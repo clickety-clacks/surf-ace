@@ -223,6 +223,13 @@ const announce = async (display, value) => expect(await display.peer.ask('announ
 const confirm = async (display, revision) => expect(await display.peer.ask('confirm', { revision }), 'confirmed');
 const list = async agent => expect(await agent.ask('list'), 'directory');
 
+async function assertDirectoryUnchanged(agent, previous) {
+  const current = await list(agent);
+  assert.equal(current.fleetId, previous.fleetId);
+  assert.equal(current.revision, previous.revision);
+  assert.deepEqual(current.windows, previous.windows);
+}
+
 function destination(fleetId, installationId, window, pane = window.panes[0]) {
   return {
     fleetId,
@@ -690,6 +697,11 @@ try {
   // Retire an entire window and its children, then reuse its names from a
   // different installation. Repeat the old release after the new claim.
   const releasedWindow = aNames[0];
+  const retainedTarget = destination(second.fleetId, successor.welcome.installationId, aNames[1]);
+  const retainedRequest = 'content-before-client-rollback';
+  assert.equal(expect(await invoke(observer, 'one', retainedRequest, retainedTarget, 'show',
+    { kind: 'url', url: 'https://example.com/retained' }), 'result').state, 'pending');
+  await until(() => alpha.observed.some(message => message.requestId === retainedRequest));
   const aRemainder = sameLocalRefs.windows.slice(1);
   const afterClose = inventory(2, aRemainder, [releasedWindow.ref]);
   assert.deepEqual(await announce(successor, afterClose), aNames.slice(1));
@@ -767,6 +779,71 @@ try {
   console.log(JSON.stringify({ type: 'annotationConsumersVerified', a: replay.cursor, b: null, startupFenced: true }));
   assert.deepEqual(recovered.windows, owners.windows.map(window => ({ ...window, online: false })));
   console.log(JSON.stringify({ type: 'witnessLossVerified', recoveredWindows: recovered.windows.length }));
+
+  // An old display snapshot rejoins its original installation after the
+  // service restarts. The newer accepted inventory included a final close.
+  const restored = await display(third, a.welcome);
+  assert.equal(restored.welcome.installationId, a.welcome.installationId);
+  assert.equal(restored.welcome.highestRef, '5');
+  const readAllocationRevision = async () => (await db.query('SELECT allocation_revision FROM outbound_fleet'))
+    .rows[0].allocation_revision;
+  const beforeRollback = await readAllocationRevision();
+  const staleInventory = expect(await restored.peer.ask('announce', sameLocalRefs), 'error');
+  assert.equal(staleInventory.code, 'stale_inventory');
+  const recovery = { acceptedRevision: 3, highestRef: '5', retiredRefs: ['1', '2', '3'] };
+  assert.deepEqual(staleInventory.details, recovery);
+  const changedReplayOfInventory = expect(await restored.peer.ask('announce', {
+    ...sameLocalRefs, revision: recovery.acceptedRevision,
+  }), 'error');
+  assert.equal(changedReplayOfInventory.code, 'invalid_inventory');
+  assert.deepEqual(changedReplayOfInventory.details, recovery);
+  const revision = recovery.acceptedRevision + 1;
+  const retiredClaim = expect(await restored.peer.ask('announce', { ...sameLocalRefs, revision }), 'error');
+  assert.equal(retiredClaim.code, 'retired_ref');
+  assert.deepEqual(retiredClaim.details, { ...recovery, ref: releasedWindow.ref });
+  await assertDirectoryUnchanged(thirdReader, recovered);
+  assert.equal(await readAllocationRevision(), beforeRollback);
+
+  const highestRef = BigInt(staleInventory.details.highestRef);
+  const newRefs = [1n, 2n, 3n].map(offset => String(highestRef + offset));
+  const repair = inventory(revision, [...aRemainder, localWindow(...newRefs)]);
+  const mismatchedClaim = {
+    ...repair.windows[0],
+    assignment: { id: releasedWindow.windowId, generation: releasedWindow.windowGeneration },
+  };
+  const mistakenRepair = { ...repair, windows: [mismatchedClaim, repair.windows[1]] };
+  const staleAssignment = expect(await restored.peer.ask('announce', mistakenRepair), 'error');
+  assert.equal(staleAssignment.code, 'stale_assignment');
+  assert.deepEqual(staleAssignment.details, { ref: mismatchedClaim.ref });
+  const repaired = await announce(restored, repair);
+  assert.deepEqual(repaired[0], aNames[1]);
+  assert.equal(repaired[1].ref, newRefs[0]);
+  assert.notEqual(repaired[1].windowId, releasedWindow.windowId);
+  assert.deepEqual(repaired[1].panes.map(pane => pane.ref), newRefs.slice(1));
+  assert(repaired[1].panes.every(pane => releasedWindow.panes.every(retired => pane.paneId !== retired.paneId)));
+  await assertDirectoryUnchanged(thirdReader, recovered);
+  await confirm(restored, revision);
+  alpha.attach(restored.peer);
+  const restoredAgent = await agent(third, 'one');
+  const retainedReceipt = expect(await status(restoredAgent, retainedRequest, retainedTarget), 'result');
+  assert.equal(retainedReceipt.entryId, retainedRequest);
+  assert.equal(retainedReceipt.state, 'committed');
+  const afterRepair = await list(restoredAgent);
+  assertUnique(afterRepair.windows);
+  assert(afterRepair.windows.some(window => window.windowId === repaired[1].windowId && window.online));
+  assert(afterRepair.windows.some(window => window.windowId === reassigned.windowId));
+  assert(!afterRepair.windows.some(window => window.windowId === releasedWindow.windowId));
+  assert.equal(expect(await invoke(restoredAgent, 'one', 'retired-after-repair', aTarget, 'inspect'), 'error').code, 'stale_target');
+  const afterRollback = await readAllocationRevision();
+  assert.equal(BigInt(afterRollback), BigInt(beforeRollback) + 1n);
+  assert.deepEqual(await announce(restored, repair), repaired);
+  await confirm(restored, revision);
+  assert.equal(await readAllocationRevision(), afterRollback);
+  await assertDirectoryUnchanged(restoredAgent, afterRepair);
+  console.log(JSON.stringify({
+    type: 'clientRollbackRecovered', ...recovery, repairedRevision: revision, newRefs,
+    liveAssignmentsPreserved: true, retainedReceipt: true, exactReplayAllocated: false,
+  }));
 
   // Block witness acceptance after the primary commits, with the prepared
   // head durable in the separate database. Restart must finish that head.

@@ -839,5 +839,115 @@
       },
       "committedAt": "2026-12-14T20:00:05Z"
     }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "error",
+      "id": "rolled-back",
+      "code": "stale_inventory",
+      "message": "A newer inventory has already been accepted",
+      "details": {
+        "acceptedRevision": 8,
+        "highestRef": "21",
+        "retiredRefs": [
+          "9",
+          "10"
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "changed-replay",
+      "code": "invalid_inventory",
+      "message": "An accepted revision must be replayed unchanged",
+      "details": {
+        "acceptedRevision": 8,
+        "highestRef": "21",
+        "retiredRefs": [
+          "9",
+          "10"
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "terminal-claim",
+      "code": "retired_ref",
+      "message": "This creation reference has been retired",
+      "details": {
+        "acceptedRevision": 8,
+        "highestRef": "21",
+        "retiredRefs": [
+          "9",
+          "10"
+        ],
+        "ref": "9"
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "wrong-binding",
+      "code": "stale_assignment",
+      "message": "The saved assignment does not match this creation reference",
+      "details": {
+        "ref": "12"
+      }
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "announce",
+      "id": "release-parent-claim-child",
+      "revision": 2,
+      "windows": [
+        {
+          "ref": "3",
+          "assignment": {
+            "id": "w3",
+            "generation": 3
+          },
+          "panes": [
+            {
+              "ref": "4",
+              "assignment": {
+                "id": "p4",
+                "generation": 4
+              }
+            },
+            {
+              "ref": "2",
+              "assignment": {
+                "id": "p2",
+                "generation": 2
+              }
+            }
+          ]
+        }
+      ],
+      "releases": [
+        {
+          "ref": "1",
+          "assignment": {
+            "id": "w1",
+            "generation": 1
+          }
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "release-parent-claim-child",
+      "code": "retired_ref",
+      "message": "This creation reference has been retired",
+      "details": {
+        "ref": "2"
+      }
+    }
   ]
 ]

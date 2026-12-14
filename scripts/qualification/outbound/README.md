@@ -18,8 +18,8 @@ uses Node 22 or newer.
    the built service with the trace launcher in the reuse section below.
    Keep a separate ordered output stream for each display. Follow the
    platform README to export its JSON payloads without reordering them.
-3. Set `SURF_ACE_URL` and a distinct, empty `SURF_ACE_STATE` for each
-   desktop. Use two independent Electron instances and a freshly installed
+3. Set `SURF_ACE_URL` for each desktop and launch each Electron instance
+   with its own empty absolute `--user-data-dir`. Use two independent Electron instances and a freshly installed
    iPad simulator app with the same test URL in settings. Start continuous
    recordings of both desktop outputs and Simulator before joining. Start the clients together from fresh state with one
    window and pane each. Preserve the initial local and enrolled states in
@@ -86,11 +86,44 @@ be omitted for an unattended run. Avoid interacting with pane topology
 or history during the automated sequence. Use the local interaction,
 navigation, resize, cover and rotation checks after that sequence.
 
+## Prove interleaving with a held upload credit
+
+Use a fresh test service and a new run directory. Start the displays
+and use `list` to choose two different panes on one installation. The PDF must span
+multiple parts, so generate the longer fixture for this run. Use a
+unique file name for matching the intended upload.
+
+```sh
+python3 "$proof/fixtures.py" pdf "$run/interleave.pdf" --pages 256
+mkfifo "$run/release-credit"
+HOST=127.0.0.1 PORT="$test_port" node "$proof/launch-fault-service.mjs" \
+  "$PWD/packages/allocator/dist/main.js" between-upload-parts interleave.pdf \
+  "$run/release-credit" >"$run/interleave-service.jsonl" 2>&1 &
+interleave_service_pid=$!
+# Join the test displays, then choose the full addresses using list.
+python3 "$proof/interleave.py" --cli "$test_cli" --service "$test_service_url" \
+  --pdf "$run/interleave.pdf" --upload-address "$upload_address" \
+  --control-address "$control_address" --evidence "$run/interleave" \
+  --service-trace "$run/interleave-service.jsonl" --release-pipe "$run/release-credit"
+kill "$interleave_service_pid"
+```
+
+The launcher holds the next credit on the original upload socket after
+the first complete part. A separate public CLI process reads the
+unrelated pane. The driver releases the credit only after that read
+returns and checks the receipt, both part offsets and corresponding
+service log lines. It also checks that both directions of the read
+exchange fall between the first two parts on the same display socket.
+Keep the trace and the CLI transcript together.
+
 ## Check a service interruption during a real command
 
 Build the product service with `pnpm --filter @surf-ace/allocator... build`.
 The standard entry is `packages/allocator/dist/main.js`. Supply an alternate
 built or unpacked package entry with `--service-entry`.
+For a source build without `packages/allocator/build.json`, export
+`SURF_ACE_BUILD_VERSION` and `SURF_ACE_BUILD_COMMIT` with the actual
+source version and full commit before launching any proof service.
 Use the same disposable PostgreSQL store and witness for both starts of
 each fault run. Stop any earlier
 service on the selected test port. Keep the fixture origin running and
@@ -149,7 +182,9 @@ The release runner invokes `node scripts/qualification/outbound/packaged.mjs
 PHASE CONTEXT_JSON` with `seed-first`, `save-first-offline`,
 `observe-upgrade-offline`, `verify-upgrade` and `fresh-second`. The
 context supplies `cli`, `cliState`, `skill`, `serviceUrl`, `evidenceDir`,
-`displays` and optionally `baseline`. Use two disposable display
+`displays`, `annotationMode` and optionally `baseline` and `observation`.
+The default verify output is `outbound-verify-upgrade/observation.json`
+under the evidence directory. Use two disposable display
 profiles for drawing qualification. The driver fills both profiles and
 puts the authored pixel fixture and the drawing on separate panes. For
 the framing-protected page and the authored fixture it waits for the
@@ -158,7 +193,8 @@ exact entry and checks the actual pixels. The authored
 capture must show both expected colors and retain its PNG digest across
 the two builds. Other captures retain identity and geometry evidence.
 
-With the release runner's `--annotation-checkpoints FILE`, add an object
+With `annotationMode: "checkpoints"` and the release runner's
+`--annotation-checkpoints FILE`, add an object
 for each drawing phase to the same JSON file when prompted. The driver
 records the pane and entry in `outbound-PHASE/drawing-target.json`.
 Each object identifies `windowId`, `paneId`, `entryId` and the absolute
@@ -166,10 +202,12 @@ path to an original `screenshot`. Record `delivery` as `drawn` after
 online Done and `pending` in each offline phase. Record `frameId`,
 `viewport`, `strokes` and `imageSha256` from the locally frozen frame
 for both offline phases. Keep the source observation and recording.
-An executable set by `SURF_ACE_QUALIFICATION_UI` or context `uiDriver`
-can drive the ordinary UI instead. It receives the phase and context
-file and prints that phase's observation JSON. The unattended release
-run checks content without the annotation stages.
+In checkpoints mode, an executable set by `SURF_ACE_QUALIFICATION_UI` or
+context `uiDriver` can drive the ordinary UI. It receives the phase and
+context file and prints that phase's observation JSON. Driver diagnostics
+are saved as `ui-driver.stderr.log` in the phase evidence directory,
+including when the driver exits unsuccessfully. The unattended
+release run checks content without the annotation stages.
 
 For an interactive source-build run, the same observations can be
 recorded through the individual CLI stages.
@@ -231,6 +269,18 @@ from a disposable copy of its stale CLI state must be refused.
 
 ## Check additional product boundaries
 
+To exercise a restored creation counter, quit a joined test display and
+save its disposable profile. Reopen the profile, create a window, and
+record its assigned window and pane IDs. Quit, restore the earlier
+profile, and keep the fleet connection offline while creating another
+window through the display UI. Record both local creation refs and the
+fleet's existing assignment. Reconnect and check that the distinct
+offline window receives fresh refs and IDs. The earlier fleet refs
+stay reserved. Repeat with an offline close before reconnect and check
+that its release uses the repaired refs. A previously sent annotation
+retains its original journal source, and a new offline drawing uses the
+repaired source on its first append.
+
 Use `--stage closed-source --annotation-checkpoints FILE --review-screens`
 with an isolated fresh fleet and a previously unenrolled display to prove
 Done followed by close before first claim. The checkpoint carries the
@@ -282,6 +332,37 @@ copies that move withdrawal after release, move the first replacement
 paint ahead of assignment, or substitute the wrong session for a
 release. Final badge snapshots stay valid in all three copies. These
 are service and analyzer exercises with synthetic protocol peers.
+
+## Compare an offline close after a lost assignment and after restore
+
+Run both cases with the real client and a disposable store, witness and
+display profile for each case. Start with one confirmed window. Record
+the window and pane IDs, the directory and the allocation ledger revision.
+Keep the display and service wire logs through both rejoins.
+
+1. **Close the submitted window.** Create a second window and hold
+   its real `assign` reply before delivery to the display. Record the
+   reply and verify that the ledger already reserves those window and
+   pane refs while the directory has yet to publish them. Disconnect
+   the display and keep its connection down while using the pane's
+   Close control to close that window. Reconnect and verify that its
+   final release carries the original submitted refs and null
+   assignments. Both of those reservations must retire.
+2. **Close distinct restored work.** Save the confirmed one-window
+   profile, then open and confirm a second window. Restore the
+   earlier profile while disconnected. Open and close a different
+   window locally using the restored creation counter. On rejoin,
+   verify that the release uses the fresh refs above the fleet's
+   high-water mark. The earlier window and pane IDs and labels must
+   remain reserved in the ledger. The directory should omit those
+   names while the restored display does not present their objects.
+
+In both cases the first window and pane keep their original IDs and
+labels. After the close is reconciled, reconnect again. Check the
+ledger for the same rows and allocation revision, and check that the
+directory again publishes the same confirmed assignments. The two
+directory snapshots can look alike even though the ledger records
+opposite outcomes for the allocated second window.
 
 ## Record and verify causal reuse with Electron and iPad Simulator
 

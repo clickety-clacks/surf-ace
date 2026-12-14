@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { ANNOTATION_MAX_IMAGE_BYTES, ANNOTATION_MAX_RECORD_BYTES, canonicalJson } from "@surf-ace/protocol";
+import { ANNOTATION_MAX_IMAGE_BYTES, ANNOTATION_MAX_RECORD_BYTES, canonicalJson } from "@surf-ace/protocol/outbound";
 
 export type Cursor = { epoch: string; sequence: string };
 export type Point = { x: number; y: number };

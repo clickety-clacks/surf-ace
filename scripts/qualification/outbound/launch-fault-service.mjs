@@ -1,8 +1,9 @@
 // Wire observations and one-shot command interruption for the isolated proof.
 import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-const [entry, boundary, marker] = process.argv.slice(2);
+const [entry, boundary, marker, releasePipe] = process.argv.slice(2);
 const service = pathToFileURL(entry);
 const WebSocket = createRequire(service)('ws');
 const emit = WebSocket.prototype.emit;
@@ -11,6 +12,7 @@ const enrollments = new WeakMap();
 const fragments = new WeakMap();
 let request;
 let ack;
+let upload;
 
 function decode(data) {
   try {
@@ -52,7 +54,8 @@ function control(socket, direction, message) {
   } else if (message.type === 'list' || message.type === 'directory' ||
              message.type === 'invoke' || message.type === 'status' || message.type === 'result') {
     trace({ type: 'controlTrace', direction, ...session, exchangeId: message.id,
-            operation: message.type, action: message.action, requestId: message.requestId });
+            operation: message.type, action: message.action, requestId: message.requestId,
+            transferId: message.args?.file?.transferId });
   }
 }
 
@@ -77,6 +80,10 @@ WebSocket.prototype.emit = function (event, data, binary) {
   if (event === 'message' && !binary) {
     const message = decode(data);
     control(this, 'received', message);
+    if (boundary === 'between-upload-parts' && !upload && message?.type === 'invoke' &&
+        message.action === 'show' && message.args?.file?.name === marker) {
+      upload = { socket: this, transferId: message.args.file.transferId, requestId: message.requestId };
+    }
     if (!ack && message?.type === 'annotation.ack' && message.consumerId === marker &&
         (boundary === 'before-consumer-ack' || boundary === 'after-consumer-ack')) {
       ack = { socket: this, message };
@@ -121,6 +128,22 @@ WebSocket.prototype.send = function (data, options) {
     });
   }
   if (message?.type === 'assign') wire(this, 'sent', message);
+  if (upload && !upload.held && this === upload.socket && message?.type === 'transfer.ready' &&
+      message.transferId === upload.transferId && message.nextOffset !== '0') {
+    upload.held = true;
+    const fields = { type: 'interleaveFault', ...enrollments.get(this), marker,
+                     transferId: message.transferId, nextOffset: message.nextOffset, requestId: upload.requestId };
+    trace({ ...fields, phase: 'held' });
+    void readFile(releasePipe).then(() => {
+      trace({ ...fields, phase: 'released' });
+      control(this, 'sent', message);
+      send.apply(this, arguments);
+    }).catch((error) => {
+      trace({ ...fields, phase: 'error', message: error.message });
+      this.terminate();
+    });
+    return;
+  }
   control(this, 'sent', message);
   if (boundary === 'after-consumer-ack' && ack && this === ack.socket &&
       message?.type === 'annotation.acked' && message.id === ack.message.id) {

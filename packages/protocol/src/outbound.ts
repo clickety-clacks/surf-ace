@@ -1,4 +1,6 @@
 export type * from "./outbound-types.js";
+export { ANNOTATION_MAX_IMAGE_BYTES, ANNOTATION_MAX_RECORD_BYTES } from "./annotation.js";
+export { canonicalJson, type CanonicalJson } from "./canonical-json.js";
 
 /** A complete binary WebSocket message carries one transfer part. */
 export type TransferPart = {
