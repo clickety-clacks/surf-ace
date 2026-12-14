@@ -8,7 +8,8 @@ Depends on: `<spec-root>/clawline/specs/clawline-invariants.md`
 Mike’s green-field ruling (i7097) and demonstration approval and fleet-wide
 identity ruling (i7100), 14 December 2026, establish a separate demonstration
 under [the outbound display specification](specs/outbound-display-demo.md).
-For that demonstration only, this specification replaces the direct client
+For that demonstration only, the linked specification takes precedence over
+all conflicting legacy requirements. It replaces the direct client
 listener, pairing, endpoint publication, client-local public IDs, CLI routing
 and compatibility requirements below. Existing releases retain their contract.
 Expansion beyond the demonstration requires Mike’s review.

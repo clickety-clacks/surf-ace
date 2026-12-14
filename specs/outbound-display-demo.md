@@ -5,6 +5,9 @@ His fleet-wide requirement applies to both permanent window and pane IDs
 and to the short names people use. The green-field decision in i7097
 removes any need for migration or old protocol support.
 
+Implementation stays isolated under `demo/` on `demo/outbound` for test use
+only. It does not replace a deployed application or enter the release build.
+
 ## A display joins once
 
 The fleet service advertises via Bonjour. A runtime service location works
@@ -16,7 +19,11 @@ or independent annotation destination exists in this design. Local viewer
 assets use local loads or loopback HTTP where necessary. Appliance compositor
 IPC stays on a local Unix-domain socket.
 
-The service forwards identified requests. The display owns its windows,
+Only the active service publishes the directory and routes commands.
+Rejoining replaces the old session route. Closing an old socket cannot
+erase its successor. Bind each dispatch to the resolved fleet, owner,
+window and pane IDs and their assignment generations. The service forwards
+uploaded content and capture bytes over the same path as commands. The display owns its windows,
 pane tree, content, history, presentation and the order of local and agent
 edits. Two agents can both add to the same history. The service cannot
 acknowledge an edit on behalf of a display. A command receipt, navigation
@@ -25,7 +32,8 @@ and a visible frame are different observations.
 ## One fleet allocator
 
 One PostgreSQL-backed authority issues permanent installation, window and
-pane IDs. No window or pane ID is ever issued to a second object in the
+pane IDs. Window and pane IDs share one durable increasing sequence.
+No window or pane ID is ever issued to a second object in the
 fleet. IDs need no host or window qualifier. Each canonical window token and
 each pane number has at most one current owner across all installations,
 including offline and pending reservations. In bg114, bg identifies one
@@ -89,3 +97,12 @@ continued local use and automatic recovery. Show two agents’ concurrent
 pushes in history, a framing-protected page, a readable PDF and matching
 captures while another display responds. Present the evidence for Mike’s
 review before expanding the demonstration.
+
+Keep the CLI transcript, continuous screen recordings and ordered traces
+of allocations, retirements, directory revisions and badge changes. Include
+loss after local save, before confirmation and between withdrawal and reuse.
+Replay a stale command and release against a reassigned name. Check upgrade,
+a restored copy and rolled-back state. Keep uncertain badges pending until
+ownership is reconciled. Verify actual packaged listener bindings. Compare
+responsiveness, transfer times, memory and idle CPU with the current product
+under the same conditions. Report the measurements without new thresholds.
