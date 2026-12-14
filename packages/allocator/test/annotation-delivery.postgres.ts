@@ -345,6 +345,22 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.equal(nextWithinCapacity.cursor.sequence, "2");
     assert.equal((await pool.query("SELECT sequence FROM annotation_payloads WHERE fleet_id='pressure'")).rows[0].sequence, "2");
     assert.deepEqual(await journal.append(pressure, vectors[1]!.record, png), { ...initial, duplicate: true });
+
+    const bytePressure = { ...pressure, fleetId: "byte-pressure" };
+    const byteHolder = { ...holder, fleetId: bytePressure.fleetId };
+    const byteLease = { ...byteHolder, leaseId: (await journal.watch(byteHolder)).leaseId };
+    await pool.query("INSERT INTO historical_origins VALUES ('byte-pressure','I1','9','10',NULL,NULL)");
+    const byteFirst = await journal.append(bytePressure, vectors[0]!.record, png);
+    // The limit allows one retained payload and a compacted receipt, but not two retained payloads.
+    await pool.query(`UPDATE annotation_heads h SET max_journal_and_metadata_bytes=
+      h.record_bytes+h.metadata_bytes+r.receipt_bytes FROM annotation_receipts r
+      WHERE h.fleet_id='byte-pressure' AND h.fleet_id=r.fleet_id`);
+    await assert.rejects(journal.append(bytePressure, third, png), { code: "annotation_ingest_capacity" });
+    await journal.ack(byteLease, byteFirst.cursor, byteFirst.cursor);
+    const byteSecond = await journal.append(bytePressure, third, png);
+    assert.equal(byteSecond.cursor.sequence, "2");
+    assert.equal((await pool.query("SELECT count(*) FROM annotation_payloads WHERE fleet_id='byte-pressure'")).rows[0].count, "1");
+    assert.deepEqual(await journal.append(bytePressure, vectors[1]!.record, png), { ...byteFirst, duplicate: true });
   } finally {
     await pool.end();
   }
