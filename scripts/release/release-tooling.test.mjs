@@ -48,6 +48,7 @@ import {
   SURF_ACE_APPLIANCE_ASSET,
   TIGHTBEAM,
   tightbeamBuildCommands,
+  tightbeamElectronBuildArgs,
   TIGHTBEAM_PLATFORM_ASSETS,
   TIGHTBEAM_PUBLIC_FILES,
   TIGHTBEAM_ROUTING,
@@ -269,7 +270,7 @@ test("smoke receipt CLI writes and verifies multiple files and rejects tampering
 
 test("Linux Electron ZIP launcher binds the expected name and documented sandbox contract", async (t) => {
   const builder = await fs.readFile(path.join(repository, "scripts/release/build-tightbeam-release.mjs"), "utf8");
-  assert.match(builder, /"--config\.executableName", "surf-ace"/);
+  assert.match(tightbeamElectronBuildArgs("source", "linux").join(" "), /--config\.executableName surf-ace/);
   assert.match(builder, /installLinuxElectronLauncher\(electronRoot\)/);
 
   const root = await temporary(t);
