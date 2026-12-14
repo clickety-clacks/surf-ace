@@ -114,7 +114,7 @@ export type NativePaneOverlaySet = {
     kind: "native_pane";
     rect: Rect;
     zIndex: number;
-    captures: string[];
+    captures: CompositorOverlayCapture[];
   }>;
 };
 
@@ -452,7 +452,8 @@ export function overlayRequestForCompositor(
       };
     }),
     revision: materialization.panes[0]?.geometry.geometryRevision ?? materialization.overlaySet.revision,
-    topologyEpoch: options.topologyEpoch ?? materialization.panes[0]?.geometry.topologyEpoch ?? materialization.overlaySet.topologyEpoch,
+    topologyEpoch: (options.topologyEpoch ?? materialization.panes[0]?.geometry.topologyEpoch ??
+      materialization.overlaySet.topologyEpoch) as TopologyRevision | string,
     type: "overlay_regions.set",
     updateReason: materialization.op === "native_pane.host" ? "initial" : "update",
   };

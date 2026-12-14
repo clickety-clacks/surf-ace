@@ -1,78 +1,61 @@
-# @surf-ace/electron
+# Surf Ace for macOS and Linux
 
-Electron surface app for Surf Ace.
-
-## Launch Modes
-
-Manual foreground launches are available for display testing:
-
-```bash
-pnpm --filter @surf-ace/electron start
-```
-
-Persistent launchd/auto-start installation requires `SURF_ACE_AUTOSTART_ALLOWED_HOSTS`. Set it to the approved comma-separated host names. The installer fails when the value is absent, malformed, or excludes the current host. `launchd:uninstall` remains available without the install configuration so stale jobs can be removed.
-
-## Browser viewport regression
-
-After building `@surf-ace/protocol` and this package, run the actual desktop client
-with a disposable profile and a loopback registry fixture:
-
-```bash
-cd packages/electron
-SURF_ACE_VIEWPORT_COVERED=1 SURF_ACE_VIEWPORT_SITE=https://kora.fun/ \
-  SURF_ACE_VIEWPORT_OUTPUT=/tmp/browser-viewport-evidence \
-  node_modules/.bin/electron scripts/test-browser-viewport.mjs
-```
-
-Use an isolated test desktop session. The fixture prints `VIEWPORT_SCRATCH`;
-remove that disposable profile after the Electron process exits. It is retained
-for diagnostics because deleting an active browser profile races its writers. On Linux, pass the display's usual Electron
-platform arguments. The fixture never uses an installed client profile. Its
-registry supplies test labels; it does not exercise PostgreSQL registry custody.
-On macOS, native DNS-SD is stubbed for this configured-registry test.
-
-The fixture checks `target.apply` readback while hidden, a five-to-one split and
-sibling close before navigation, the 0.85 host transform, subsequent split/close
-and window resizing, and retained guest/document identity. It saves host/guest
-sizes and embedder captures of a simple page and the optional external site.
-Captures are taken after showing the window. macOS normal native capture and
-hidden URL apply are verified; fully occluded capture needs separate verification. External-site availability can affect the
-optional case.
-
-Browser pane sizing requests a composed frame after changing a ready guest's host
-geometry, and retries that request when navigation readback sees a viewport
-mismatch. This lets Chromium propagate guest visual properties while the window
-is covered. The refresh captures one pixel through the existing pane capture
-path; it does not reload the guest, change site styles, or transfer a pane PNG.
-Requests coalesce per guest and retain the latest geometry. URL assignment also
-uses a timer alongside animation-frame measurement so it can start before paint.
-
-Desktop registry registration reports the client's own direct listener endpoint
-when `SURF_ACE_DIRECT_ENDPOINT` is absent. Address selection uses a usable tailnet
-address and the port actually bound by the client. Other wildcard listeners send
-listener metadata so the registry reports the address it observes on the client's
-connection; interface names do not decide whether an address is reachable. An explicit
-`SURF_ACE_DIRECT_ENDPOINT` remains the development/test override.
-
-After building Electron, run `scripts/test-direct-endpoint.ts` with `tsx` to check
-ordinary registration, the explicit override, the registry-observed fallback,
-and bridge/link-local interface inventories
-against a temporary PostgreSQL primary/witness registry and the real desktop
-app. `SURF_ACE_TEST_CLI` selects the CLI binary; `SURF_ACE_ENDPOINT_EVIDENCE` selects
-the output directory. The test calls `fleet-list` and `window-describe` through
-the test registry and removes its temporary client profiles and databases.
-
-From the repository root:
+The desktop uses native Electron windows and one outbound fleet session.
+Build the shared protocol before the Electron package.
 
 ```sh
+pnpm --filter @surf-ace/protocol build
 pnpm --filter @surf-ace/electron build
-SURF_ACE_TEST_CLI=/path/to/current/surf-ace \
-  pnpm --filter @surf-ace/allocator exec tsx ../electron/scripts/test-direct-endpoint.ts
+SURF_ACE_URL=ws://127.0.0.1:8787/ws \
+  pnpm --filter @surf-ace/electron exec electron . --user-data-dir=/absolute/profile
 ```
 
-Set `SURF_ACE_TEST_REGISTRY_HOST` to a test registry address reachable from a second
-host, and set `SURF_ACE_TEST_REMOTE_CLI_HOST` / `SURF_ACE_TEST_REMOTE_CLI` to run its
-`window-describe` checks there over SSH. The loopback override case remains local.
-The two bridge cases substitute a real LAN address plus container/VM bridges,
-link-local addresses, and an unrelated IPv6 ULA in the test process's interface
-inventory; the application and registry sockets remain real.
+A packaged launcher accepts the same runtime hint and profile argument. The
+default profile uses the platform's Surf Ace application data directory.
+Builds from an exported source tree use `SURF_ACE_BUILD_COMMIT` to provide
+the exact revision for the fleet hello.
+
+The app tries the hint and saved service address before attempting Bonjour
+discovery. After enrollment, it reconnects only to that fleet ID. To move
+deliberately, launch with `--move-to=URL --expect-fleet=ID`. The app verifies
+the destination and withdraws the old badges before enrolling there.
+
+Close retires the pane or window. Quit preserves the installation and its
+last committed screens. Use the application's Quit action. A process owner
+can send SIGTERM to that exact isolated process for the same quit path.
+
+A pane uses its own Chromium contents for ordinary sites and terminal URLs.
+Author HTML, PDF, Markdown, image, canvas and video use the packaged viewers.
+The saved state and history remain available when control is disconnected.
+Use the pane toolbar for history, scale, split, file open and drawing. Hold
+Shift while splitting to place the new pane below. Drag a divider to resize.
+Draw freezes the pane viewport and Done commits its frame, strokes and outbox.
+The annotation indicates local save separately from journal delivery.
+
+For appliances, `SURF_ACE_COMPOSITOR_SOCKET` selects the local Unix socket.
+Configured appliance capture requires a matching applied compositor frame.
+Ordinary desktop capture uses Chromium.
+
+## Component exercise
+
+Build the real fleet service, the public CLI and Electron. Create a
+disposable primary and witness pair. On an isolated desktop run from this
+package directory with the following settings.
+
+```sh
+DATABASE_URL=postgresql://localhost/surf_ace_test \
+  WITNESS_DATABASE_URL=postgresql://localhost/surf_ace_test_witness \
+  SURF_ACE_BUILD_VERSION="$product_version" SURF_ACE_BUILD_COMMIT="$service_source_commit" \
+  SURF_ACE_TEST_SERVICE=/absolute/allocator/dist/main.js \
+  SURF_ACE_TEST_CLI=/absolute/surf-ace \
+  pnpm test:e2e -- /absolute/evidence
+```
+
+The service listens on a disposable loopback port. The exercise drives the
+app through the public CLI, checks Chromium's protected-site and PDF pixels,
+and verifies clean-quit restoration from the same profile. Set
+`SURF_ACE_TEST_XDOTOOL` to the path of xdotool on the isolated X11 display
+to check real keyboard delivery and resized capture geometry. An
+unprivileged virtual display that cannot start Electron's sandbox can use
+`SURF_ACE_TEST_UNSANDBOXED=1` for this test process. The packaging and
+appliance exercises separately verify their actual shipped environments.

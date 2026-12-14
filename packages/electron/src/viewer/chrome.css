@@ -1,0 +1,21 @@
+:root { color-scheme: dark; font: 13px system-ui, sans-serif; background: #151d28; color: #e9eef6; }
+body { margin: 0; overflow: hidden; }
+#toolbar { box-sizing: border-box; height: 47px; display: flex; align-items: center; gap: 14px; padding: 0 13px; }
+#toolbar strong { font-size: 16px; white-space: nowrap; }
+#indicator { color: #8ad8c5; margin-left: 5px; }
+#status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c3cddb; }
+.pane { position: absolute; height: 42px; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 0 6px; background: #243247; overflow: hidden; }
+.badge { background: #a9ecda; color: #132823; border-radius: 4px; padding: 4px 7px; white-space: nowrap; font-weight: 700; }
+button, input { box-sizing: border-box; border-radius: 4px; border: 1px solid #546780; background: #223046; color: inherit; padding: 4px 6px; font: inherit; }
+button { cursor: pointer; white-space: nowrap; }
+button:hover { background: #344761; }
+button:disabled { opacity: .45; cursor: default; }
+form { display: flex; min-width: 0; flex: 1; }
+input { min-width: 0; width: 100%; background: #182334; }
+@font-face { font-family: Rajdhani; src: url("/fonts/Rajdhani-Bold.ttf"); font-weight: 700; }
+.badge, #indicator { font-family: Rajdhani, system-ui, sans-serif; }
+.divider { position: absolute; z-index: 2; touch-action: none; }
+.divider[data-direction="horizontal"] { cursor: col-resize; }
+.divider[data-direction="vertical"] { cursor: row-resize; }
+.divider:hover { background: #8ad8c5; }
+.drawing { position: absolute; touch-action: none; cursor: crosshair; background: #fff; }

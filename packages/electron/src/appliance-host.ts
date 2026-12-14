@@ -1,0 +1,205 @@
+import { nativeImage } from "electron";
+import type { Composition, NativeObservation, NativeSpec, Rect, RestoreReason } from "@surf-ace/protocol/outbound";
+import type { Revision, TopologyRevision } from "../../protocol/src/index.js";
+import { createApplianceBridge, type ApplianceBridge, type ApplianceObservation } from "./appliance/index.js";
+import {
+  compositorPaneIdForSurface,
+  type NativePaneMaterialization,
+  type NativePaneMaterializationPane,
+} from "./native-pane-bridge.js";
+
+export type NativeTarget = {
+  targetId: string;
+  targetEpoch: number;
+  registrationState: "before_attach" | "attached";
+  spec: NativeSpec;
+  launchToken?: string;
+};
+
+export type PresentationSnapshot = {
+  windowRef: string;
+  windowIncarnation: string;
+  revision: number;
+  layoutRevision: number;
+  rootRect: Rect;
+  scale: number;
+  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string }>;
+  stacking: string[];
+  popOut: string | null;
+  chromeHitRects: Rect[];
+};
+
+export type NativeIntent = {
+  windowRef: string;
+  paneRef: string;
+  entryId: string;
+  operationId: string;
+  target: NativeSpec;
+  restoreReason?: RestoreReason;
+  reconcileOnly?: boolean;
+};
+
+export type NativeResult = {
+  status: "requested" | "attached" | "failed" | "unknown";
+  nativeHost: NativeObservation;
+  overlayRegions: NativeObservation;
+  message?: string;
+};
+
+export type NativeEvent = {
+  windowRef: string;
+  windowIncarnation?: string;
+  paneRef?: string;
+  presentationRevision?: number;
+  focusPaneRef?: string | null;
+  nativeHost?: NativeObservation;
+  overlayRegions?: NativeObservation;
+  accessoryCount?: number;
+  message?: string;
+};
+
+type WindowBridge = { bridge: ApplianceBridge; snapshot: PresentationSnapshot; observed?: ApplianceObservation };
+
+function paneInstance(snapshot: PresentationSnapshot, ref: string) {
+  return `${snapshot.windowIncarnation}/${ref}`;
+}
+
+function materialization(snapshot: PresentationSnapshot, intent?: NativeIntent): NativePaneMaterialization {
+  const { revision, layoutRevision, windowRef, windowIncarnation } = snapshot;
+  return {
+    op: intent ? "native_pane.host" : "native_pane.update",
+    focus: {
+      surfaceId: windowRef, focusedPaneId: null, focusedPaneInstanceId: null,
+      geometryRevision: revision as Revision, topologyEpoch: layoutRevision as TopologyRevision, surfaceEpoch: windowIncarnation,
+    },
+    panes: snapshot.panes.filter((pane) => !intent || intent.paneRef === pane.paneRef).map((pane) => {
+      const geometry = {
+        ...pane.rect, coordinateSpace: "compositor_logical" as const, paneInstanceId: paneInstance(snapshot, pane.paneRef),
+        topologyEpoch: layoutRevision as TopologyRevision, surfaceEpoch: windowIncarnation, geometryRevision: revision as Revision,
+      };
+      const result: NativePaneMaterializationPane = { id: pane.paneRef, content_id: pane.entryId ?? undefined, geometry, revision: revision as Revision };
+      if (!intent) return { ...result, binding_id: pane.nativeBinding };
+      const { appId, args, cwd, env, launchMode } = intent.target;
+      return {
+        ...result, target: "native_app", nativeApp: { appId, args, launchMode },
+        process: cwd || env ? { command: appId, args, cwd, env } : undefined,
+        windowGroup: {
+          launchIdentity: { launchToken: intent.operationId, paneId: pane.paneRef, paneInstanceId: geometry.paneInstanceId, surfaceId: windowRef },
+          policy: {
+            accessoryVisibility: "focused_pane_only", clipToPane: false, constrainToPane: false,
+            denyForeignToplevels: true, primaryVisibility: "always", sameLaunchSecondaryToplevels: "accept",
+          },
+        },
+      };
+    }),
+  };
+}
+
+function observation(value: ApplianceObservation["phase"]): NativeObservation {
+  return value === "applied" || value === "failed" || value === "unavailable" ? value : "pending";
+}
+
+export class ProductAppliance {
+  private windows = new Map<string, WindowBridge>();
+  private listener?: (event: NativeEvent) => void;
+
+  constructor(private first: ApplianceBridge | null) {}
+
+  subscribe(listener: (event: NativeEvent) => void) {
+    this.listener = listener;
+  }
+
+  async applyPresentation(snapshot: PresentationSnapshot) {
+    let window = this.windows.get(snapshot.windowRef);
+    if (!window) {
+      const bridge = this.first ?? createApplianceBridge();
+      this.first = null;
+      if (!bridge) throw new Error("Appliance socket is unavailable");
+      window = { bridge, snapshot };
+      this.windows.set(snapshot.windowRef, window);
+      bridge.subscribe((event) => this.report(window!, event));
+    }
+    window.snapshot = snapshot;
+    const source = materialization(snapshot);
+    const selected = snapshot.panes.find((pane) => pane.paneRef === snapshot.popOut);
+    return window.bridge.applyPresentation({
+      windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
+      materialization: source,
+      panes: snapshot.panes.map(({ paneRef, entryId, rect }) => ({ paneRef, entryId, viewport: rect })),
+      selected: selected ? {
+        paneId: Number(selected.paneRef), paneLineageId: selected.paneRef, content: selected.rect, overlay: selected.rect,
+      } : null,
+      overlays: snapshot.chromeHitRects.map((rect, index) => {
+        const pane = snapshot.panes.find(({ rect: bounds }) => bounds.x === rect.x && bounds.y >= rect.y) ?? snapshot.panes[0];
+        return {
+          captures: ["pointer_axis", "pointer_button", "pointer_hover"],
+          kind: "other", paneId: pane.paneRef, paneInstanceId: paneInstance(snapshot, pane.paneRef),
+          rect, regionId: "chrome-" + index, zIndex: index,
+        };
+      }),
+    });
+  }
+
+  private report(window: WindowBridge, value: ApplianceObservation) {
+    window.observed = value;
+    const { windowRef, windowIncarnation, panes } = window.snapshot;
+    const group = value.nativeGroups.find((item) => item.paneFocused);
+    const ref = group && panes.find((pane) => compositorPaneIdForSurface(windowRef, pane.paneRef) === group.paneId)?.paneRef;
+    this.listener?.({
+      windowRef, windowIncarnation, focusPaneRef: ref ?? null, presentationRevision: value.revision ?? undefined,
+      nativeHost: observation(value.phase), overlayRegions: observation(value.phase),
+      accessoryCount: group?.acceptedSecondaryCount ?? 0, message: value.message,
+    });
+  }
+
+  async setNativeTarget(intent: NativeIntent): Promise<NativeResult> {
+    const window = this.windows.get(intent.windowRef);
+    if (!window || !window.snapshot.panes.some((pane) => pane.paneRef === intent.paneRef)) {
+      return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable" };
+    }
+    if (intent.reconcileOnly) {
+      const attached = window.observed?.nativeGroups.some((group) =>
+        group.launchToken === intent.operationId && group.primaryWindowId !== null);
+      return attached ? { status: "attached", nativeHost: "applied", overlayRegions: "pending" } :
+        { status: "unknown", nativeHost: "pending", overlayRegions: "pending" };
+    }
+    const reply = await window.bridge.setNativeTarget({
+      operationId: intent.operationId, launch: materialization(window.snapshot, intent),
+    });
+    const status = reply.phase === "pending" ? "requested" : reply.phase;
+    return { status, nativeHost: reply.phase === "failed" ? "failed" : "pending", overlayRegions: "pending", message: reply.message };
+  }
+
+  async capture(input: { windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number }) {
+    const window = this.windows.get(input.windowRef);
+    if (!window) throw new Error("Appliance presentation is unavailable");
+    const capture = await window.bridge.capture(input);
+    if (!capture.ok) throw new Error(capture.message);
+    const { geometry } = capture;
+    const png = nativeImage.createFromBuffer(capture.png);
+    const { width, height } = png.getSize();
+    const rotations: Record<string, number> = { normal: 0, "0": 0, "90": 90, "180": 180, "270": 270 };
+    const rotation = rotations[geometry.rotation];
+    if (rotation === undefined) throw new Error("Appliance returned an unknown capture rotation");
+    const outputId = "outputId" in geometry ? geometry.outputId : "output_id" in geometry ? geometry.output_id : undefined;
+    if (typeof outputId !== "string") throw new Error("Appliance capture has no verified output identity");
+    const composition: Composition = {
+      outputId, logicalRect: geometry.logicalRect, pixelRect: geometry.physicalPixelRect,
+      rotation, scale: geometry.displayScaleFactor,
+    };
+    return {
+      ...composition, png: capture.png, width, height, entryId: capture.entryId,
+      windowIncarnation: geometry.presentation.surface_epoch, presentationRevision: capture.revision,
+    };
+  }
+
+  dispose(windowRef: string) {
+    this.windows.get(windowRef)?.bridge.dispose();
+    this.windows.delete(windowRef);
+  }
+}
+
+export function configuredAppliance() {
+  const first = createApplianceBridge();
+  return { configured: !!first, bridge: first ? new ProductAppliance(first) : undefined };
+}
