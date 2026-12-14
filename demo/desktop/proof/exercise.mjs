@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";
+import { promisify } from "node:util";
 import { setTimeout as pause } from "node:timers/promises";
 import electron from "electron";
 import { PNG } from "pngjs";
@@ -47,27 +48,34 @@ async function stop(child, signal = "SIGTERM") {
   await exit;
 }
 
-async function startService(log) {
-  service = child(process.execPath, ["dist/server.js"], {
-    cwd: serviceDir, env: { ...process.env, HOST: "127.0.0.1", PORT: String(port) },
+async function startService(log, options = {}) {
+  const { database = process.env.DATABASE_URL, witness = process.env.WITNESS_DATABASE_URL, listenPort = port } = options;
+  const server = child(process.execPath, ["dist/server.js"], {
+    cwd: serviceDir, env: {
+      ...process.env, DATABASE_URL: database, WITNESS_DATABASE_URL: witness, HOST: "127.0.0.1", PORT: String(listenPort),
+    },
   }, log);
-  const lines = createInterface({ input: service.stderr });
+  const lines = createInterface({ input: server.stderr });
   for await (const line of lines) {
     if (!line.startsWith("{")) continue;
     const message = JSON.parse(line);
     if (message.type === "listening") {
-      port = message.port;
-      return;
+      return { server, port: message.port };
     }
   }
   throw new Error("Service did not enter its listen state. See " + log);
 }
 
-function desktop(state, log) {
-  const flags = process.env.SURF_ACE_DEMO_PROOF_UNSANDBOXED === "1" ? ["--no-sandbox"] : [];
+function desktop(state, log, hint = url(port), move) {
+  const flags = process.env.SURF_ACE_DEMO_PROOF_UNSANDBOXED === "1" ? ["--no-sandbox", "--disable-gpu"] : [];
+  if (move) flags.push(`--move-to=${move}`);
   return child(electron, [...flags, "."], {
-    env: { ...process.env, SURF_ACE_DEMO_STATE: join(evidence, state), SURF_ACE_DEMO_URL: `ws://127.0.0.1:${port}/ws` },
+    env: { ...process.env, SURF_ACE_DEMO_STATE: join(evidence, state), SURF_ACE_DEMO_URL: hint },
   }, log);
+}
+
+function url(port) {
+  return `ws://127.0.0.1:${port}/ws`;
 }
 
 function exchange(socket, type, fields = {}) {
@@ -93,8 +101,8 @@ function exchange(socket, type, fields = {}) {
   });
 }
 
-async function agent(controllerId) {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+async function agent(controllerId, servicePort = port) {
+  const socket = new WebSocket(url(servicePort));
   await once(socket, "open");
   const welcome = await exchange(socket, "hello", { role: "agent", controllerId });
   assert.equal(welcome.type, "welcome");
@@ -113,6 +121,16 @@ async function waitFor(read, predicate) {
     if (predicate(value)) return value;
     await pause(40);
   }
+}
+
+async function receipt(agent, target, result) {
+  if (result.state !== "pending") return result;
+  return waitFor(() => agent.status(target, result.requestId), (value) =>
+    value.state !== "pending" && value.state !== "not_committed");
+}
+
+async function mutate(agent, target, action, args, requestId) {
+  return receipt(agent, target, await agent.invoke(target, action, args, requestId));
 }
 
 function target(directory, window, pane = window.panes[0]) {
@@ -136,8 +154,8 @@ async function capture(agent, target, file) {
   return { result, png };
 }
 
-function pdfFixture() {
-  const body = "0.71 0.31 0.12 rg 0 0 612 792 re f\n1 1 1 rg BT /F1 48 Tf 72 650 Td (Readable PDF) Tj ET";
+function pdfFixture(fill = "0.71 0.31 0.12", title = "Readable PDF") {
+  const body = `${fill} rg 0 0 612 792 re f\n1 1 1 rg BT /F1 48 Tf 72 650 Td (${title}) Tj ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
@@ -164,7 +182,7 @@ function color(png, x, y) {
 
 const agents = [];
 try {
-  await startService("service.log");
+  ({ server: service, port } = await startService("service.log"));
   const left = desktop("installation-a", "desktop-a.log");
   const right = desktop("installation-b", "desktop-b.log");
   let a = await agent("component-agent-a");
@@ -174,20 +192,22 @@ try {
   const addresses = joined.windows.map((window) => target(joined, window));
   assert.notEqual(addresses[0].installationId, addresses[1].installationId);
   assert.equal(new Set(addresses.flatMap((item) => [item.windowId, item.paneId])).size, 4);
+  const backups = await Promise.all(["installation-a", "installation-b"].map((name) =>
+    readFile(join(evidence, name, "state.json"))));
   console.log("Two independently enrolled Electron instances");
 
   await capture(a, addresses[0], "blank.png");
-  const mutations = await Promise.all([a.invoke(addresses[0], "open"), b.invoke(addresses[1], "split")]);
+  const mutations = await Promise.all([mutate(a, addresses[0], "open"), mutate(b, addresses[1], "split")]);
   assert(mutations.every(({ state }) => state === "committed"), JSON.stringify(mutations));
   const expanded = await waitFor(a.list, (result) => result.windows?.length === 3 &&
     result.windows.reduce((total, window) => total + window.panes.length, 0) === 4);
   console.log("A native window opened and a second instance split its pane");
 
   const result = await Promise.all([
-    a.invoke(addresses[0], "show", { kind: "url", url: site + "/left" }),
-    b.invoke(addresses[1], "show", { kind: "pdf", data: pdfFixture() }),
+    mutate(a, addresses[0], "show", { kind: "url", url: site + "/left" }),
+    mutate(b, addresses[1], "show", { kind: "pdf", data: pdfFixture() }),
   ]);
-  assert(result.every(({ state }) => state === "committed"), JSON.stringify(result));
+  assert(result.every(({ entryId }) => entryId), JSON.stringify(result));
   await waitFor(() => a.status(addresses[0], result[0].requestId), (value) =>
     ["displayed", "failed"].includes(value.state));
   await waitFor(() => b.status(addresses[1], result[1].requestId), (value) =>
@@ -200,10 +220,10 @@ try {
   console.log("Top-level framing-protected website and real PDF captured with matching PNG geometry");
 
   const shows = await Promise.all([
-    a.invoke(addresses[0], "show", { kind: "url", url: site + "/left" }),
-    b.invoke(addresses[0], "show", { kind: "url", url: site + "/right" }),
+    mutate(a, addresses[0], "show", { kind: "url", url: site + "/left" }),
+    mutate(b, addresses[0], "show", { kind: "url", url: site + "/right" }),
   ]);
-  assert(shows.every(({ state }) => state === "committed"));
+  assert(shows.every(({ entryId }) => entryId));
   const history = await a.invoke(addresses[0], "inspect");
   assert.equal(history.history.length, 3);
   for (const show of shows) assert(history.history.some((entry) => entry.entryId === show.entryId));
@@ -215,17 +235,17 @@ try {
   await attempt;
   a.close();
   b.close();
-  await startService("service-restarted.log");
+  ({ server: service, port } = await startService("service-restarted.log"));
   a = await agent("component-agent-a");
   b = await agent("component-agent-b");
   agents.push(a, b);
   await waitFor(a.list, (result) => result.windows?.length === 3 && result.windows.every((window) => window.online));
   let receipt = await a.status(addresses[0], requestId);
   if (receipt.state === "not_committed") {
-    receipt = await a.invoke(addresses[0], "show", { kind: "url", url: site + "/right" }, requestId);
+    receipt = await mutate(a, addresses[0], "show", { kind: "url", url: site + "/right" }, requestId);
   }
   assert(receipt.entryId, JSON.stringify(receipt));
-  const duplicate = await a.invoke(addresses[0], "show", { kind: "url", url: site + "/left" }, requestId);
+  const duplicate = await mutate(a, addresses[0], "show", { kind: "url", url: site + "/left" }, requestId);
   assert.equal(duplicate.entryId, receipt.entryId);
   console.log("Service restart reconciled one identified request without appending a second edit");
 
@@ -236,7 +256,8 @@ try {
   await stop(first ? left : right, "SIGKILL");
   await waitFor(a.list, (result) => result.windows.some((window) =>
     window.installationId === addresses[0].installationId && !window.online));
-  desktop(first ? "installation-a" : "installation-b", "desktop-restored.log");
+  const restoredState = first ? "installation-a" : "installation-b";
+  const restoredProcess = desktop(restoredState, "desktop-restored.log");
   const restored = await waitFor(a.list, (result) => result.windows?.length === 3 && result.windows.every((window) => window.online));
   assert.deepEqual(restored.windows.map((window) => target(restored, window)), expanded.windows.map((window) => target(expanded, window)));
   const restoredHistory = await a.invoke(addresses[0], "inspect");
@@ -253,9 +274,9 @@ try {
   const secondWindow = expanded.windows.find((window) => window.panes.length === 2);
   const sibling = target(expanded, secondWindow, secondWindow.panes[1]);
   const removedLabel = secondWindow.panes[1].paneLabel;
-  assert.equal((await a.invoke(sibling, "close")).state, "committed");
+  assert.equal((await mutate(a, sibling, "close")).state, "committed");
   await waitFor(a.list, (result) => result.windows.every((window) => window.panes.every((pane) => pane.paneId !== sibling.paneId)));
-  assert.equal((await b.invoke(addresses[1], "split")).state, "committed");
+  assert.equal((await mutate(b, addresses[1], "split")).state, "committed");
   await waitFor(b.list, (result) => result.windows.some((window) => window.panes.some((pane) =>
     pane.paneLabel === removedLabel && pane.paneId !== sibling.paneId)));
   assert.equal((await a.invoke(sibling, "inspect")).code, "stale_target");
@@ -285,6 +306,92 @@ try {
   const paint = events.findIndex((event) => event.type === "badgeTrace" && reused(event));
   assert(release < assignment && assignment < paint, "The assignment must arrive before the reused badge is painted");
   console.log("Closed pane withdrew its badge and the reused number rejected an old target");
+
+  if (process.env.SURF_ACE_DEMO_CLI) {
+    const exec = promisify(execFile);
+    const cli = async (...args) => {
+      const processResult = await exec(process.env.SURF_ACE_DEMO_CLI, args, {
+        env: { ...process.env, SURF_ACE_DEMO_URL: url(port), SURF_ACE_DEMO_STATE: join(evidence, "controller") },
+      });
+      const result = JSON.parse(processResult.stdout);
+      await writeFile(join(evidence, "cli-results.jsonl"), JSON.stringify({ args, result }) + "\n", { flag: "a" });
+      return result;
+    };
+    const window = expanded.windows.find((window) => window.windowId === addresses[0].windowId);
+    const label = `${window.windowLabel}${window.panes[0].paneLabel}`;
+    const colors = [
+      ["0.71 0.31 0.12", [181, 79, 31]], ["0.33 0.22 0.62", [84, 56, 158]],
+      ["0.13 0.51 0.41", [33, 130, 105]], ["0.64 0.22 0.24", [163, 56, 61]],
+    ];
+    for (const [index, [fill, expected]] of colors.entries()) {
+      const pdf = join(evidence, `immediate-${index}.pdf`);
+      const output = join(evidence, `immediate-${index}.png`);
+      await writeFile(pdf, Buffer.from(pdfFixture(fill, `Immediate PDF ${index + 1}`), "base64"));
+      const show = await cli("show", label, "--pdf", pdf);
+      const capture = await cli("capture", label, "--out", output);
+      const done = capture.state === "pending" ?
+        await waitFor(() => cli("status", capture.requestId), (result) => result.state !== "pending") : capture;
+      assert.equal(done.state, "displayed", JSON.stringify(done));
+      if (show.entryId) assert.equal(done.entryId, show.entryId);
+      const pixels = PNG.sync.read(await readFile(output));
+      const painted = color(pixels, Math.floor(pixels.width / 2), Math.floor(pixels.height / 2));
+      assert(painted.every((value, channel) => Math.abs(value - expected[channel]) <= 3),
+        `Capture ${index + 1} did not contain its PDF page: ${painted}`);
+    }
+    console.log("Four immediate public CLI captures contained their own PDF page pixels");
+  }
+
+  const alternateDatabase = process.env.SURF_ACE_DEMO_PROOF_OTHER_DB;
+  if (alternateDatabase) {
+    const alternate = await startService("other-service.log", {
+      database: alternateDatabase, witness: process.env.SURF_ACE_DEMO_PROOF_OTHER_WITNESS, listenPort: 0,
+    });
+    const otherAgent = await agent("other-fleet", alternate.port);
+    agents.push(otherAgent);
+    await stop(service, "SIGKILL");
+    await stop(restoredProcess, "SIGKILL");
+    await writeFile(join(evidence, restoredState, "state.json"), backups[first ? 0 : 1]);
+    desktop(restoredState, "desktop-rollback.log", url(alternate.port));
+    const rollback = await waitFor(() => readFile(join(evidence, "desktop-rollback.log"), "utf8").catch(() => ""),
+      (text) => text.includes("Fleet candidate does not match the saved fleet"));
+    assert(rollback.includes(`"installationId":"${addresses[0].installationId}"`));
+    assert(rollback.includes(`"paneId":"${addresses[0].paneId}"`));
+    assert.equal((await otherAgent.list()).windows.length, 0);
+
+    ({ server: service, port } = await startService("service-after-rollback.log"));
+    const after = await agent("rollback-check");
+    agents.push(after);
+    await waitFor(after.list, (result) => result.windows.some((window) =>
+      window.installationId === addresses[0].installationId && window.online));
+    const history = await after.invoke(addresses[0], "inspect");
+    assert(history.history.some((entry) => entry.entryId === receipt.entryId));
+
+    const copy = join(evidence, "portable-copy");
+    await mkdir(copy);
+    for (const name of ["state.json", "installation.json", "assets"]) {
+      await cp(join(evidence, restoredState, name), join(copy, name), { recursive: true });
+    }
+    const copiedProcess = desktop("portable-copy", "desktop-copy.log");
+    const enrolled = await waitFor(after.list, (result) =>
+      new Set(result.windows.filter((window) => window.online).map((window) => window.installationId)).size === 3);
+    const copied = enrolled.windows.find((window) =>
+      !addresses.some((address) => address.installationId === window.installationId));
+    const copyTarget = target(enrolled, copied);
+    assert.notEqual(copyTarget.paneId, addresses[0].paneId);
+    const copyHistory = await after.invoke(copyTarget, "inspect");
+    assert(copyHistory.history.some((entry) => entry.entryId === receipt.entryId));
+    const copyLog = await readFile(join(evidence, "desktop-copy.log"), "utf8");
+    assert(!copyLog.includes(`"installationId":"${addresses[0].installationId}"`));
+    console.log("Portable copy enrolled separately; offline rollback preserved the original content and fleet");
+
+    await stop(copiedProcess);
+    desktop("portable-copy", "desktop-moved.log", url(port), url(alternate.port));
+    const moved = await waitFor(otherAgent.list, (result) => result.windows.some((window) => window.online));
+    assert.notEqual(moved.fleetId, enrolled.fleetId);
+    const movedHistory = await otherAgent.invoke(target(moved, moved.windows[0]), "inspect");
+    assert(movedHistory.history.some((entry) => entry.entryId === receipt.entryId));
+    console.log("A deliberate move enrolled the copied content in the other fleet");
+  }
 } finally {
   for (const agent of agents) agent.close();
   await Promise.all([...children].map((process) => stop(process)));

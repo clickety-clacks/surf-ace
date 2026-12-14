@@ -5,6 +5,8 @@
 <style>
   body { margin: 0; background: #dce2ea; color: #25354b; text-align: center; font: 14px system-ui, sans-serif; }
   nav { position: sticky; top: 0; padding: 8px; background: #f1f5f9; }
+  body.ready nav { background: #91d5c1; }
+  body:not(.ready) canvas { visibility: hidden; }
   button { font: inherit; }
   canvas { display: block; margin: 12px auto; background: white; max-width: calc(100% - 24px); }
 </style>

@@ -124,6 +124,7 @@ export class Fleet {
     private onCommand: (command: Command) => Promise<object>,
     private onStatus: (status: string) => void,
     private present: () => Promise<void>,
+    private moveTo?: string,
   ) {}
 
   start() {
@@ -158,7 +159,8 @@ export class Fleet {
     const binding = this.store.state.binding;
     const discovered = [...this.discovered.values()].flat();
     const known = discovered.filter(({ fleetId }) => fleetId && fleetId === binding?.fleetId);
-    const candidates = [this.hint, binding?.url, ...known.map(({ url }) => url), ...discovered.map(({ url }) => url)];
+    const candidates = this.moveTo ? [this.moveTo] :
+      [this.hint, binding?.url, ...known.map(({ url }) => url), ...discovered.map(({ url }) => url)];
     const url = candidates.find((candidate): candidate is string => !!candidate && !this.tried.has(candidate));
     if (!url) {
       if (!candidates.some(Boolean)) {
@@ -172,6 +174,10 @@ export class Fleet {
 
     this.tried.add(url);
     this.onStatus("Connecting to fleet");
+    this.dial(url, Boolean(binding && !this.moveTo));
+  }
+
+  private dial(url: string, probeFleet: boolean) {
     let connection: Connection;
     try {
       connection = new Connection(url, this.onCommand);
@@ -182,13 +188,28 @@ export class Fleet {
     }
     this.connection = connection;
     connection.socket.on("error", (error) => console.error("Fleet connection:", error.message));
+    let expectedFleet = false;
     connection.socket.once("close", () => {
       if (this.connection !== connection) return;
       this.connection = undefined;
-      if (!this.stopped) this.schedule();
+      if (this.stopped) return;
+      if (expectedFleet) this.dial(url, false);
+      else this.schedule();
     });
     connection.socket.once("open", () => {
-      void this.join(connection, url).catch((error) => {
+      const enter = async () => {
+        if (!probeFleet) {
+          await this.join(connection, url);
+          return;
+        }
+        // Identify a candidate without enrolling a display. Only one socket
+        // is open at a time, including the probe.
+        const welcome = await connection.ask("hello", { role: "agent", controllerId: randomUUID() });
+        expectedFleet = welcome.type === "welcome" && welcome.fleetId === this.store.state.binding?.fleetId;
+        if (!expectedFleet) console.error("Fleet candidate does not match the saved fleet");
+        connection.socket.terminate();
+      };
+      void enter().catch((error) => {
         if (connection.socket.readyState === WebSocket.OPEN) console.error("Fleet join:", String(error));
         connection.socket.terminate();
       });
@@ -211,6 +232,9 @@ export class Fleet {
       role: "display", installationId: prior?.installationId ?? null, fleetId: prior?.fleetId ?? null,
     });
     if (welcome.type !== "welcome") throw new Error("Expected fleet welcome");
+    if (prior && prior.fleetId !== welcome.fleetId && this.moveTo !== url) {
+      throw new Error("Fleet changed after discovery. Local installation remains bound to its saved fleet");
+    }
     if (prior && prior.fleetId === welcome.fleetId && prior.installationId !== welcome.installationId) {
       throw new Error("Fleet returned a different installation ID");
     }
@@ -231,6 +255,7 @@ export class Fleet {
     if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
     await this.present();
     connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId };
+    if (this.moveTo === url) this.moveTo = undefined;
     connection.joined = true;
     this.failures = 0;
     this.tried.clear();

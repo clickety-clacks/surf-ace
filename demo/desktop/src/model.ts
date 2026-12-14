@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export type Entry = { entryId: string; kind: "url"; url: string } |
@@ -157,25 +157,49 @@ async function atomicFile(path: string, data: string | Uint8Array) {
   }
 }
 
+type Document = Pick<State, "nextRef" | "windows">;
+type Installation = { root: string; inode: string; state: State };
+
+function document({ nextRef, windows }: State): Document {
+  return { nextRef, windows };
+}
+
+async function readJSON<T>(file: string): Promise<T | undefined> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
 export class Store {
   private tail = Promise.resolve();
-  private constructor(readonly path: string, public state: State) {}
+  private constructor(readonly path: string, private inode: string, public state: State) {}
 
   static async restore(path: string) {
     await mkdir(join(path, "assets"), { recursive: true });
-    const file = join(path, "state.json");
-    try {
-      return new Store(path, JSON.parse(await readFile(file, "utf8")) as State);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const root = await realpath(path);
+    const inode = (await stat(root, { bigint: true })).ino.toString();
+    const installation = await readJSON<Installation>(join(root, "installation.json"));
+    const saved = await readJSON<Document>(join(root, "state.json"));
+    if (installation?.root === root && installation.inode === inode) {
+      // The local transaction is authoritative after a crash between its
+      // commit and portable export, or after an old document was copied back.
+      const store = new Store(root, inode, installation.state);
+      if (JSON.stringify(saved) !== JSON.stringify(document(store.state))) await store.exportDocument();
+      return store;
     }
+
+    // A document copied to a new installation carries content and layout
+    // only. An installation record copied to a different root has no custody.
     const state: State = {
-      nextRef: 1, revision: 1, confirmed: 0, windows: [], releases: [],
-      previousReleases: {}, names: [], receipts: {},
+      nextRef: saved?.nextRef ?? 1, windows: saved?.windows ?? [],
+      revision: 1, confirmed: 0, releases: [], previousReleases: {}, names: [], receipts: {},
     };
-    createWindow(state);
-    await atomicFile(file, JSON.stringify(state));
-    return new Store(path, state);
+    if (!saved || !state.windows.length) createWindow(state);
+    const store = new Store(root, inode, state);
+    await store.save(state, true);
+    return store;
   }
 
   order<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -184,9 +208,10 @@ export class Store {
     return result;
   }
 
-  async save(state: State) {
-    const file = join(this.path, "state.json");
-    const serialized = JSON.stringify(state);
+  async save(state: State, exportDocument = false) {
+    const file = join(this.path, "installation.json");
+    const serialized = JSON.stringify({ root: this.path, inode: this.inode, state } satisfies Installation);
+    const exportChanged = exportDocument || JSON.stringify(document(this.state)) !== JSON.stringify(document(state));
     try {
       await atomicFile(file, serialized);
     } catch (error) {
@@ -196,6 +221,15 @@ export class Store {
       throw error;
     }
     this.state = state;
+    if (exportChanged) await this.exportDocument();
+  }
+
+  private async exportDocument() {
+    await atomicFile(join(this.path, "state.json"), JSON.stringify(document(this.state))).catch((error) => {
+      // The local commit is already durable. Rebuild the portable projection
+      // from that commit on the next launch.
+      console.error("Desktop document export:", String(error));
+    });
   }
 
   assetPath(id: string) {
