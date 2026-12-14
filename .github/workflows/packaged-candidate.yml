@@ -133,6 +133,7 @@ jobs:
         with:
           name: surf-ace-qualification-candidate
           path: candidate/
+          include-hidden-files: true
           if-no-files-found: error
       - name: Report retained candidate identity
         env:

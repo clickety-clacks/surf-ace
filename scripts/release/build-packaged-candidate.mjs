@@ -60,7 +60,15 @@ switch (args.component) {
 }
 await assertTrackedInputsUnchanged(sourceDir);
 assert.equal(await capture("git", ["-C", sourceDir, "rev-parse", "HEAD"]), expectedSource);
-const options = { sourceDir, outputDir, toolingCommit, qualification: true };
+const components = args.component === "complete" ? ["linux", "macos"] : [args.component];
+const options = {
+  sourceDir, outputDir, toolingCommit, qualification: true,
+  qualificationBuildCommands: [
+    "pnpm --dir source install --frozen-lockfile",
+    ...components.map((component) =>
+      `node tooling/scripts/release/build-packaged-candidate.mjs --source-dir source --output-dir candidate-${component} --component ${component}`),
+  ],
+};
 if (args.component !== "complete") options.components = [args.component];
 const result = await writeTightbeamManifest(options);
 console.log(JSON.stringify({ ...result, sourceCommit: expectedSource, toolingCommit, qualificationOnly: true }));

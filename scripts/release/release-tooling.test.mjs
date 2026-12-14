@@ -406,7 +406,10 @@ test("tagless Linux qualification verifies exact HEADs and emits a Linux manifes
       return { files: ["server.tar.gz", "cli.tar.gz", "electron.zip"], outputDir };
     },
     writeManifest: async (input) => {
-      assert.deepEqual(input, { sourceDir, outputDir, toolingCommit, qualification: true, components: ["linux"] });
+      assert.deepEqual(input, {
+        sourceDir, outputDir, toolingCommit, qualification: true, components: ["linux"],
+        qualificationBuildCommands: ["node tooling/scripts/release/build-tightbeam-release.mjs --qualification-only linux"],
+      });
       return { files: ["server.tar.gz", "cli.tar.gz", "electron.zip", "manifest.json"], manifestPath: path.join(outputDir, "manifest.json") };
     },
     capture: async (command, args) => {

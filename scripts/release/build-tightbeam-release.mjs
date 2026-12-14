@@ -463,6 +463,7 @@ export async function writeTightbeamManifest({
   toolingCommit,
   iosXCTest,
   qualification = false,
+  qualificationBuildCommands = [],
   components = ["linux", "macos", "skill"],
 }) {
   const source = path.resolve(sourceDir);
@@ -518,13 +519,7 @@ export async function writeTightbeamManifest({
     checksums: Object.fromEntries(assetDetails.map(({ name, sha256: digest }) => [name, digest])),
     components: selectedComponents,
     commands: qualification ? {
-      build: [
-        ...(process.env.SURF_ACE_QUALIFICATION_VERSION ? ["pnpm --dir source install --frozen-lockfile"] : []),
-        ...selectedComponents.filter((component) => component !== "skill").map((component) =>
-          process.env.SURF_ACE_QUALIFICATION_VERSION
-            ? `node tooling/scripts/release/build-packaged-candidate.mjs --source-dir source --output-dir candidate-${component} --component ${component}`
-            : "node tooling/scripts/release/build-tightbeam-release.mjs --qualification-only linux"),
-      ],
+      build: qualificationBuildCommands,
       tests: [],
     } : {
       build: TIGHTBEAM_BUILD_COMMANDS,
@@ -624,7 +619,10 @@ export async function buildTightbeamLinuxQualification(options, dependencies = {
   await ensureEmptyQualificationOutput(outputDir);
   await fs.mkdir(outputDir, { recursive: true });
   await buildLinuxPackages({ sourceDir, outputDir, target: options.target, includeSkillAsset: false });
-  const assets = await writeManifest({ sourceDir, outputDir, toolingCommit: toolingHead, qualification: true, components: ["linux"] });
+  const assets = await writeManifest({
+    sourceDir, outputDir, toolingCommit: toolingHead, qualification: true, components: ["linux"],
+    qualificationBuildCommands: ["node tooling/scripts/release/build-tightbeam-release.mjs --qualification-only linux"],
+  });
   await cleanInputs(sourceDir);
   await cleanInputs(currentToolingRoot);
   const sourceHeadAfter = await captureCommand("git", ["-C", sourceDir, "rev-parse", "HEAD"]);

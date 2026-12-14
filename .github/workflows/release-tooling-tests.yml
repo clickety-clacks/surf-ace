@@ -13,6 +13,7 @@ on:
       - ".github/workflows/release-tooling-tests.yml"
       - "package.json"
       - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - "rust-toolchain.toml"
       - "packages/cli/**"
       - "packages/allocator/**"
@@ -56,10 +57,8 @@ jobs:
       NODE_VERSION: 24.3.0
       PNPM_VERSION: 10.15.1
       PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha }}
-      # Naming inputs for qualification only. No Git refs are created or used.
       PRODUCT_VERSION: "0.2.11"
-      PRODUCT_TAG: surf-ace-v0.2.11-r1
-      TOOLING_TAG: surf-ace-release-tooling-v0.2.11-r1
+      SURF_ACE_QUALIFICATION_VERSION: "0.2.11"
     runs-on: ubuntu-24.04
     container:
       image: rust:1.89.0-bookworm@sha256:948f9b08a66e7fe01b03a98ef1c7568292e07ec2e4fe90d88c07bb14563c84ff
@@ -116,6 +115,7 @@ jobs:
         with:
           name: linux-qualification-packages
           path: build/release/tightbeam
+          include-hidden-files: true
           if-no-files-found: error
 
   smoke-linux:
@@ -126,10 +126,8 @@ jobs:
       POSTGRES_VERSION: "16"
       PRODUCT_COMMIT: ${{ github.event.pull_request.head.sha }}
       TOOLING_COMMIT: ${{ github.event.pull_request.head.sha }}
-      # Naming inputs for qualification only. No Git refs are created or used.
       PRODUCT_VERSION: "0.2.11"
-      PRODUCT_TAG: surf-ace-v0.2.11-r1
-      TOOLING_TAG: surf-ace-release-tooling-v0.2.11-r1
+      SURF_ACE_QUALIFICATION_VERSION: "0.2.11"
     runs-on: ubuntu-24.04
     steps:
       - name: Check out tooling at the pull request head
@@ -149,6 +147,7 @@ jobs:
         with:
           name: linux-qualification-packages
           path: build/release/tightbeam
+          include-hidden-files: true
       - name: Run packaged Linux fresh-install smoke
         uses: ./tooling/.github/actions/linux-release-smoke
       - name: Retain Linux smoke results
