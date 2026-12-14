@@ -156,8 +156,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     common(parser)
     parser.add_argument("--service-entry", type=Path,
-                        default=Path(__file__).resolve().parent.parent / "service/dist/server.js",
-                        help="built demo service entry; defaults to the adjacent demo/service build")
+                        default=Path(__file__).resolve().parents[3] / "packages/allocator/dist/main.js",
+                        help="built product service entry")
     parser.add_argument("--address", required=True, help="full address of a test pane")
     parser.add_argument("--boundary", choices=("before-dispatch", "after-receipt"), required=True)
     args = parser.parse_args()
@@ -167,6 +167,8 @@ def main():
         parser.error(str(error))
     if not port:
         parser.error("--service needs the same explicit port across both starts")
+    if not args.site:
+        parser.error("--site is required for the interrupted URL show")
     if not args.service_entry.is_file():
         parser.error("build the demonstration service first")
     service = None

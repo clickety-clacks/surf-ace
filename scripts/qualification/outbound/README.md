@@ -1,14 +1,15 @@
-# Surf Ace outbound demonstration proof
+# Surf Ace outbound product qualification
 
-Use the assembled `demo/outbound` demonstration with a fresh PostgreSQL database,
-separate display state directories and the standalone `surf-ace` binary. The
+Use the assembled outbound product with a fresh disposable PostgreSQL store
+and witness, separate display state directories and the shipped `surf-ace`
+binary. Use packaged builds for release qualification. The
 driver requires Python 3.10 or newer. The separate service replay exercise
 uses Node 22 or newer.
 
 ## Prepare the run
 
 1. Record the assembled source commit and the build/revision of every executable.
-   Build the binary with `cargo build --locked --manifest-path demo/cli/Cargo.toml`.
+   Build the binary with `cargo build --locked --manifest-path packages/cli/Cargo.toml`.
    Follow the service, desktop and Apple READMEs to build and launch those
    components. Use the same test service WebSocket URL throughout.
 2. Use a disposable PostgreSQL instance with a store and its witness
@@ -17,7 +18,7 @@ uses Node 22 or newer.
    the built service with the trace launcher in the reuse section below.
    Keep a separate ordered output stream for each display. Follow the
    platform README to export its JSON payloads without reordering them.
-3. Set `SURF_ACE_DEMO_URL` and a distinct, empty `SURF_ACE_DEMO_STATE` for each
+3. Set `SURF_ACE_URL` and a distinct, empty `SURF_ACE_STATE` for each
    desktop. Use two independent Electron instances and a freshly installed
    iPad simulator app with the same test URL in settings. Start continuous
    recordings of both desktop outputs and Simulator before joining. Start the clients together from fresh state with one
@@ -29,7 +30,7 @@ uses Node 22 or newer.
    can reach. The fixture prints its actual port in `siteReady`.
 
 ```sh
-proof=$PWD/demo/proof
+proof=$PWD/scripts/qualification/outbound
 run=$(mktemp -d)
 python3 "$proof/fixtures.py" pdf "$run/reading.pdf"
 python3 "$proof/fixtures.py" serve --pdf "$run/reading.pdf" >"$run/site.jsonl" &
@@ -50,12 +51,12 @@ ordinary PDF as `--pdf` or generate a longer fixture with `--pages`.
 
 ```sh
 python3 "$proof/drive.py" \
-  --cli "$PWD/demo/cli/target/debug/surf-ace" \
+  --cli "$PWD/packages/cli/target/debug/surf-ace" \
   --service "$test_service_url" --site "$test_fixture_origin" \
   --pdf "$run/reading.pdf" --evidence "$run/cli" --review-screens
 ```
 
-The default is two Electron desktops plus the iPad simulator. `--displays 2` is useful for
+The default is two Electron desktops plus an iPad app, using Simulator for isolated development. `--displays 2` is useful for
 development on two displays. The CLI takes its assignments from the
 directory. The runner lists and attempts captures before writes, opens
 and splits concurrently on all installations, shows distinguishable
@@ -78,8 +79,9 @@ navigation, resize, cover and rotation checks after that sequence.
 
 ## Check a service interruption during a real command
 
-Build the adjacent demonstration service with
-`npm --prefix demo/service ci` and `npm --prefix demo/service run build`.
+Build the product service with `pnpm --filter @surf-ace/allocator... build`.
+The standard entry is `packages/allocator/dist/main.js`. Supply an alternate
+built or unpacked package entry with `--service-entry`.
 Use the same disposable PostgreSQL store and witness for both starts of
 each fault run. Stop any earlier
 service on the selected test port. Keep the fixture origin running and
@@ -100,7 +102,7 @@ export HOST=127.0.0.1
 # test_service_url includes the chosen test port, such as ws://127.0.0.1:18787/ws
 for boundary in before-dispatch after-receipt; do
   python3 "$proof/restart.py" \
-    --cli "$PWD/demo/cli/target/debug/surf-ace" \
+    --cli "$PWD/packages/cli/target/debug/surf-ace" \
     --service "$test_service_url" --site "$test_fixture_origin" \
     --address a1 --boundary "$boundary" \
     --evidence "$run/$boundary" --review-screens || break
@@ -127,6 +129,60 @@ Keep the recording running over the interruption. Retain a service trace
 covering the initial allocation and the restart in order, including any
 earlier traces if the fault run begins with a populated database.
 
+## Qualify an upgrade across two packaged builds
+
+Use the same directory for display state, the same CLI state root, and the
+same service and witness databases. Put the two versions and evidence
+directories side by side. Transfer managed artifacts by their exact source
+revision. Record the packaged CLI and display build identifiers with each run.
+
+```sh
+python3 "$proof/drive.py" --stage seed --cli "$build_a_cli"   --service "$test_service_url" --state-root "$cli_state" --site "$test_fixture_origin"   --pdf "$run/reading.pdf" --evidence "$run/seed" --review-screens   --annotation-checkpoints "$run/offline-frame.json"
+
+python3 "$proof/drive.py" --stage observe --cli "$build_b_cli"   --service "$test_service_url" --state-root "$cli_state" --evidence "$run/observe"   --baseline "$run/seed/baseline.json" --review-screens
+
+python3 "$proof/drive.py" --stage resume --cli "$build_b_cli"   --service "$test_service_url" --state-root "$cli_state" --evidence "$run/resume"   --baseline "$run/seed/baseline.json"
+```
+
+During seed draw the connected frame on a known entry and press Done. Observe
+its two independent consumer deliveries. The driver acknowledges it for
+reader A only. Stop the test fleet service and draw and save a second frame
+offline. Record the exact observed frame by `windowId`, `paneId`, `entryId`,
+`frameId`, `viewport` and `strokes` in the supplied checkpoint JSON. Attach
+the observation or instrumentation that supplied those values beside the
+screen recording. The driver reads that checkpoint after the prompt.
+Quit normally, replace the build, and open it while the test service is
+still stopped. Record that local saved work and the pending delivery
+survive. Restore the service against its preserved databases. Run observe
+before issuing new content or topology edits. It lists, inspects, reads and
+captures prior entries and compares their identities and geometry. Resume
+checks the two durable cursor positions and exact source and payload
+replay, including the offline frame. `verify-upgrade` runs observe and
+resume consecutively. A seed without annotation checkpoints supports the
+content-only observe stage.
+
+Use `--stage closed-source --annotation-checkpoints FILE --review-screens`
+with an isolated fresh fleet and a previously unenrolled display to prove
+Done followed by close before first claim. The checkpoint carries the
+observed entry, frame, viewport and strokes. The proof requires a durable
+journal source and null historical pane/window IDs. Record the app trace,
+release and append, connected replay and screen evidence. A seeded protocol
+fixture only verifies its own transport or journal boundary.
+
+Use `--stage native --address ADDR --native-app APP --review-screens` on the
+approved appliance setup. It lists supported descriptors on the selected
+pane, launches through the CLI, reconciles the original request and checks
+host and overlay application plus composed capture. Keep the actual device
+focus, input, owner-loss, overlap, resize and capture evidence. A local
+compositor call is supplemental evidence.
+
+Use `--stage competing-fleet --address ADDR --foreign-service URL --site ORIGIN
+--review-screens` with two isolated service/witness pairs containing the
+same address. Stop and restore the original test service at the checkpoints.
+The independent fleet remains available to a fresh CLI context. The saved
+context must report a mismatch, and the independent pane's history must
+stay the same.
+
 ## Replay allocation and reuse through the service
 
 On a **separate empty store and witness pair**, start the service with the trace
@@ -134,13 +190,13 @@ launcher and run the replay with synthetic display traces enabled:
 
 ```sh
 DATABASE_URL="$replay_database_url" WITNESS_DATABASE_URL="$replay_witness_url" \
-  HOST=127.0.0.1 PORT="$replay_port" node "$proof/launch-fault-service.mjs" "$PWD/demo/service/dist/server.js" \
+  HOST=127.0.0.1 PORT="$replay_port" node "$proof/launch-fault-service.mjs" "$PWD/packages/allocator/dist/main.js" \
   >"$run/replay-service.jsonl" 2>&1 &
 replay_service_pid=$!
 # Use the matching ws:// loopback URL after its listening event.
 SURF_ACE_PROOF_BADGE_DIR="$run/replay-displays" \
   node "$proof/replay.mjs" "$separate_test_service_url" \
-  "$PWD/demo/cli/target/debug/surf-ace" "$run/replay-agent" >"$run/replay.jsonl"
+  "$PWD/packages/cli/target/debug/surf-ace" "$run/replay-agent" >"$run/replay.jsonl"
 
 python3 "$proof/exercise-causal-trace.py" --service "$run/replay-service.jsonl" \
   --badges "$run"/replay-displays/*.jsonl
@@ -211,9 +267,9 @@ receipt of the same exchange. Missing edges, a late old repaint or an
 early replacement paint fail the check even when the final badges
 look correct. Run independent fleets in separate reports.
 
-The selected iPad target is Simulator. Record application behavior there
-as simulator evidence. Physical iPad, Pencil, physical rotation and real
-Wi-Fi switching belong to the later hardware build.
+Identify which Apple observations came from Simulator and which came
+from the actual device. Record Pencil, physical rotation and real Wi-Fi
+switching on the applicable device.
 
 | Remaining physical or instrumented exercise | Evidence to retain |
 | --- | --- |
@@ -223,6 +279,22 @@ Wi-Fi switching belong to the later hardware build.
 | Authority and stale owners | With isolated stores, try concurrent service instances, same-store replacement and a fresh independent fleet. Repeat with clock changes or a colliding candidate, restored copy and rolled-back state using approved test instrumentation. Keep uncertain names off-screen until reconciled. |
 | Ordinary content and capture | Verify top-level framing-protected page, interaction, PDF text and matching captures through covering, resizing and rotation. Record read/transfer duration, memory and idle CPU alongside reference-build observations under the same conditions. |
 | Outbound-only path | Record packaged-app listener bindings during local-resource and compositor use, where applicable. Demonstrate that remote CLI control flows through the service and that local resources are loopback-only if HTTP is used. |
+
+Inspect listener bindings with the approved OS tooling while the packaged
+app is displaying local content. Record application-owned TCP listeners and
+Unix sockets alongside the service trace. On Linux use the app processes'
+`ss -lntp` and `ss -lxnp` rows. On Apple save the corresponding approved
+process/socket observations. The display control route is the one outbound
+service session; a needed HTTP viewer listener stays on loopback.
+
+In the service component exercise, distinguish a blocked store operation
+while confirmed routing still has authority from loss of store/witness
+ownership. Use its documented isolated database mutation checkpoints and
+save the exact SQL lock/release and service traces. Compare the public
+CLI on an unaffected pane while allocation or journal work is pending and
+verify the stored state after restart. Use the trace pipeline here to
+correlate screen badges and test capture identities; the store's protocol
+fixture is service evidence.
 
 Preserve the source revisions, build commands, launch settings with private
 details removed, the CLI transcript, JSONL traces, screen recordings,

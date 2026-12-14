@@ -21,9 +21,7 @@ const controllerId = randomUUID();
 const execute = promisify(execFile);
 
 async function cli(...args) {
-  const execution = await execute(cliPath, args, {
-    env: { ...process.env, SURF_ACE_DEMO_URL: url, SURF_ACE_DEMO_STATE: cliState },
-  }).catch((error) => {
+  const execution = await execute(cliPath, ["--service", url, "--state-root", cliState, ...args]).catch((error) => {
     if (error.stdout) return error;
     throw error;
   });
@@ -78,7 +76,13 @@ async function connect(label, hello, handle = () => assert.fail('Unexpected forw
       send({ v: 1, id, type, ...body });
     });
   };
-  const welcome = await request('hello', hello);
+  const welcome = await request('hello', {
+    fleetId: null,
+    build: { version: 'fixture', commit: 'fixture', platform: 'linux' },
+    capabilities: { actions: hello.role === 'display' ? ['show'] : [], contentKinds: ['url'],
+      annotations: [], binaryParts: true },
+    ...hello,
+  });
   assert.equal(welcome.type, 'welcome');
   enrollment = welcome;
   return {
@@ -101,8 +105,9 @@ const display = (label, welcome, onForward) =>
 
 const inventory = (revision, refs, releases = []) => ({
   revision,
-  windows: refs.map((ref) => ({ ref, panes: [{ ref: `${ref}-pane` }] })),
-  releases: releases.map((ref) => ({ ref })),
+  windows: refs.map((ref) => ({ ref, assignment: null,
+    panes: [{ ref: String(Number(ref) + 1), assignment: null }] })),
+  releases: releases.map((ref) => ({ ref, assignment: null })),
 });
 
 async function assign(peer, board) {
@@ -156,7 +161,7 @@ try {
   const initial = await directory(agent);
   assert.deepEqual(initial.windows, [], 'use a dedicated empty test fleet');
   let old = await display('original display');
-  const first = inventory(1, ['window']);
+  const first = inventory(1, ['1']);
   const [before] = await assign(old, first);
   assert.equal((await directory(agent)).windows.length, 0, 'unconfirmed allocation became routable');
 
@@ -226,7 +231,7 @@ try {
   old = await display('original display close', originalEnrollment);
   assert.deepEqual(await assign(old, first), [before]);
   await confirm(old, 1);
-  const close = inventory(2, [], ['window', 'window-pane']);
+  const close = inventory(2, [], ['1', '2']);
   old.badge(2, []);
   assert.deepEqual(await assign(old, close), []);
   await confirm(old, 2);
