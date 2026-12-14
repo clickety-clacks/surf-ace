@@ -6929,6 +6929,17 @@ extension SurfAceRuntime {
         }
     }
 
+    func reserveOutboundAnnotationOrigin(eventId: String, source: SurfAceOutboundJournalOrigin,
+                                         binding: SurfAceFleetBinding) async throws -> SurfAceOutboundJournalOrigin {
+        let adapter = try ensureLocklessAdapter()
+        return try await adapter.outboundEdit { state in
+            guard var outbound = state.outbound else { throw SurfAceFleetError("offline", "Display is restoring") }
+            let prepared = try outbound.prepareAnnotationOrigin(eventId: eventId, origin: source, binding: binding)
+            state.outbound = outbound
+            return prepared
+        }
+    }
+
     func recordOutboundAnnotationAcceptance(eventId: String, kind: String) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in

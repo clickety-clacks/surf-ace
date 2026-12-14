@@ -84,7 +84,7 @@ final class SurfAceFleetSession {
 
     private func appendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
         async throws -> OutboundAnnotationCursor {
-        guard socket === connection, let runtime, binding != nil,
+        guard socket === connection, let runtime, let binding,
               confirmed == runtime.outboundInventoryRevision else {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
         }
@@ -98,6 +98,12 @@ final class SurfAceFleetSession {
             let blob = try await socket.offerFile(file, mediaType: "image/png")
             record.frame?.image.transferId = blob.transferId.uuidString.lowercased()
         }
+        guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
+            throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
+        }
+        let origin = try await runtime.reserveOutboundAnnotationOrigin(
+            eventId: record.sourceEventId, source: SurfAceOutboundJournalOrigin(record.source), binding: binding)
+        record.source = origin.wire
         guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
         }
@@ -251,8 +257,8 @@ final class SurfAceFleetSession {
                 }
                 if socket === connection, !Task.isCancelled {
                     await runtime.holdOutboundNames()
+                    runtime.setOutboundAnnotationSession(nil)
                     runtime.reportOutboundConnection(.disconnected, error: refusal.message)
-                    await socket.close()
                 }
                 return
             } catch where (error as? SurfAceFleetError)?.code == "service_unavailable" || error is CocoaError {
