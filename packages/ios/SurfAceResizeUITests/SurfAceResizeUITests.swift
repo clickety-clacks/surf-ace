@@ -60,6 +60,37 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
+    func testOutboundOfflineNewWindowAndDone() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15))
+        app.typeKey("n", modifierFlags: .command)
+        attachRecoveryScreenshot("Local New Window before fleet recovery")
+
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        done.tap()
+        let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertTrue(saved.label.contains("Saved on device"))
+        attachRecoveryScreenshot("Offline Done on the newly created window")
+    }
+
+    @MainActor
+    private func attachRecoveryScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
     func testSupported240PaneKeepsChromeHitRegionsInsideItsTile() throws {
         try preparePopoutWithoutVoiceOver()
         let app = XCUIApplication()
