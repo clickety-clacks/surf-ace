@@ -271,7 +271,11 @@ productExercise: try {
     await mouse("mouseReleased", drawX + 64, drawY + 38, 0);
     await until(() => initialEval("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
     await initialEval(`${drawingButton}.click()`);
-    await until(() => call("read", label), ({ annotation }) => annotation?.delivery === "delivered");
+    const originalDrawing = await until(async () => {
+      const { annotation, entryId } = await call("read", label);
+      if (annotation?.delivery !== "delivered") return;
+      return (await localState()).windows[0].tree.drawings?.[entryId];
+    }, Boolean);
     await initialEval('document.querySelector("#open").click()');
     initialChrome.socket.close();
     await until(() => call("list"), ({ windows }) => windows?.length === 2 && windows.every(({ online }) => online));
@@ -295,15 +299,15 @@ productExercise: try {
         if (stdout.includes("X=48\n")) return id;
       }
     }, Boolean);
-    const chrome = await until(async () => {
-      const targets = await targetList();
+    const findChrome = (expression) => until(async () => {
+      const targets = await targetList().catch(() => []);
       for (const target of targets.filter(({ url }) => url.endsWith("/chrome.html"))) {
         const view = await debugTarget(({ id }) => id === target.id);
-        const source = await evaluate(view.socket, 'document.querySelector(".pane input")?.value');
-        if (source === siteUrl) return view;
+        if (await evaluate(view.socket, expression)) return view;
         view.socket.close();
       }
     }, Boolean);
+    const chrome = await findChrome(`document.querySelector(".pane input")?.value === ${JSON.stringify(siteUrl)}`);
     const press = async (paneIndex, label) => {
       await evaluate(chrome.socket, `Array.from(document.querySelectorAll(".pane"))[${paneIndex}]
         ?.querySelector('button[aria-label="${label}"]')?.click()`);
@@ -358,7 +362,9 @@ productExercise: try {
     const assignments = repaired.names.find(({ ref }) => ref === newWindow.ref);
     const newPaneName = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[1].ref);
     const historicalPane = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[0].ref);
-    const retainedDrawing = await call("read", `${assignments.windowLabel}${historicalPane.paneLabel}`);
+    const historicalAddress = `${assignments.windowLabel}${historicalPane.paneLabel}`;
+    const splitAddress = `${assignments.windowLabel}${newPaneName.paneLabel}`;
+    const retainedDrawing = await call("read", historicalAddress);
     assert.deepEqual(retainedDrawing.annotation, { saved: true, delivery: "delivered" });
     assert.notEqual(assignments.windowId, first.windowId);
     assert((await targetList()).some(({ id }) => id === browser.target.id));
@@ -381,16 +387,66 @@ productExercise: try {
     assert.deepEqual(received.map(({ sourceSequence }) => sourceSequence), ["1", "2", "3", "4"]);
     assert.deepEqual(received.slice(0, 2).map(({ sourceEventId }) => sourceEventId), offline.map(({ sourceEventId }) => sourceEventId));
     assert.equal(received[1].frame.frameId, offline[1].frame.frameId);
+    const retainedReceipt = (state) => state.annotations.windows
+      .find(({ windowRef }) => windowRef === initial.ref)?.receipts
+      ?.find(({ sourceEventId }) => sourceEventId === originalDrawing.eventId);
+    const beforeRestart = await until(localState, (state) => state.annotations.windows
+      .find(({ windowRef }) => windowRef === newWindow.ref)?.receipts
+      ?.some(({ sourceEventId }) => sourceEventId === received.at(-1).sourceEventId));
+    const originalReceipt = retainedReceipt(beforeRestart);
+    assert(originalReceipt, "Recovered content keeps its prior delivery receipt");
+    assert(beforeRestart.windows.find(({ ref }) => ref === newWindow.ref).historicalRefs.includes(initial.ref));
+
+    chrome.socket.close();
+    browser.socket.close();
+    await stop(desktop);
+    desktop = launch(buildB, "desktop-repaired-relaunched.log");
+    await until(() => call("list"), ({ windows }) => windows?.some((window) =>
+      window.online && window.windowId === assignments.windowId &&
+      window.panes.some(({ paneId }) => paneId === historicalPane.paneId)));
+    const relaunched = await call("read", historicalAddress);
+    assert.equal(relaunched.entryId, retainedDrawing.entryId);
+    assert.deepEqual(relaunched.annotation, retainedDrawing.annotation);
+    assert.deepEqual(retainedReceipt(await localState()), originalReceipt);
+    await screenshot("historical-drawing-relaunched.png", ["206c9e", "f2654c"], historicalAddress, "--include-drawings");
+
+    const relaunchedChrome = await findChrome(`Array.from(document.querySelectorAll(".pane .badge")).some(
+      (badge) => badge.textContent === ${JSON.stringify(historicalAddress)})`);
+    async function closeLocalPane(address) {
+      return evaluate(relaunchedChrome.socket, `(() => {
+        const pane = Array.from(document.querySelectorAll(".pane")).find(
+          (row) => row.querySelector(".badge")?.textContent === ${JSON.stringify(address)});
+        const button = pane?.querySelector('button[aria-label="Close pane"]');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`);
+    }
+    assert(await closeLocalPane(splitAddress));
+    await until(() => call("list"), ({ windows }) => windows?.some((window) =>
+      window.online && window.windowId === assignments.windowId && window.panes.length === 1));
+    assert.deepEqual((await call("read", historicalAddress)).annotation, retainedDrawing.annotation);
+    assert.deepEqual(retainedReceipt(await localState()), originalReceipt);
+    assert(await closeLocalPane(historicalAddress));
+    await until(() => call("list"), ({ windows }) => windows?.length === 1 &&
+      !windows.some(({ windowId }) => windowId === assignments.windowId));
+    const closed = await until(localState, (state) => state.confirmed === state.revision &&
+      !state.windows.some(({ ref }) => ref === newWindow.ref));
+    assert.equal(retainedReceipt(closed), undefined);
+    assert(!closed.annotations.windows.some(({ windowRef }) => windowRef === initial.ref || windowRef === newWindow.ref));
+    relaunchedChrome.socket.close();
+
     await writeFile(join(out, "retired-parent-journal.jsonl"), journal.map((record) => JSON.stringify(record)).join("\n") + "\n");
     await writeFile(join(out, "retired-parent-ui.json"), JSON.stringify({
       priorRef: initial.ref, priorWindowId: first.windowId, repairedRef: newWindow.ref,
       repairedWindowId: assignments.windowId, repairedPaneId: newPaneName.paneId,
       liveForm: "Offline form draft", sameBrowser: true, sameDrawingCanvas: true,
-      historicalDrawing: retainedDrawing.annotation.delivery,
+      historicalDrawing: {
+        eventId: originalDrawing.eventId, cursor: originalReceipt.cursor, deliveryAfterRelaunch: relaunched.annotation.delivery,
+        keptAfterSiblingClose: true, retiredAfterFinalLocalClose: true,
+      },
     }, null, 2));
-    chrome.socket.close();
-    browser.socket.close();
-    console.log("Restored retired window kept the real browser form and open drawing canvas. The public journal recorded both completed frames under the repaired parent and pane, preserving the offline event IDs and order.");
+    console.log("The repaired window kept the live form and draft. The historical receipt and drawing pixels survived a real relaunch and sibling close, then the final local close drained both local streams.");
     break productExercise;
   }
 
