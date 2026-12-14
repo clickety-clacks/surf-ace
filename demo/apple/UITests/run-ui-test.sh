@@ -20,6 +20,7 @@ esac
 
 # The copy must stay beside the original so XCTest can resolve __TESTROOT__.
 products=$(cd "$(dirname "$test_run")" && pwd)
+derived_data=$(cd "$products/../.." && pwd)
 temporary=$(mktemp "$products/window-test.XXXXXX")
 configured="$temporary.xctestrun"
 results=$(mktemp -d "$products/window-test-results.XXXXXX")
@@ -44,6 +45,7 @@ PY
 
 xcodebuild test-without-building -xctestrun "$configured" \
     -destination "platform=iOS Simulator,id=$simulator" \
+    -derivedDataPath "$derived_data" \
     -parallel-testing-enabled NO \
     -resultBundlePath "$results/Run.xcresult" \
     -only-testing:"SurfAceDemoUITests/DisplayUITests/$method"
