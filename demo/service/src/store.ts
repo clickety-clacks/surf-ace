@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Client } from 'pg';
 import { type Inventory, ProtocolError } from './protocol.js';
+import { lockWriter, type StoreHead, Witness } from './witness.js';
 
 const schema = `
   CREATE SEQUENCE IF NOT EXISTS installation_ids;
@@ -9,6 +10,7 @@ const schema = `
   CREATE TABLE IF NOT EXISTS fleet (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     id uuid NOT NULL,
+    continuity_head uuid,
     allocation_revision bigint NOT NULL DEFAULT 1,
     directory_revision bigint NOT NULL DEFAULT 1
   );
@@ -104,41 +106,43 @@ function windows(rows: ObjectRow[], publishedOnly: boolean): RowWindow[] {
 
 export class Store {
   private readonly db: Client;
+  private readonly witness: Witness;
+  private head?: StoreHead;
   fleetId = '';
 
-  constructor(connectionString: string, onLost: (error: Error) => void) {
+  constructor(connectionString: string, witnessURL: string, private readonly onLost: (error: Error) => void) {
     this.db = new Client({ connectionString, keepAlive: true });
     this.db.on('error', onLost);
+    this.witness = new Witness(witnessURL, onLost);
   }
 
   async start(): Promise<Snapshot> {
     await this.db.connect();
-    // The connection holding writer ownership is also the only connection
-    // allowed to change allocations. Losing it removes both capabilities.
-    const lock = await this.db.query<{ acquired: boolean }>(
-      'SELECT pg_try_advisory_lock(1396786245, 1) AS acquired',
-    );
-    if (!lock.rows[0].acquired) {
-      throw new Error('This database already has an active demo fleet writer');
-    }
-    return this.transaction(async () => {
-      await this.db.query(schema);
-      await this.db.query('INSERT INTO fleet (id) VALUES ($1) ON CONFLICT DO NOTHING', [randomUUID()]);
-      const fleet = await this.db.query<{ id: string }>('SELECT id FROM fleet');
-      this.fleetId = fleet.rows[0].id;
-      await this.bumpDirectory();
+    await lockWriter(this.db, 'database');
+    await this.db.query(schema);
+    const fleet = await this.db.query<StoreHead>('SELECT id AS "fleetId", continuity_head AS head FROM fleet');
+    this.head = fleet.rows[0];
+    await this.witness.start(this.head);
+    this.fleetId = this.head?.fleetId ?? randomUUID();
+    return this.transaction(async markChanged => {
+      if (!this.head) await this.db.query('INSERT INTO fleet (id) VALUES ($1)', [this.fleetId]);
+      await this.advanceDirectory();
+      markChanged();
       return this.snapshot();
     });
   }
 
   async close(): Promise<void> {
-    await this.db.end();
+    await Promise.all([this.db.end(), this.witness.close()]);
   }
 
   async enroll(saved: string | null): Promise<string> {
     if (saved === null) {
-      const result = await this.db.query<{ id: string }>('INSERT INTO installations DEFAULT VALUES RETURNING id');
-      return result.rows[0].id;
+      return this.transaction(async markChanged => {
+        const result = await this.db.query<{ id: string }>('INSERT INTO installations DEFAULT VALUES RETURNING id');
+        markChanged();
+        return result.rows[0].id;
+      });
     }
     const result = await this.db.query<{ id: string }>('SELECT id FROM installations WHERE id::text = $1', [saved]);
     if (result.rowCount === 0) {
@@ -147,21 +151,44 @@ export class Store {
     return result.rows[0].id;
   }
 
-  // The service serializes these operations, including the post-commit update
-  // of the in-memory directory. Route lookup never waits on this connection.
-  private async transaction<T>(operation: () => Promise<T>): Promise<T> {
+  // Membership operations run in order. No changed assignment leaves the
+  // service until both the primary commit and its external witness are durable.
+  private async transaction<T>(operation: (markChanged: () => void) => Promise<T>): Promise<T> {
     await this.db.query('BEGIN');
+    let changed = false;
+    let attemptingWitness = false;
     try {
-      const result = await operation();
+      const result = await operation(() => { changed = true; });
+      if (!changed) {
+        await this.db.query('COMMIT');
+        return result;
+      }
+      const next = { fleetId: this.fleetId, head: randomUUID() };
+      await this.db.query('UPDATE fleet SET continuity_head = $1', [next.head]);
+      attemptingWitness = true;
+      await this.witness.prepare(this.head, next);
       await this.db.query('COMMIT');
+      await this.witness.accept(next);
+      this.head = next;
       return result;
     } catch (error) {
+      if (attemptingWitness) {
+        this.onLost(error instanceof Error ? error : new Error(String(error)));
+      }
       await this.db.query('ROLLBACK').catch(() => {});
       throw error;
     }
   }
 
   async bumpDirectory(): Promise<number> {
+    return this.transaction(async markChanged => {
+      const revision = await this.advanceDirectory();
+      markChanged();
+      return revision;
+    });
+  }
+
+  private async advanceDirectory(): Promise<number> {
     const result = await this.db.query<Revisions>(
       'UPDATE fleet SET directory_revision = directory_revision + 1 RETURNING directory_revision',
     );
@@ -209,7 +236,7 @@ export class Store {
   }
 
   async announce(installation: string, inventory: Inventory) {
-    return this.transaction(async () => {
+    return this.transaction(async markChanged => {
       const saved = await this.savedInventory(installation);
       if (saved && inventory.revision < saved.revision) {
         throw new ProtocolError('stale_inventory', 'A newer inventory has already been accepted');
@@ -273,7 +300,8 @@ export class Store {
         }
         await this.db.query('UPDATE installations SET inventory = $2 WHERE id = $1', [installation, JSON.stringify(inventory)]);
         await this.db.query('UPDATE fleet SET allocation_revision = allocation_revision + 1');
-        if (directoryChanged) await this.bumpDirectory();
+        if (directoryChanged) await this.advanceDirectory();
+        markChanged();
       }
 
       const snapshot = await this.snapshot();
@@ -295,7 +323,7 @@ export class Store {
   }
 
   async confirm(installation: string, revision: number, presenceChanged: boolean) {
-    return this.transaction(async () => {
+    return this.transaction(async markChanged => {
       const inventory = await this.savedInventory(installation);
       if (!inventory || inventory.revision !== revision) {
         throw new ProtocolError('stale_inventory', 'Only the current inventory can be confirmed');
@@ -307,7 +335,10 @@ export class Store {
         [installation, refs],
       );
       const changed = presenceChanged || result.rowCount !== 0;
-      if (changed) await this.bumpDirectory();
+      if (changed) {
+        await this.advanceDirectory();
+        markChanged();
+      }
       return { changed, snapshot: await this.snapshot() };
     });
   }

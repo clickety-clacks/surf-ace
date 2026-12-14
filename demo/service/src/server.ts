@@ -17,10 +17,15 @@ type Session = {
   writes: Promise<void>;
   heartbeat: 'idle' | 'writing' | 'waiting';
 };
-type Exchange = { agent: Session; display: Session; request: Wire };
+type Exchange = {
+  display: Session;
+  controllerId: string;
+  requestId: string;
+} & ({ kind: 'relay'; agent: Session; callerId: string } | { kind: 'mutation'; key: string });
 type DirectoryPane = { installation: string; window: string; windowGeneration: number; paneGeneration: number };
 
 const fragmentSize = 64 * 1024;
+const mutations = new Set(['show', 'open', 'split', 'close']);
 
 function trace(fields: Fields): void {
   process.stderr.write(JSON.stringify(fields) + '\n');
@@ -44,7 +49,10 @@ function send(session: Session, fields: Fields): void {
 }
 
 const databaseURL = process.env.DATABASE_URL;
-if (!databaseURL) throw new Error('Set DATABASE_URL to the demonstration PostgreSQL database');
+const witnessURL = process.env.WITNESS_DATABASE_URL;
+if (!databaseURL || !witnessURL) {
+  throw new Error('Set DATABASE_URL and WITNESS_DATABASE_URL to separate demonstration databases');
+}
 
 const http = createServer((_request, response) => response.writeHead(404).end());
 const sockets = new WebSocketServer({
@@ -57,6 +65,7 @@ const sockets = new WebSocketServer({
 const routes = new Map<string, Session>();
 const sessions = new Set<Session>();
 const exchanges = new Map<string, Exchange>();
+const pendingMutations = new Set<string>();
 let directoryRevision = 1;
 let windows: Window[] = [];
 let panes = new Map<string, DirectoryPane>();
@@ -65,7 +74,7 @@ let stopping = false;
 let bonjour: Bonjour | undefined;
 let heartbeat: NodeJS.Timeout | undefined;
 
-const store = new Store(databaseURL, error => {
+const store = new Store(databaseURL, witnessURL, error => {
   trace({ type: 'serviceError', message: error.message });
   process.exitCode = 1;
   void stop();
@@ -133,10 +142,16 @@ function ordered(operation: () => Promise<void>): Promise<void> {
 
 function discardExchanges(session: Session): void {
   for (const [id, exchange] of exchanges) {
+    if (exchange.kind === 'mutation') {
+      if (exchange.display === session) {
+        pendingMutations.delete(exchange.key);
+        exchanges.delete(id);
+      }
+      continue;
+    }
     if (exchange.agent === session || exchange.display === session) {
       exchanges.delete(id);
-      // The display may already have committed. End the caller's transport
-      // so it reconciles the saved request through status.
+      // A relay awaiting a display result must reconcile after transport loss.
       if (exchange.display === session) exchange.agent.socket.terminate();
     }
   }
@@ -202,10 +217,11 @@ async function displayMessage(session: Session, message: Wire): Promise<void> {
 }
 
 function forward(agent: Session, message: Wire): void {
-  if (message.controllerId !== agent.controller) {
+  const controllerId = string(message.controllerId);
+  if (controllerId !== agent.controller) {
     throw new ProtocolError('invalid_message', 'Controller does not match this session');
   }
-  string(message.requestId);
+  const requestId = string(message.requestId);
   const address = target(message.target);
   if (address.fleetId !== store.fleetId) {
     throw new ProtocolError('stale_target', 'Target is from another fleet');
@@ -222,19 +238,38 @@ function forward(agent: Session, message: Wire): void {
     throw new ProtocolError('offline', 'The owning display is offline');
   }
 
+  const key = JSON.stringify([address, controllerId, requestId]);
+  const mutation = message.type === 'invoke' && typeof message.action === 'string' && mutations.has(message.action);
+  if ((mutation || message.type === 'status') && pendingMutations.has(key)) {
+    reply(agent, message, 'result', { controllerId, requestId, state: 'pending' });
+    return;
+  }
+
   const id = randomUUID();
-  exchanges.set(id, { agent, display, request: message });
+  if (mutation) {
+    pendingMutations.add(key);
+    exchanges.set(id, { kind: 'mutation', display, controllerId, requestId, key });
+  } else {
+    exchanges.set(id, { kind: 'relay', display, controllerId, requestId, agent, callerId: message.id });
+  }
   send(display, { ...message, id });
+  // A mutation result from the service records the transport handoff. Read
+  // the display's eventual command outcome through status.
+  if (mutation) reply(agent, message, 'result', { controllerId, requestId, state: 'pending' });
 }
 
 function result(display: Session, message: Wire): void {
   const exchange = exchanges.get(message.id);
   if (!exchange || exchange.display !== display) return;
-  if (exchange.request.controllerId !== message.controllerId || exchange.request.requestId !== message.requestId) {
+  if (exchange.controllerId !== message.controllerId || exchange.requestId !== message.requestId) {
     throw new ProtocolError('invalid_message', 'Result does not match the forwarded request');
   }
   exchanges.delete(message.id);
-  send(exchange.agent, { ...message, id: exchange.request.id });
+  if (exchange.kind === 'mutation') {
+    pendingMutations.delete(exchange.key);
+  } else {
+    send(exchange.agent, { ...message, id: exchange.callerId });
+  }
 }
 
 async function receive(session: Session, data: string): Promise<void> {

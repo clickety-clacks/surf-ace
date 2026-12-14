@@ -9,22 +9,34 @@ import { Client } from 'pg';
 import WebSocket from 'ws';
 
 const DATABASE_URL = process.env.DATABASE_URL;
+const WITNESS_DATABASE_URL = process.env.WITNESS_DATABASE_URL;
 const SECOND_DATABASE_URL = process.env.SECOND_DATABASE_URL;
-assert(DATABASE_URL && SECOND_DATABASE_URL && DATABASE_URL !== SECOND_DATABASE_URL,
-  'Set DATABASE_URL and SECOND_DATABASE_URL to two distinct disposable PostgreSQL databases');
+const SECOND_WITNESS_DATABASE_URL = process.env.SECOND_WITNESS_DATABASE_URL;
+const STALE_DATABASE_URL = process.env.STALE_DATABASE_URL;
+const databases = [DATABASE_URL, WITNESS_DATABASE_URL, SECOND_DATABASE_URL, SECOND_WITNESS_DATABASE_URL, STALE_DATABASE_URL];
+assert(databases.every(Boolean) && new Set(databases).size === databases.length,
+  'Set the five distinct disposable PostgreSQL database URLs shown in the README');
 
 const services = [];
 const peers = [];
 const traces = [];
 let serviceCount = 0;
 
-function launch(database, port = 0) {
+function launch(database, witness) {
   const run = ++serviceCount;
   const databaseURL = new URL(database);
   const applicationName = 'surf-ace-exercise-' + process.pid + '-' + run;
   databaseURL.searchParams.set('application_name', applicationName);
+  const witnessURL = new URL(witness);
+  witnessURL.searchParams.set('application_name', applicationName + '-witness');
   const child = spawn(process.execPath, ['dist/server.js'], {
-    env: { ...process.env, DATABASE_URL: databaseURL.toString(), HOST: '127.0.0.1', PORT: String(port) },
+    env: {
+      ...process.env,
+      DATABASE_URL: databaseURL.toString(),
+      WITNESS_DATABASE_URL: witnessURL.toString(),
+      HOST: '127.0.0.1',
+      PORT: '0',
+    },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   const exited = once(child, 'exit');
@@ -221,12 +233,22 @@ async function until(predicate) {
   while (!await predicate()) await delay(10);
 }
 
+async function copyDatabase(source, destination) {
+  const dump = spawn('pg_dump', ['--no-owner', '--no-privileges', '--dbname', source],
+    { stdio: ['ignore', 'pipe', 'inherit'] });
+  const restore = spawn('psql', ['-X', '--set', 'ON_ERROR_STOP=1', '--dbname', destination],
+    { stdio: ['pipe', 'ignore', 'inherit'] });
+  dump.stdout.pipe(restore.stdin);
+  const results = await Promise.all([once(dump, 'exit'), once(restore, 'exit')]);
+  assert.deepEqual(results, [[0, null], [0, null]]);
+}
+
 const largePayload = Buffer.alloc(4 * 1024 * 1024, 0x53).toString('base64');
 const db = new Client({ connectionString: DATABASE_URL, application_name: 'demo-exercise' });
 try {
   await db.connect();
-  const first = await launch(DATABASE_URL).ready;
-  const contender = launch(DATABASE_URL);
+  const first = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  const contender = launch(DATABASE_URL, WITNESS_DATABASE_URL);
   assert.deepEqual(await contender.exited, [1, null]);
   assert(!traces.some(event => event.run === contender.run && event.type === 'listening'));
   assert(traces.some(event => event.run === contender.run && event.message.includes('active demo fleet writer')));
@@ -235,6 +257,11 @@ try {
     display(first), display(first), display(first), agent(first, 'reader'),
   ]);
   assert.equal(new Set([a, b, c].map(display => display.welcome.installationId)).size, 3);
+  await copyDatabase(DATABASE_URL, STALE_DATABASE_URL);
+  const copy = launch(STALE_DATABASE_URL, WITNESS_DATABASE_URL);
+  assert.deepEqual(await copy.exited, [1, null]);
+  assert(!traces.some(event => event.run === copy.run && event.type === 'listening'));
+  assert(traces.some(event => event.run === copy.run && event.message?.includes('witness already has an active')));
   const [aNames, bNames, cNames] = await Promise.all([a, b, c].map(display => announce(display, sameLocalRefs)));
   assertUnique([...aNames, ...bNames, ...cNames]);
   assert.deepEqual((await list(reader)).windows, []);
@@ -258,6 +285,15 @@ try {
   });
   const alpha = receipts(a, message => message.type === 'invoke' && message.requestId === 'restart');
   const beta = receipts(b);
+  const respondAlpha = a.peer.onDispatch;
+  let stalled;
+  a.peer.onDispatch = message => {
+    if (message.type === 'invoke' && message.requestId === 'stalled-write') {
+      stalled = message;
+    } else {
+      respondAlpha(message);
+    }
+  };
   const aTarget = destination(first.fleetId, a.welcome.installationId, aNames[0]);
   const bTarget = destination(first.fleetId, b.welcome.installationId, bNames[0]);
   const [one, two, bulk] = await Promise.all([agent(first, 'one'), agent(first, 'two'), agent(first, 'bulk')]);
@@ -274,23 +310,54 @@ try {
     invoke(two, 'two', 'small-control', aTarget, 'inspect'),
   ]);
   const controlMs = performance.now() - controlStarted;
-  assert.equal(expect(show, 'result').state, 'committed');
+  assert.equal(expect(show, 'result').state, 'pending');
   assert.equal(expect(inspect, 'result').state, 'committed');
   bulk.socket.resume();
   assert.equal(expect(await capture, 'result').png, largePayload);
   console.log(JSON.stringify({ type: 'transferVerified', base64Bytes: largePayload.length, controlMs, captureMs: performance.now() - captureStarted }));
+  await until(() => alpha.observed.some(message => message.requestId === 'large-upload'));
   assert.equal(alpha.observed.find(message => message.requestId === 'large-upload').args.data, largePayload);
-  const interrupted = assert.rejects(invoke(one, 'one', 'restart', aTarget, 'show', { kind: 'url', url: 'https://example.com' }), /Transport closed/);
+
+  const status = (peer, requestId, target) => peer.ask('status', { controllerId: 'one', requestId, target });
+  const handoff = expect(await invoke(one, 'one', 'stalled-write', aTarget, 'show', { kind: 'url', url: 'https://example.com' }), 'result');
+  assert.equal(handoff.state, 'pending');
+  assert.equal(handoff.requestId, 'stalled-write');
+  assert.equal(handoff.controllerId, 'one');
+  await until(() => stalled !== undefined);
+  one.socket.close();
+  await one.closed;
+  const resumed = await agent(first, 'one');
+  assert.equal(expect(await status(resumed, 'stalled-write', aTarget), 'result').state, 'pending');
+  assert(!alpha.observed.some(message => message.requestId === 'stalled-write'));
+  respondAlpha(stalled);
+  await until(async () => {
+    const receipt = expect(await status(resumed, 'stalled-write', aTarget), 'result');
+    assert(['pending', 'committed'].includes(receipt.state));
+    return receipt.state === 'committed';
+  });
+  assert.equal(alpha.observed.filter(message => message.requestId === 'stalled-write').length, 1);
+  console.log(JSON.stringify({ type: 'stalledWriteVerified', initial: 'pending', afterCallerExit: 'pending', final: 'committed' }));
+
+  assert.equal(expect(await invoke(resumed, 'one', 'restart', aTarget, 'show',
+    { kind: 'url', url: 'https://example.com' }), 'result').state, 'pending');
   await until(() => alpha.observed.some(message => message.requestId === 'restart'));
   first.child.kill('SIGKILL');
-  await Promise.all([first.exited, interrupted, allocationLost]);
+  await Promise.all([first.exited, allocationLost]);
   await db.query('ROLLBACK');
   const saved = await db.query('SELECT inventory FROM installations WHERE id = $1', [a.welcome.installationId]);
   assert.equal(saved.rows[0].inventory.revision, 1);
   console.log(JSON.stringify({ type: 'interruptionVerified', lostBeforeCommit: 1, forwardedDuringLock: 4, payloadBytes: largePayload.length }));
 
+  // The stale backup is a real dump from before the claims. The legitimate
+  // writer is gone, so the refusal must come from the independent head check.
+  const stale = launch(STALE_DATABASE_URL, WITNESS_DATABASE_URL);
+  assert.deepEqual(await stale.exited, [1, null]);
+  assert(!traces.some(event => event.run === stale.run && event.type === 'listening'));
+  assert(traces.some(event => event.run === stale.run && event.message?.includes('does not match the durable witness')));
+  console.log(JSON.stringify({ type: 'staleRestoreRefused', writerWasStopped: true }));
+
   // Restart restores both confirmed and unconfirmed durable allocations.
-  const second = await launch(DATABASE_URL).ready;
+  const second = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
   assert.equal(second.fleetId, first.fleetId);
   const [aAgain, cAgain, observer] = await Promise.all([
     display(second, a.welcome), display(second, c.welcome), agent(second, 'one'),
@@ -302,7 +369,6 @@ try {
   assert.deepEqual(await announce(cAgain, sameLocalRefs), cNames);
   await Promise.all([confirm(aAgain, 1), confirm(cAgain, 1)]);
   alpha.attach(aAgain.peer);
-  const status = (peer, requestId, target) => peer.ask('status', { controllerId: 'one', requestId, target });
   assert.equal(expect(await status(observer, 'restart', aTarget), 'result').state, 'committed');
   assert.equal(alpha.observed.filter(message => message.requestId === 'restart').length, 1);
 
@@ -342,7 +408,7 @@ try {
   console.log(JSON.stringify({ type: 'reuseVerified', oldPane: releasedWindow.panes[0], replacementPane: reassigned.panes[0] }));
 
   // A new store enrolls independently even if a previous binding is supplied.
-  const other = await launch(SECOND_DATABASE_URL).ready;
+  const other = await launch(SECOND_DATABASE_URL, SECOND_WITNESS_DATABASE_URL).ready;
   assert.notEqual(other.fleetId, second.fleetId);
   const migrant = await display(other, a.welcome);
   const otherNames = await announce(migrant, sameLocalRefs);
@@ -359,12 +425,62 @@ try {
   assert.deepEqual(writer.rows, [{ stopped: true }]);
   await observer.closed;
   assert.deepEqual(await second.exited, [1, null]);
-  const third = await launch(DATABASE_URL).ready;
+  const third = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
   const thirdReader = await agent(third, 'reader');
   const recovered = await list(thirdReader);
   assert.equal(recovered.fleetId, first.fleetId);
   assert.deepEqual(recovered.windows, owners.windows.map(window => ({ ...window, online: false })));
   console.log(JSON.stringify({ type: 'writerLossVerified', recoveredWindows: recovered.windows.length }));
+
+  // Block witness acceptance after the primary commits, with the prepared
+  // head durable in the separate database. Restart must finish that head.
+  const cThird = await display(third, c.welcome);
+  await announce(cThird, sameLocalRefs);
+  await confirm(cThird, 1);
+  const witness = new Client({ connectionString: WITNESS_DATABASE_URL });
+  await witness.connect();
+  const revisedC = inventory(2, sameLocalRefs.windows);
+  try {
+    await witness.query(`
+      CREATE FUNCTION pause_acceptance() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF OLD.prepared_head IS NOT NULL AND NEW.prepared_head IS NULL THEN
+          PERFORM pg_advisory_xact_lock(1396786245, 2);
+        END IF;
+        RETURN NEW;
+      END
+      $$;
+      CREATE TRIGGER pause_acceptance BEFORE UPDATE ON demo_fleet_witness
+        FOR EACH ROW EXECUTE FUNCTION pause_acceptance();
+    `);
+    await witness.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 2)');
+    const lost = assert.rejects(cThird.peer.ask('announce', revisedC), /Transport closed/);
+    const witnessApplication = third.applicationName + '-witness';
+    let blockedPid;
+    await until(async () => {
+      await witness.query('SELECT pg_stat_clear_snapshot()');
+      const blocked = await witness.query(`SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = $1
+        AND wait_event = 'advisory' AND query LIKE '%SET accepted_head%'`, [witnessApplication]);
+      blockedPid = blocked.rows[0]?.pid;
+      return blockedPid !== undefined;
+    });
+    const pin = await witness.query('SELECT accepted_head, prepared_head FROM demo_fleet_witness');
+    const head = await db.query('SELECT continuity_head FROM fleet');
+    assert.equal(pin.rows[0].prepared_head, head.rows[0].continuity_head);
+    assert.notEqual(pin.rows[0].accepted_head, head.rows[0].continuity_head);
+    third.child.kill('SIGKILL');
+    await Promise.all([third.exited, lost]);
+    const stopped = await witness.query('SELECT pg_terminate_backend($1) AS stopped', [blockedPid]);
+    assert.deepEqual(stopped.rows, [{ stopped: true }]);
+    await witness.query('ROLLBACK; DROP TRIGGER pause_acceptance ON demo_fleet_witness; DROP FUNCTION pause_acceptance()');
+  } finally {
+    await witness.end();
+  }
+  const fourth = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  const cFourth = await display(fourth, c.welcome);
+  assert.deepEqual(await announce(cFourth, revisedC), cNames);
+  console.log(JSON.stringify({ type: 'preparedHeadRecovered', revision: 2, allocations: cNames.length }));
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);
