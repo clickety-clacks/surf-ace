@@ -9,6 +9,7 @@ final class DisplayController: UIViewController {
     private var paintSequence = 0
     private var lastTrace: Data?
     private var captureJobs = Set<CommandKey>()
+    private var commandPaintPending = false
     private lazy var link = FleetLink(display: self)
 
     private let statusLabel = UILabel()
@@ -243,9 +244,14 @@ final class DisplayController: UIViewController {
             if let payload { try? FileManager.default.removeItem(at: payload) }
             throw DemoError("Could not save command: \(error.localizedDescription)")
         }
-        // The socket can reply to the durable commit before WebKit or PDFKit renders.
-        DispatchQueue.main.async { [weak self] in self?.paint() }
+        commandPaintPending = true
         return result
+    }
+
+    func presentCommittedCommand() {
+        guard commandPaintPending else { return }
+        commandPaintPending = false
+        DispatchQueue.main.async { [weak self] in self?.paint() }
     }
 
     private func makeEntry(_ arguments: Arguments?, payload: inout URL?) throws -> Entry {

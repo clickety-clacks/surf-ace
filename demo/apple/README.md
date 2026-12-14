@@ -5,9 +5,21 @@ This standalone iPadOS 17+ app is the Apple client for the outbound display demo
 ## Run on an authorized test iPad
 
 1. Start the isolated demonstration fleet service and have its reachable WebSocket URL available. Use the demo service's Bonjour advertisement for automatic discovery on the same network.
-2. In Xcode, select the shared **SurfAceDemo** scheme and the connected test iPad as the run destination. In the target's **Signing & Capabilities** tab select the authorized development team with automatic signing. Keep the demo bundle identifier and leave the team selection out of the shared project.
-3. Run the scheme and open **Surf Ace Demo**. Allow Local Network access when prompted. If Bonjour is unavailable, open **Fleet Settings**, enter the test service URL including `/ws`, and save. A launcher can also supply the hint as `SURF_ACE_DEMO_URL`. Clear the hint field to let the app locate the fleet from its last successful address and Bonjour.
-4. Wait for **Connected** and compare the pane's on-screen address with `surf-ace list`. The **Windows** menu selects an in-app window or adds one. Each pane's menu opens a URL, moves Back or Forward through saved entries, splits the pane, or closes it. Local actions and viewing remain available when the service disconnects.
+2. Pair the test iPad and enable its development mode. In the authorized signing session, use a development team and provisioning profile for the demo identifier. Set `DEMO_TEAM` to the development team ID and use `xcrun devicectl list devices` to get the test iPad identifier for `IPAD_ID`.
+3. From this directory, build, install and launch the demo.
+
+   ```sh
+   xcodebuild -project SurfAceDemo.xcodeproj -scheme SurfAceDemo \
+     -destination 'generic/platform=iOS' -derivedDataPath ./DerivedData \
+     -configuration Debug DEVELOPMENT_TEAM="$DEMO_TEAM" build
+   xcrun devicectl device install app --device "$IPAD_ID" \
+     DerivedData/Build/Products/Debug-iphoneos/SurfAceDemo.app
+   xcrun devicectl device process launch --device "$IPAD_ID" \
+     com.clicketyclacks.surfacedemo.outbound
+   ```
+
+4. Allow Local Network access when prompted. If Bonjour is unavailable, open **Fleet Settings**, enter the test service URL including `/ws`, and save. A launcher can also supply the hint as `SURF_ACE_DEMO_URL`. Clear the hint field to let the app locate the fleet from its last successful address and Bonjour.
+5. Wait for **Connected** and compare the pane's on-screen address with `surf-ace list`. The **Windows** menu selects an in-app window or adds one. Each pane's menu opens a URL, moves Back or Forward through saved entries, splits the pane, or closes it. Local actions and viewing remain available when the service disconnects.
 
 ## Build and run unsigned in Simulator
 

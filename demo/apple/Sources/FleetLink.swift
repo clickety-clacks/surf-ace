@@ -232,6 +232,7 @@ final class FleetLink {
             publish()
         case "invoke", "status":
             if let fields = try display.command(message) { send("result", fields: fields) }
+            display.presentCommittedCommand()
         case "error" where message.id != nil && (message.id == announceID || message.id == confirmID):
             if message.code == "service_unavailable" {
                 display.linkStatus = message.message ?? "Fleet storage is unavailable"

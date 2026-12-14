@@ -91,6 +91,11 @@ struct Receipt: Codable {
     var pngFile: String?
 }
 
+struct ParkedReleases: Codable {
+    let enrollment: Enrollment
+    let releases: [ObjectRef]
+}
+
 struct DisplayState: Codable {
     var revision = 1
     var confirmedRevision: Int?
@@ -101,7 +106,7 @@ struct DisplayState: Codable {
     var selected: String?
     var windows = [DisplayWindow()]
     var releases: [ObjectRef] = []
-    var parkedReleases: [String: [ObjectRef]] = [:]
+    var parkedReleases: [ParkedReleases] = []
     var receipts: [CommandKey: Receipt] = [:]
 
     var inventory: [WindowInventory] {
@@ -129,7 +134,9 @@ struct DisplayState: Codable {
     }
 
     mutating func move(to next: Enrollment?, at location: URL?) {
-        if let enrollment { parkedReleases[enrollment.installationId] = releases }
+        if let enrollment, !releases.isEmpty {
+            parkedReleases.append(ParkedReleases(enrollment: enrollment, releases: releases))
+        }
         enrollment = next
         self.location = location
         ownershipHeld = false
@@ -148,6 +155,7 @@ struct DisplayState: Codable {
         advanceInventory()
         let closedPane = windows[window].panes.remove(at: pane)
         releases.append(ObjectRef(ref: closedPane.ref))
+        supersedeUnpainted(closedPane.entry?.entryId)
         if windows[window].panes.isEmpty {
             let closedWindow = windows.remove(at: window)
             releases.append(ObjectRef(ref: closedWindow.ref))
@@ -158,9 +166,13 @@ struct DisplayState: Codable {
     mutating func changeEntry(window: Int, pane: Int, _ edit: (inout Pane) -> Void) {
         let previous = windows[window].panes[pane].entry?.entryId
         edit(&windows[window].panes[pane])
-        guard let previous, previous != windows[window].panes[pane].entry?.entryId else { return }
+        if previous != windows[window].panes[pane].entry?.entryId { supersedeUnpainted(previous) }
+    }
+
+    private mutating func supersedeUnpainted(_ entryId: String?) {
+        guard let entryId else { return }
         for key in receipts.keys {
-            guard receipts[key]?.result.entryId == previous,
+            guard receipts[key]?.result.entryId == entryId,
                   receipts[key]?.result.state == .committed else { continue }
             receipts[key]?.result.state = .superseded
         }
