@@ -8,8 +8,12 @@ use uuid::Uuid;
 const SERVICE_TYPE: &str = "_surf-ace-demo._tcp.local.";
 
 fn list(state: &Path, hint: Option<&str>, code: i32) -> Value {
+    run(&["list"], state, hint, code)
+}
+
+fn run(args: &[&str], state: &Path, hint: Option<&str>, code: i32) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_surf-ace"));
-    cmd.arg("list")
+    cmd.args(args)
         .env("SURF_ACE_DEMO_STATE", state)
         .env_remove("SURF_ACE_DEMO_URL");
     if let Some(hint) = hint {
@@ -24,21 +28,7 @@ fn receive(socket: &mut tungstenite::WebSocket<std::net::TcpStream>) -> Value {
     serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap()
 }
 
-#[test]
-#[ignore = "requires a disposable network with no other demo Bonjour advertisements"]
-fn discovers_and_finishes_without_a_service() {
-    let temp = tempfile::tempdir().unwrap();
-    let state = temp.path().join("auto");
-    assert_eq!(list(&state, None, 1)["code"], "service_unavailable");
-    eprintln!("Fresh CLI without an advertisement returned service_unavailable");
-
-    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead_url = format!("ws://{}/ws", dead.local_addr().unwrap());
-    drop(dead);
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let service = ServiceDaemon::new().unwrap();
+fn advertise(service: &ServiceDaemon, port: u16) -> String {
     let events = service.monitor().unwrap();
     let name = Uuid::new_v4().to_string();
     let info = ServiceInfo::new(
@@ -57,6 +47,26 @@ fn discovers_and_finishes_without_a_service() {
             break;
         }
     }
+
+    fullname
+}
+
+#[test]
+#[ignore = "requires a disposable network with no other demo Bonjour advertisements"]
+fn discovers_and_finishes_without_a_service() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("auto");
+    assert_eq!(list(&state, None, 1)["code"], "service_unavailable");
+    eprintln!("Fresh CLI without an advertisement returned service_unavailable");
+
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_url = format!("ws://{}/ws", dead.local_addr().unwrap());
+    drop(dead);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let service = ServiceDaemon::new().unwrap();
+    let fullname = advertise(&service, port);
 
     let peer = thread::spawn(move || {
         for stream in listener.incoming().take(2) {
@@ -99,4 +109,34 @@ fn discovers_and_finishes_without_a_service() {
         "service_unavailable"
     );
     eprintln!("Unreachable hint and remembered URL returned service_unavailable");
+
+    let competing = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = ServiceDaemon::new().unwrap();
+    let fullname = advertise(&service, competing.local_addr().unwrap().port());
+    let peer = thread::spawn(move || {
+        for stream in competing.incoming().take(2) {
+            let mut socket = tungstenite::accept(stream.unwrap()).unwrap();
+            let hello = receive(&mut socket);
+            assert_eq!(hello["type"], "hello");
+            socket
+                .send(Message::text(
+                    json!({
+                        "v": 1, "id": hello["id"], "type": "welcome",
+                        "fleetId": "competing", "sessionId": "1",
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+        }
+    });
+    assert_eq!(list(&state, None, 1)["code"], "fleet_mismatch");
+    assert_eq!(
+        run(&["show", "a1", "https://example.com/"], &state, None, 1)["code"],
+        "fleet_mismatch",
+    );
+    peer.join().unwrap();
+    eprintln!("An independent Bonjour fleet received hello only, with no list or invoke");
+    service.unregister(&fullname).unwrap().recv().unwrap();
+    service.shutdown().unwrap();
 }

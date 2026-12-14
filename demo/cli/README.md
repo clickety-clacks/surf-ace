@@ -10,12 +10,14 @@ target/debug/surf-ace --help
 Run against the demo fleet service. The CLI browses for
 `_surf-ace-demo._tcp.local.` and connects on `/ws`. Set
 `SURF_ACE_DEMO_URL` to the demo service's WebSocket URL to use a deployment
-hint. The CLI also remembers the last successful location and fleet ID.
-When neither location reaches the expected fleet, the CLI browses for one
-Bonjour query round, including on a fresh invocation. If the round yields
-no usable service, the CLI reports `service_unavailable`. A later command
-browses again. An unresolved request can still be checked with `status`
-using the same state directory.
+hint. The first successful connection binds the state directory to the
+fleet ID. Later commands accept another location for that fleet and keep
+the same binding during an outage. If no usable location reaches the
+saved fleet, the CLI browses for one Bonjour query round. It reports
+`fleet_mismatch` when it reached a different fleet, or `service_unavailable`
+when it found no reachable service. A later invocation browses again when
+needed. Use a fresh `SURF_ACE_DEMO_STATE` directory to join a different
+fleet. Keep the previous directory to recover its requests with `status`.
 
 Use `SURF_ACE_DEMO_STATE` to select the controller's state directory, or use
 the platform's local data directory under `surf-ace-demo`. Use separate

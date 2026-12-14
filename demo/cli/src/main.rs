@@ -24,7 +24,8 @@ Usage:
 
 ADDRESS is a pane number (114) or full label (bg114).
 SURF_ACE_DEMO_URL supplies a fleet WebSocket URL. If the hinted or saved
-location cannot connect, the CLI browses Bonjour for one discovery round.
+location cannot connect to the saved fleet, the CLI browses Bonjour for one
+discovery round. To join a different fleet, select a fresh state directory.
 SURF_ACE_DEMO_STATE selects the directory for controller identity and requests.
 Without it, the platform's local data directory is used for surf-ace-demo.
 
@@ -222,9 +223,16 @@ fn run(command: Command) -> Result<Value, Value> {
         &controller,
         fleet.as_ref().map(|fleet| fleet.id.as_str()),
         &saved,
-        true,
     )?;
-    state.save_fleet(&connection.fleet).map_err(state_error)?;
+    if !state
+        .remember_fleet(&connection.fleet)
+        .map_err(state_error)?
+    {
+        return Err(failure(
+            "fleet_mismatch",
+            "This state directory is bound to another fleet",
+        ));
+    }
     match command {
         Command::List => list(&mut connection),
         Command::Invoke { address, action } => {
@@ -260,7 +268,6 @@ fn status(state: &State, request: &Request) -> Result<Value, Value> {
         &request.controller_id,
         Some(&request.target.fleet_id),
         &urls,
-        false,
     )?;
     let message = json!({
         "type": "status", "target": request.target, "controllerId": request.controller_id,
