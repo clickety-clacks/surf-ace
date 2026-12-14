@@ -151,7 +151,7 @@ try {
   const siteUrl = `http://127.0.0.1:${site.address().port}/page`;
   const show = await call("show", label, siteUrl);
   assert.equal(show.state, "pending");
-  await until(() => call("status", show.requestId), ({ state }) => state === "loaded" || state === "displayed");
+  await until(() => call("status", show.requestId), ({ state }) => state === "displayed");
   const screenshot = async (name, expected, address = label, ...flags) => {
     const file = join(out, name);
     const capture = await call("capture", address, "--out", file, ...flags);
@@ -413,11 +413,19 @@ try {
     assert(extra, "The rollback exercise requires the X11 proof's second pane");
     const extraLabel = `${first.windowLabel}${extra.paneLabel}`;
     const snapshot = await readFile(statePath);
+    const savedState = JSON.parse(snapshot).state;
     const saved = (await call("inspect", extraLabel)).entryId;
     await call("close", extraLabel);
     await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
+    let newerReservation, newEntry;
+    if (rollback === "1") {
+      await call("open", label);
+      const current = await until(() => call("list"), (value) => value.windows?.length === 2 && value.windows.every((window) => window.online));
+      newerReservation = current.windows.find((window) => window.windowId !== first.windowId);
+    }
     await stop(desktop);
     await writeFile(statePath, snapshot);
+    if (rollback === "1") partitioned = true;
     desktop = launch(buildB, "desktop-rollback.log");
     const rollbackTrace = async () => (await readFile(join(out, "desktop-rollback.log"), "utf8").catch((error) => {
       if (error.code === "ENOENT") return "";
@@ -425,6 +433,26 @@ try {
     }))
       .split("\n").filter((line) => line.startsWith("{") && line.endsWith("}")).map((line) => JSON.parse(line));
     if (rollback === "1") {
+      const x = (...args) => exec(xdotool, args);
+      const windowIds = async () => (await x("search", "--name", "^Surf Ace$").catch(() => ({ stdout: "" })))
+        .stdout.trim().split("\n").filter(Boolean);
+      const [restoredId] = await until(windowIds, (ids) => ids.length === 1);
+      const { stdout } = await x("getwindowgeometry", "--shell", restoredId);
+      const width = Number(stdout.match(/^WIDTH=(\d+)$/m)?.[1]);
+      assert(width > 0);
+      await x("mousemove", "--window", restoredId, String(width - 54), "23", "click", "1");
+      const ids = await until(windowIds, (observed) => observed.length === 2);
+      const createdId = ids.find((id) => id !== restoredId);
+      const offlineUrl = `${siteUrl}?distinct-offline=1`;
+      await x("mousemove", "--window", createdId, "219", "65", "click", "1", "type", offlineUrl);
+      await x("key", "Return");
+      newEntry = await until(async () => {
+        const { state } = JSON.parse(await readFile(statePath, "utf8"));
+        const next = state.windows.find(({ ref }) => ref === savedState.nextRef);
+        return next?.tree.history.find(({ url }) => url === offlineUrl);
+      }, Boolean);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.destroy();
       const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
       assert.equal(recovered.windows[0].windowId, first.windowId);
       const replacement = recovered.windows[0].panes.find((item) => item.paneId !== pane.paneId);
@@ -432,7 +460,12 @@ try {
       const reboundLabel = `${first.windowLabel}${replacement.paneLabel}`;
       assert.equal((await call("inspect", reboundLabel)).entryId, saved);
       assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
-      console.log("An older installation snapshot retained its content and live assignments, and the retired ref received a fresh identity without painting its old badge.");
+      const repaired = recovered.windows.find(({ windowId }) => windowId !== first.windowId && windowId !== newerReservation.windowId);
+      assert(repaired);
+      assert.notEqual(repaired.panes[0].paneId, newerReservation.panes[0].paneId);
+      const repairedLabel = `${repaired.windowLabel}${repaired.panes[0].paneLabel}`;
+      assert.equal((await screenshot("distinct-offline.png", ["206c9e"], repairedLabel)).entryId, newEntry.entryId);
+      console.log("A rolled-back snapshot recovered its retired pane with a fresh ID. A new offline window colliding with newer live refs also kept its own content and received distinct IDs.");
     } else {
       const blocked = await until(async () => (await rollbackTrace()).find((event) => event.type === "inventoryReconciliation"), Boolean);
       assert.equal(blocked.code, "stale_inventory");

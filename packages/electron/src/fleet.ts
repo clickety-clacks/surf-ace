@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Bonjour, type Service } from "bonjour-service";
 import WebSocket, { type RawData } from "ws";
-import { changeInventory, inventory, replaceRetiredRef, type PresentingSession, type Store, type Target, type WindowName } from "./model.js";
+import { changeInventory, forgetClaims, inventory, recordPublication, replaceRetiredRefs, reserveRefs, type PresentingSession, type Store, type Target, type WindowName } from "./model.js";
 import { Transfers } from "./transfers.js";
 import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/protocol/outbound";
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
@@ -15,7 +15,6 @@ type Reply = Envelope & {
   sessionId: string;
   installationId: string;
   highestRef?: string;
-  acceptedRevision?: number;
   revision: number;
   windows: WindowName[];
   released?: { ref: string }[];
@@ -335,16 +334,8 @@ export class Fleet {
       if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
       const state = structuredClone(this.store.state);
       let changed = !state.binding || state.binding.url !== url;
-      if (welcome.highestRef && BigInt(welcome.highestRef) >= BigInt(state.nextRef)) {
-        state.nextRef = String(BigInt(welcome.highestRef) + 1n);
+      if (welcome.highestRef && reserveRefs(state, welcome.highestRef)) {
         this.hooks.trustBadges();
-        changed = true;
-      }
-      if (typeof welcome.acceptedRevision === "number" && welcome.acceptedRevision > state.revision) {
-        this.hooks.trustBadges();
-        state.revision = welcome.acceptedRevision;
-        state.names = [];
-        changeInventory(state);
         changed = true;
       }
       if (parked && !state.binding) {
@@ -395,7 +386,7 @@ export class Fleet {
       const state = this.store.state;
       if (state.announce) return state.announce;
       const announce = inventory(state);
-      await this.store.save({ ...state, announce });
+      await this.store.save(recordPublication(state, announce));
       return announce;
     });
     if (!snapshot || !this.isCurrent(connection, revision)) return;
@@ -468,12 +459,13 @@ export class Fleet {
         return true;
       }
       if (typeof accepted === "number") state.revision = Math.max(state.revision, accepted);
-      if (error.code === "retired_ref") {
-        const ref = error.details?.ref;
-        if (typeof ref !== "string" || !replaceRetiredRef(state, ref)) return false;
-      }
-      state.names = [];
-      state.releases = state.releases.map(({ ref }) => ({ ref, assignment: null }));
+      const highest = error.details?.highestRef;
+      if (typeof highest === "string") reserveRefs(state, highest);
+      const ref = error.details?.ref;
+      const retired = error.details?.retiredRefs;
+      if (Array.isArray(retired)) replaceRetiredRefs(state, retired.filter((value): value is string => typeof value === "string"));
+      else if (error.code === "retired_ref" && typeof ref === "string") replaceRetiredRefs(state, [ref]);
+      if (error.code === "stale_assignment" && typeof ref === "string") forgetClaims(state, new Set([ref]));
       changeInventory(state);
       await this.store.save(state);
       return true;

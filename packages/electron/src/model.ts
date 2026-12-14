@@ -80,6 +80,7 @@ export type ParkedFleet = { binding: Binding; names: WindowName[]; releases: Rel
 export type State = {
   annotations: AnnotationOutboxState;
   nextRef: string;
+  unsubmittedRefs?: string[];
   revision: number;
   windows: LocalWindow[];
   releases: Release[];
@@ -100,12 +101,18 @@ function makeRef(state: State) {
   return ref;
 }
 
+function makeCreationRef(state: State) {
+  const ref = makeRef(state);
+  (state.unsubmittedRefs ??= []).push(ref);
+  return ref;
+}
+
 function createPane(state: State): Pane {
-  return { ref: makeRef(state), history: [], index: -1, contentRevision: 1, blankEntryId: randomUUID(), scale: 1 };
+  return { ref: makeCreationRef(state), history: [], index: -1, contentRevision: 1, blankEntryId: randomUUID(), scale: 1 };
 }
 
 export function createWindow(state: State) {
-  const window = { ref: makeRef(state), tree: createPane(state), topologyRevision: 1 };
+  const window = { ref: makeCreationRef(state), tree: createPane(state), topologyRevision: 1 };
   state.windows.push(window);
   return window;
 }
@@ -182,6 +189,12 @@ export function inventory(state: State): Inventory {
   };
 }
 
+export function recordPublication(state: State, announce: Inventory) {
+  const offered = new Set(announce.windows.flatMap(({ ref, panes }) => [ref, ...panes.map((pane) => pane.ref)]));
+  for (const release of announce.releases) offered.add(release.ref);
+  return { ...state, announce, unsubmittedRefs: state.unsubmittedRefs?.filter((ref) => !offered.has(ref)) };
+}
+
 function retire(names: WindowName[], releases: Release[], windowRef: string, paneRef?: string) {
   const window = names.find((entry) => entry.ref === windowRef);
   if (!paneRef) {
@@ -225,22 +238,61 @@ export function closeWindow(state: State, window: LocalWindow) {
   state.windows = state.windows.filter(({ ref }) => ref !== window.ref);
 }
 
-export function replaceRetiredRef(state: State, ref: string) {
-  const window = state.windows.find((item) => item.ref === ref || panes(item.tree).some((pane) => pane.ref === ref));
-  if (!window) return false;
-  state.releases.push({ ref, assignment: null });
-  const replacePane = (pane: Pane) => {
-    pane.ref = makeRef(state);
-    for (const target of Object.values(pane.targets ?? {})) delete target.launchToken;
-  };
-  if (window.ref === ref) {
-    finalizeWindow(state.annotations, ref);
-    window.ref = makeRef(state);
-    for (const pane of panes(window.tree)) replacePane(pane);
-  } else {
-    replacePane(panes(window.tree).find((item) => item.ref === ref)!);
+function clearLaunchBindings(pane: Pane) {
+  for (const target of Object.values(pane.targets ?? {})) delete target.launchToken;
+}
+
+export function reserveRefs(state: State, highestRef: string) {
+  const floor = BigInt(highestRef);
+  const raised = BigInt(state.nextRef) <= floor;
+  if (raised) state.nextRef = String(floor + 1n);
+  const collisions = (state.unsubmittedRefs ?? []).filter((ref) => BigInt(ref) <= floor);
+  if (!collisions.length) return raised;
+  const replacements = new Map(collisions.map((ref) => [ref, makeRef(state)]));
+  const rewrite = (ref: string) => replacements.get(ref) ?? ref;
+  for (const window of state.windows) {
+    window.ref = rewrite(window.ref);
+    for (const pane of panes(window.tree)) pane.ref = rewrite(pane.ref);
   }
+  for (const partition of [state, ...Object.values(state.parkedFleets)]) {
+    for (const release of partition.releases) release.ref = rewrite(release.ref);
+  }
+  // These creation refs have never been submitted, so they cannot have
+  // appeared in an allocated or a terminal source on any fleet.
+  for (const source of state.annotations.windows) {
+    if (source.windowAssignment === undefined) source.windowRef = rewrite(source.windowRef);
+    for (const pending of source.pending) {
+      if (pending.kind !== "source_gap" && pending.paneAssignment === undefined) pending.paneRef = rewrite(pending.paneRef);
+    }
+  }
+  state.unsubmittedRefs = state.unsubmittedRefs?.map(rewrite);
+  changeInventory(state);
   return true;
+}
+
+export function replaceRetiredRefs(state: State, refs: string[]) {
+  const retired = new Set(refs);
+  for (const window of state.windows) {
+    if (retired.has(window.ref)) {
+      finalizeWindow(state.annotations, window.ref);
+      window.ref = makeCreationRef(state);
+    }
+    for (const pane of panes(window.tree)) {
+      if (!retired.has(pane.ref)) continue;
+      pane.ref = makeCreationRef(state);
+      clearLaunchBindings(pane);
+    }
+  }
+  for (const ref of retired) {
+    if (!state.releases.some((release) => release.ref === ref)) state.releases.push({ ref, assignment: null });
+  }
+  forgetClaims(state, retired);
+}
+
+export function forgetClaims(state: State, refs: Set<string>) {
+  state.names = state.names.filter(({ ref }) => !refs.has(ref));
+  for (const window of state.names) window.panes = window.panes.filter(({ ref }) => !refs.has(ref));
+  state.releases = state.releases.map((release) => refs.has(release.ref) ? { ...release, assignment: null } : release);
 }
 
 export function paneKey(state: State, window: LocalWindow, paneRef: string): PaneKey | null {
@@ -350,6 +402,7 @@ export class Store {
     // only. An installation record copied to a different root has no custody.
     const state: State = {
       annotations: emptyAnnotationOutbox(), nextRef: saved?.nextRef ?? "1", windows: saved?.windows ?? [],
+      unsubmittedRefs: saved?.windows.flatMap(({ ref, tree }) => [ref, ...panes(tree).map((pane) => pane.ref)]),
       revision: 1, confirmed: 0, releases: [], parkedFleets: {}, names: [], receipts: {},
     };
     if (!saved || !state.windows.length) createWindow(state);

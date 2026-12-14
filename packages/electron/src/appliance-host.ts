@@ -1,7 +1,7 @@
 import { nativeImage } from "electron";
 import type { Composition, NativeObservation, NativeSpec, Rect, RestoreReason } from "@surf-ace/protocol/outbound";
 import type { Revision, TopologyRevision } from "../../protocol/src/index.js";
-import { createApplianceBridge, type ApplianceBridge, type ApplianceObservation } from "./appliance/index.js";
+import { createApplianceBridge, type ApplianceBridge, type ApplianceObservation, type EntryWitness } from "./appliance/index.js";
 import {
   compositorPaneIdForSurface,
   type CompositorOverlayRegion,
@@ -24,14 +24,12 @@ export type PresentationSnapshot = {
   layoutRevision: number;
   rootRect: Rect;
   scale: number;
-  windowTitle: string;
-  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; rendererFrame?: RendererFrame }>;
+  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; entryWitness?: EntryWitness }>;
   stacking: string[];
   popOut: { paneRef: string; viewport: Rect } | null;
   chromeHitRects: Rect[];
 };
 
-export type RendererFrame = { frameId: string; pixelSha256: string; width: number; height: number };
 
 export type NativeIntent = {
   windowRef: string;
@@ -151,10 +149,9 @@ export class ProductAppliance {
     }
     const projection = {
       windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
-      windowTitle: snapshot.windowTitle,
       materialization: source,
-      panes: snapshot.panes.map(({ paneRef, entryId, rect, rendererFrame }) => ({
-        paneRef, entryId, rendererFrame, viewport: selected?.paneRef === paneRef ? selected.viewport : rect,
+      panes: snapshot.panes.map(({ paneRef, entryId, rect, entryWitness }) => ({
+        paneRef, entryId, entryWitness, viewport: selected?.paneRef === paneRef ? selected.viewport : rect,
       })),
       selected: selected ? {
         paneId: Number(selected.paneRef), paneLineageId: paneInstance(snapshot, selected.paneRef), content: selected.viewport, overlay: selected.viewport,
@@ -212,7 +209,7 @@ export class ProductAppliance {
     if (!window) throw new Error("Appliance presentation is unavailable");
     const projection = window.snapshot;
     const pane = projection.panes.find(({ paneRef }) => paneRef === input.paneRef);
-    if (!pane || (!pane.nativeBinding && !pane.rendererFrame)) throw new Error("Chromium has not submitted a frame for this presentation");
+    if (!pane?.entryWitness) throw new Error("Chromium has not submitted a frame for this presentation");
     if (pane.nativeBinding && !window.observed?.nativeGroups.some(({ launchToken, primaryWindowId }) =>
       launchToken === pane.nativeBinding && primaryWindowId !== null)) throw new Error("The requested native target has not attached");
     const capture = await window.bridge.capture(input);
@@ -221,19 +218,11 @@ export class ProductAppliance {
     if (this.windows.get(input.windowRef) !== window || window.snapshot !== projection) {
       throw new Error("The appliance presentation changed during capture");
     }
-    if (!pane.nativeBinding && (!("rendererFrameId" in geometry) || geometry.rendererFrameId !== pane.rendererFrame?.frameId)) {
-      throw new Error("The compositor has not verified the requested Chromium frame");
-    }
     const png = nativeImage.createFromBuffer(capture.png);
     const { width, height } = png.getSize();
-    const rotations: Record<string, number> = { normal: 0, "0": 0, "90": 90, "180": 180, "270": 270 };
-    const rotation = rotations[String(geometry.rotation)];
-    if (rotation === undefined) throw new Error("Appliance returned an unknown capture rotation");
-    const outputId = "outputId" in geometry ? geometry.outputId : "output_id" in geometry ? geometry.output_id : undefined;
-    if (typeof outputId !== "string") throw new Error("Appliance capture has no verified output identity");
     const composition: Composition = {
-      outputId, logicalRect: geometry.logicalRect, pixelRect: geometry.physicalPixelRect,
-      rotation, scale: geometry.displayScaleFactor,
+      outputId: geometry.outputId, logicalRect: geometry.logicalRect, pixelRect: geometry.physicalPixelRect,
+      rotation: geometry.rotation, scale: geometry.displayScaleFactor,
     };
     return {
       ...composition, png: capture.png, width, height, entryId: capture.entryId,
