@@ -135,7 +135,10 @@ try {
   let desktop = launch(buildA, "desktop.log");
 
   async function call(...args) {
-    const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args]);
+    const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args]).catch((error) => {
+      if (error.code === 1 && error.stdout && JSON.parse(error.stdout).state === "failed") return { stdout: error.stdout };
+      throw error;
+    });
     const response = JSON.parse(stdout);
     await writeFile(join(out, "cli.jsonl"), JSON.stringify({ args, response }) + "\n", { flag: "a" });
     return response;
@@ -205,7 +208,8 @@ try {
 
   if (xdotool) {
     const x = (...args) => exec(xdotool, args);
-    const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    const windowId = async () => (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    let id = await windowId();
     const targetList = async () => {
       const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
       return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
@@ -229,7 +233,7 @@ try {
       await once(socket, "open");
       return { socket, target };
     }
-    const { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+    let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
     const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
     async function clickControl(title, paneLabel = label) {
       const expression = `Array.from(document.querySelectorAll('.pane:not([hidden])')).filter(row =>
@@ -238,6 +242,18 @@ try {
         .map(button => {const r = button.getBoundingClientRect(); return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})[0]`;
       const [px, py] = await until(() => evaluate(expression), Boolean);
       await x("mousemove", "--window", id, String(px), String(py), "click", "1");
+    }
+    async function strokePosition() {
+      return until(() => evaluate(`(() => {
+        const canvas = document.querySelector('.drawing');
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        return [rect.x + 45, rect.y + 125];
+      })()`), Boolean);
+    }
+    async function drawStroke([left, top]) {
+      await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
+        "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
     }
     try {
       const split = await call("split", label, "--direction", "horizontal");
@@ -264,17 +280,11 @@ try {
       assert.equal((await screenshot("recovered.png", ["206c9e"], secondLabel)).entryId, loaded.entryId);
 
       await clickControl("Draw or save annotation", secondLabel);
-      const [left, top] = await until(() => evaluate(`(() => {
-        const canvas = document.querySelector('.drawing');
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        return [rect.x + 45, rect.y + 125];
-      })()`), Boolean);
+      const stroke = await strokePosition();
       partitioned = true;
       for (const socket of desktopSockets) socket.destroy();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
-      await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
-        "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
+      await drawStroke(stroke);
       await clickControl("Draw or save annotation", secondLabel);
       const statePath = join(profile, "outbound", "installation.json");
       const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
@@ -316,9 +326,36 @@ try {
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
       await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
-      await stop(observer);
       await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
       console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit. The fleet acknowledged both IDs in order and the public reader observed them.");
+
+      const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
+      if (primaryControl) {
+        ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+        id = await windowId();
+        await clickControl("Draw or save annotation", secondLabel);
+        const stroke = await strokePosition();
+        const [joinedSocket] = desktopSockets;
+        assert.equal(desktopSockets.size, 1);
+        const serviceLog = () => readFile(join(out, "service.log"), "utf8");
+        await exec(primaryControl, ["stop"]);
+        let queuedAfterLoss;
+        try {
+          await until(serviceLog, (log) => log.includes('"type":"storeUnavailable"'));
+          await drawStroke(stroke);
+          await clickControl("Draw or save annotation", secondLabel);
+          queuedAfterLoss = await until(async () => (await localState()).annotations.windows.flatMap(({ pending }) => pending)
+            .find(({ frame }) => frame?.entryId === loaded.entryId && frame.frameId !== queued.frame.frameId), Boolean);
+        } finally {
+          await exec(primaryControl, ["start"]);
+        }
+        const accepted = await until(() => journal.find(({ record }) => record?.sourceEventId === queuedAfterLoss.sourceEventId), Boolean);
+        assert(desktopSockets.has(joinedSocket), "The producer should keep the same joined socket during store loss");
+        assert.equal(accepted.record.frame.frameId, queuedAfterLoss.frame.frameId);
+        await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+        console.log("An annotation committed during primary storage loss reached the reader after recovery through the same joined socket.");
+      }
+      await stop(observer);
     } finally {
       chrome.close();
     }
@@ -347,6 +384,31 @@ try {
   assert.match(oldCapture.message, /original capture frame is unavailable after relaunch/);
   await assert.rejects(stat(join(out, "interrupted.png")), { code: "ENOENT" });
   gatedPage?.end();
+
+  if (process.env.SURF_ACE_TEST_ROLLBACK === "1") {
+    const before = await call("list");
+    const extra = before.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+    assert(extra, "The rollback exercise requires the X11 proof's second pane");
+    const extraLabel = `${first.windowLabel}${extra.paneLabel}`;
+    const snapshot = await readFile(statePath);
+    const saved = (await call("inspect", extraLabel)).entryId;
+    await call("close", extraLabel);
+    await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
+    await stop(desktop);
+    await writeFile(statePath, snapshot);
+    desktop = launch(buildB, "desktop-rollback.log");
+    const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
+    assert.equal(recovered.windows[0].windowId, first.windowId);
+    const replacement = recovered.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+    assert.notEqual(replacement.paneId, extra.paneId);
+    const reboundLabel = `${first.windowLabel}${replacement.paneLabel}`;
+    assert.equal((await call("inspect", reboundLabel)).entryId, saved);
+    assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
+    const traces = (await readFile(join(out, "desktop-rollback.log"), "utf8")).split("\n").filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line)).filter((event) => event.type === "badgeTrace");
+    assert(traces.every((trace) => trace.windows.every((window) => window.panes.every((item) => item.paneId !== extra.paneId))));
+    console.log("An older installation snapshot retained its content and live assignments, and the retired ref received a fresh identity without painting its old badge.");
+  }
   console.log("Real service and CLI drove protected Chromium, immediate binary PDF capture, and receipt/history restoration across clean quit.");
   if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
 } finally {
