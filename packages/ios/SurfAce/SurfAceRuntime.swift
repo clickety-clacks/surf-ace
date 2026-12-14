@@ -430,7 +430,7 @@ final class SurfAceRuntime {
     }
     @ObservationIgnored private var outboundCommands: [SurfAceOutboundRequestKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var outboundPending: [SurfAceOutboundRequestKey: SurfAceOutboundRequest] = [:]
-    @ObservationIgnored private var outboundMutationTails: [[String]: (SurfAceOutboundRequestKey, Task<Void, Never>)] = [:]
+    @ObservationIgnored private var outboundMutationTails: [[String]: (UUID, Task<Void, Never>)] = [:]
     @ObservationIgnored private var outboundForceUnname = false
     @ObservationIgnored private var outboundOwnershipReadFailed = false
     @ObservationIgnored private var lastOutboundBadgeTrace: SurfAceFleetFields?
@@ -958,6 +958,14 @@ final class SurfAceRuntime {
     }
 
     func unregisterSurfaceForScene(sceneKey: String) async {
+        guard let surfaceId = committedOutboundState?.sceneSurfaceIds[sceneKey] ?? surfaceIdBySceneKey[sceneKey] else {
+            await commitLocalSurfaceClose(sceneKey: sceneKey)
+            return
+        }
+        try? await runLocalWindowEdit(surfaceId) { [self] in await commitLocalSurfaceClose(sceneKey: sceneKey) }
+    }
+
+    private func commitLocalSurfaceClose(sceneKey: String) async {
         guard let adapter = locklessAdapter else {
             unregisterSurface(sceneKey: sceneKey)
             return
@@ -1031,6 +1039,12 @@ final class SurfAceRuntime {
 
     @discardableResult
     func closePaneLocally(surfaceId: String, paneId: Int) async throws -> String {
+        try await runLocalWindowEdit(surfaceId) { [self] in
+            try await commitLocalPaneClose(surfaceId: surfaceId, paneId: paneId)
+        }
+    }
+
+    private func commitLocalPaneClose(surfaceId: String, paneId: Int) async throws -> String {
         let adapter = try locklessAuthorityForLocalMutation()
         let removedPane = pane(surfaceId: surfaceId, paneId: paneId)
         let commit = try await commitLocalMutation(adapter: adapter, operation: "local.pane.close") { state, sequence in
@@ -1613,7 +1627,7 @@ final class SurfAceRuntime {
 
     func navigateHistory(surfaceId: String, paneId: Int, direction: HistoryDirection) {
         if let adapter = locklessAdapter {
-            Task { @MainActor in
+            orderOutboundWindowEdit([surfaceId]) { [self] in
                 await commitLocalHistoryNavigation(
                     adapter: adapter,
                     surfaceId: surfaceId,
@@ -2061,7 +2075,7 @@ final class SurfAceRuntime {
 
     func recordOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String, url: URL) -> Bool {
         guard let adapter = locklessAdapter, adapter.committedRegistrationSnapshot().outbound != nil else { return false }
-        Task { @MainActor in
+        orderOutboundWindowEdit([surfaceId]) { [self] in
             do {
                 let changed = try await adapter.outboundEdit { state in
                     try SurfAceOutboundCommands.recordBrowserVisit(url, surfaceId: surfaceId, paneId: Int64(paneId),
@@ -2128,8 +2142,11 @@ final class SurfAceRuntime {
             runtimeFleetTrace(["type": .string("annotationStrokeReceived"), "strokeCount": .integer(Int64(strokes.count))])
             let key = "\(surfaceId):\(paneId)"
             let previous = annotationStrokeTasks[key]
+            let opening = pane(surfaceId: surfaceId, paneId: paneId)?.annotationDonePending == false
+                ? annotationModeTasks[key] : nil
             annotationStrokeTasks[key] = Task { @MainActor in
                 await previous?.value
+                await opening?.value
                 await commitLocalStrokes(
                     adapter: adapter,
                     surfaceId: surfaceId,
@@ -5136,6 +5153,16 @@ final class SurfAceRuntime {
             return
         }
         if let adapter = locklessAdapter {
+            if committedOutboundState?.outbound != nil {
+                orderOutboundWindowEdit([surfaceId]) { [self] in
+                    if shouldCommit() {
+                        await commitLocalResize(adapter: adapter, surfaceId: surfaceId, path: path, weights: weights,
+                            expectedSplitIdentity: target.layoutIdentity, expectedTopologyRevision: expectedTopologyRevision)
+                    }
+                    onComplete()
+                }
+                return
+            }
             let priorResizeCommit = resizeCommitTail
             resizeCommitTail = Task { @MainActor in
                 await priorResizeCommit?.value
@@ -5179,6 +5206,12 @@ final class SurfAceRuntime {
 
     #if os(tvOS)
     func confirmTVArrangement(surfaceId: String, preview: SurfAceTVArrangement) async throws {
+        try await runLocalWindowEdit(surfaceId) { [self] in
+            try await commitTVArrangement(surfaceId: surfaceId, preview: preview)
+        }
+    }
+
+    private func commitTVArrangement(surfaceId: String, preview: SurfAceTVArrangement) async throws {
         let adapter = try locklessAuthorityForLocalMutation()
         let expected = preview.expectedRevision
         let result: SurfAceLocklessLocalCommit
@@ -6899,10 +6932,10 @@ extension SurfAceRuntime {
     func recordOutboundAnnotationAcceptance(eventId: String, kind: String) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in
-            guard let entryId = state.outbound?.annotationReferences?.first(where: { $0.value.eventId == eventId })?.key else {
-                return
+            guard let references = state.outbound?.annotationReferences else { return }
+            for (entryId, reference) in references where reference.eventId == eventId {
+                state.outbound?.annotationReferences?[entryId]?.delivery = kind == "source_gap" ? "gap" : "delivered"
             }
-            state.outbound?.annotationReferences?[entryId]?.delivery = kind == "source_gap" ? "gap" : "delivered"
         }
         projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
     }
@@ -6970,6 +7003,33 @@ extension SurfAceRuntime {
         outboundSession.publishIfNeeded()
     }
 
+    @discardableResult
+    private func orderOutboundWindowEdit(_ key: [String], reserve: Bool = true,
+                                         _ edit: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = outboundMutationTails[key]?.1
+        let token = UUID()
+        let task = Task { @MainActor in
+            defer {
+                if outboundMutationTails[key]?.0 == token { outboundMutationTails.removeValue(forKey: key) }
+            }
+            await previous?.value
+            await edit()
+        }
+        if reserve { outboundMutationTails[key] = (token, task) }
+        return task
+    }
+
+    private func runLocalWindowEdit<T: Sendable>(_ surface: String,
+                                                  _ edit: @escaping @MainActor () async throws -> T) async throws -> T {
+        guard committedOutboundState?.outbound != nil else { return try await edit() }
+        return try await withCheckedThrowingContinuation { continuation in
+            orderOutboundWindowEdit([surface]) {
+                do { continuation.resume(returning: try await edit()) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
     func receiveOutboundCommand(_ message: SurfAceFleetMessage, on connection: SurfAceFleetConnection) {
         guard message.type == "invoke" || message.type == "status", let id = message.id else { return }
         let request: SurfAceOutboundRequest
@@ -6991,17 +7051,18 @@ extension SurfAceRuntime {
             return
         }
         outboundPending[request.key] = request.canonical
-        let window = [request.target.fleetId, request.target.installationId, request.target.windowId]
-        let predecessor = outboundMutationTails[window]?.1
-        let task = Task { @MainActor in
+        let window: [String]
+        if let state = committedOutboundState,
+           let (surface, _) = try? state.outbound?.locate(request.target, in: state.liveSurfaces) {
+            window = [surface.surfaceId]
+        } else {
+            window = [request.target.fleetId, request.target.installationId, request.target.windowId]
+        }
+        let task = orderOutboundWindowEdit(window, reserve: request.action != "capture") { [self] in
             defer {
-                outboundPending.removeValue(forKey: request.key)
-                outboundCommands.removeValue(forKey: request.key)
-                if outboundMutationTails[window]?.0 == request.key {
-                    outboundMutationTails.removeValue(forKey: window)
-                }
+                self.outboundPending.removeValue(forKey: request.key)
+                self.outboundCommands.removeValue(forKey: request.key)
             }
-            await predecessor?.value
             do {
                 try Task.checkCancellation()
                 guard outboundCapabilities["actions"]?.fleetArray?.contains(.string(request.action)) == true else {
@@ -7085,7 +7146,6 @@ extension SurfAceRuntime {
             }
         }
         outboundCommands[request.key] = task
-        if request.action != "capture" { outboundMutationTails[window] = (request.key, task) }
     }
 
     private func answerOutboundRead(_ request: SurfAceOutboundRequest, id: String, status: Bool,
@@ -7275,6 +7335,21 @@ extension SurfAceRuntime {
             (entryId, "displayed", revision, geometry.geometryRevision, nil)
     }
 
+    func setPanePresentationCoverage(surfaceId: String, paneId: Int, covered: Bool) {
+        guard let pane = pane(surfaceId: surfaceId, paneId: paneId), pane.coveredForPresentation != covered else { return }
+        pane.coveredForPresentation = covered
+        guard !covered else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard outboundPaneIsVisible(pane), let contentId = pane.currentEntry.contentId,
+                  let geometry = pane.geometrySnapshot,
+                  let frame = await pane.bridge?.fetchAnnotationBackgroundSnapshot(), frame.imageBase64 != nil,
+                  pane.currentEntry.contentId == contentId, pane.geometrySnapshot == geometry,
+                  outboundPaneIsVisible(pane) else { return }
+            noteOutboundPresentation(surfaceId: surfaceId, paneId: paneId, contentId: contentId, phase: "displayed", message: nil)
+        }
+    }
+
     func noteOutboundPresentation(surfaceId: String, paneId: Int, contentId: String,
                                   phase: String, message: String?) {
         guard let material = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)],
@@ -7339,13 +7414,8 @@ extension SurfAceRuntime {
               let outbound = state.outbound, let window = outbound.windows[surfaceId],
               let paneRef = window.panes[material.paneLineageId] else { return }
         let entry = material.history.visible
-        let frame: SurfAceOutboundDrawingDraft
-        if let existing = outbound.drawingDrafts?[paneRef], existing.entryId == entry.historyEntryId {
-            frame = existing
-        } else {
-            frame = try await freezeOutboundDrawing(pane, entry: entry, windowRef: window.ref, paneRef: paneRef,
-                                                    fleet: outbound.selectedFleet,
-                                                    openedAt: strokes.first?.points.first?.timestamp ?? timestampNow())
+        guard let frame = outbound.drawingDrafts?[paneRef], frame.entryId == entry.historyEntryId else {
+            throw SurfAceFleetError("capture_unavailable", "Open the drawing tool when the current pane is visible")
         }
         let encodedStrokes = try SurfAceLocklessJSON.fleetEncode(Dictionary(uniqueKeysWithValues: strokes.map { ($0.strokeId, $0) }))
         let ordered = strokes.map(Self.annotationFrameStroke)
@@ -7452,12 +7522,18 @@ extension SurfAceRuntime {
             }
             let snapshot = adapter.committedRegistrationSnapshot()
             let begun: SurfAceOutboundDrawingDraft?
-            if enabled, !pane.annotationMode, let outbound = snapshot.outbound,
-               let window = outbound.windows[surfaceId], let paneRef = window.panes[lineage],
-               let material = snapshot.liveSurfaces[surfaceId]?.panes[String(paneId)],
-               outbound.drawingDrafts?[paneRef] == nil {
-                begun = try? await freezeOutboundDrawing(pane, entry: material.history.visible, windowRef: window.ref,
-                                                       paneRef: paneRef, fleet: outbound.selectedFleet, openedAt: timestampNow())
+            if enabled, !pane.annotationMode {
+                guard let outbound = snapshot.outbound, let window = outbound.windows[surfaceId],
+                      let paneRef = window.panes[lineage],
+                      let material = snapshot.liveSurfaces[surfaceId]?.panes[String(paneId)] else {
+                    throw SurfAceFleetError("capture_unavailable", "The drawing source is unavailable")
+                }
+                if outbound.drawingDrafts?[paneRef]?.entryId == material.history.visible.historyEntryId {
+                    begun = nil
+                } else {
+                    begun = try await freezeOutboundDrawing(pane, entry: material.history.visible, windowRef: window.ref,
+                                                          paneRef: paneRef, fleet: outbound.selectedFleet, openedAt: timestampNow())
+                }
             } else {
                 begun = nil
             }
@@ -7468,13 +7544,13 @@ extension SurfAceRuntime {
                       pane.history.visible.contentId == entryId, pane.history.visible.revision == Int64(revision) else {
                     throw SurfAceFleetError("superseded", "The drawing source has changed")
                 }
-                if let begun, outbound.drawingDrafts?[begun.paneRef] == nil {
+                if let begun, outbound.drawingDrafts?[begun.paneRef]?.entryId != begun.entryId {
                     var drafts = outbound.drawingDrafts ?? [:]
                     drafts[begun.paneRef] = begun
                     outbound.drawingDrafts = drafts
                 }
                 if !enabled, let paneRef = outbound.windows[surfaceId]?.panes[lineage],
-                   let draft = outbound.drawingDrafts?[paneRef],
+                   let draft = outbound.drawingDrafts?.removeValue(forKey: paneRef),
                    draft.entryId == pane.history.visible.historyEntryId, !draft.strokes.isEmpty {
                     let origin = draft.source(in: outbound)
                     var eventId = ""
@@ -7482,7 +7558,6 @@ extension SurfAceRuntime {
                     var references = outbound.annotationReferences ?? [:]
                     references[draft.entryId] = SurfAceOutboundAnnotationReference(eventId: eventId, frameId: draft.frameId)
                     outbound.annotationReferences = references
-                    outbound.drawingDrafts?.removeValue(forKey: paneRef)
                 }
                 pane.annotationMode = enabled
                 surface.panes[String(paneId)] = pane

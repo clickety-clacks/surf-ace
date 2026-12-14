@@ -154,19 +154,20 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
                 if retired.contains(window.ref) {
                     var panes: [String: String] = [:]
                     retire(window.ref)
+                    let windowRef = createRef()
                     for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) {
                         retire(previous)
                         let next = createRef()
                         panes[lineage] = next
-                        moveDraft(from: previous, to: next)
+                        moveDraft(from: previous, to: next, in: windowRef)
                     }
-                    window = SurfAceOutboundWindow(ref: createRef(), panes: panes)
+                    window = SurfAceOutboundWindow(ref: windowRef, panes: panes)
                 } else {
                     for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) where retired.contains(previous) {
                         retire(previous)
                         let next = createRef()
                         window.panes[lineage] = next
-                        moveDraft(from: previous, to: next)
+                        moveDraft(from: previous, to: next, in: window.ref)
                     }
                 }
                 windows[key] = window
@@ -182,8 +183,10 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         return true
     }
 
-    private mutating func moveDraft(from previous: String, to next: String) {
-        guard let draft = drawingDrafts?.removeValue(forKey: previous) else { return }
+    private mutating func moveDraft(from previous: String, to next: String, in window: String) {
+        guard var draft = drawingDrafts?.removeValue(forKey: previous) else { return }
+        draft.windowRef = window
+        draft.paneRef = next
         drawingDrafts?[next] = draft
     }
 
@@ -378,8 +381,8 @@ struct SurfAceOutboundOwnershipStore: Sendable {
 struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
     let entryId: String
     let frameId: String
-    let windowRef: String
-    let paneRef: String
+    var windowRef: String
+    var paneRef: String
     var fleetId: String?
     let url: String?
     let presentationRevision: Int

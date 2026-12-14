@@ -692,7 +692,8 @@ private struct SurfAcePaneTreeView: View {
                         .allowsHitTesting(poppedPaneId == nil || expanded)
                         .accessibilityHidden(poppedPaneId != nil && !expanded)
                         .onChange(of: poppedPaneId, initial: true) { _, popout in
-                            pane.coveredForPresentation = popout != nil && popout != paneId
+                            runtime.setPanePresentationCoverage(surfaceId: surface.surfaceId, paneId: paneId,
+                                                                covered: popout != nil && popout != paneId)
                         }
                 }
             } else {
