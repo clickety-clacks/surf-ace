@@ -3,6 +3,17 @@
 Status: Design draft
 Depends on: `<spec-root>/clawline/specs/clawline-invariants.md`
 
+## Outbound display demonstration
+
+Mike’s green-field ruling (i7097) and demonstration approval and fleet-wide
+identity ruling (i7100), 14 December 2026, establish a separate demonstration
+under [the outbound display specification](specs/outbound-display-demo.md).
+For that demonstration only, the linked specification takes precedence over
+all conflicting legacy requirements. It replaces the direct client
+listener, pairing, endpoint publication, client-local public IDs, CLI routing
+and compatibility requirements below. Existing releases retain their contract.
+Expansion beyond the demonstration requires Mike’s review.
+
 ## 1. Purpose and Goals
 
 Surf Ace is a standalone display and annotation system that turns any screen running the Surf Ace app into an OpenClaw-managed surface. It is a purpose-built binary application — not embedded in another app — available on iOS/iPadOS, on visionOS as the Surf Ace Spatial app, and as an Electron app on Linux and macOS. Supported clients are Linux, macOS, iOS, iPadOS, and visionOS. Windows is not supported and is not a delivery or soak gate. Linux and macOS controller/server requirements remain in scope.
