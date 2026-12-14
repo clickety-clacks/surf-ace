@@ -30,8 +30,8 @@ final class FleetLink {
         path.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                defer { pathSeen = true }
-                if pathSeen && active { reconnect() }
+                defer { self.pathSeen = true }
+                if self.pathSeen && self.active { self.reconnect() }
             }
         }
         path.start(queue: DispatchQueue(label: "Surf Ace demo network changes"))
