@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=${1:?Usage: test.sh nested COMPOSITOR EVIDENCE_DIR | product CLI ADDRESS EVIDENCE_DIR}
+package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+: "${XDG_RUNTIME_DIR:?Set the job-owned runtime directory before running appliance proof}"
+fixture=$(mktemp -d "$XDG_RUNTIME_DIR/surf-ace-proof.XXXXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+
+protocols=${WAYLAND_PROTOCOLS_DIR:-/usr/share/wayland-protocols}
+protocol="$protocols/stable/xdg-shell/xdg-shell.xml"
+wayland-scanner client-header "$protocol" "$fixture/xdg-shell-client-protocol.h"
+wayland-scanner private-code "$protocol" "$fixture/xdg-shell-protocol.c"
+cc -I "$fixture" $(pkg-config --cflags wayland-client) \
+  "$package_dir/proof/window.c" "$fixture/xdg-shell-protocol.c" \
+  $(pkg-config --libs wayland-client) -o "$fixture/window"
+
+export PYTHONDONTWRITEBYTECODE=1
+case "$mode" in
+  nested)
+    python3 "$package_dir/proof/compositor.py" --compositor "$2" --window "$fixture/window" --scratch "$3"
+    ;;
+  product)
+    python3 "$package_dir/proof/product.py" --cli "$2" --address "$3" --window "$fixture/window" --evidence "$4"
+    ;;
+  *)
+    printf 'Unknown appliance proof mode %s\n' "$mode" >&2
+    exit 2
+    ;;
+esac

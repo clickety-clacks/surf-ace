@@ -1,0 +1,333 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+  compositorPaneIdForSurface,
+  nativePaneInstanceIdsForCompositor,
+  nativePaneWindowGroupsFromCompositorStatus,
+  requestForCompositor,
+  type CompositorControlResponse,
+  type CompositorOverlayRegion,
+  type NativePaneMaterialization,
+} from "../native-pane-bridge.js";
+import {
+  panePresentationRequest,
+  type ObservedPresentationHost,
+  type PanePresentationRequest,
+} from "../pane-presentation.js";
+
+export type ApplianceRect = { x: number; y: number; width: number; height: number };
+export type AppliancePresentation = {
+  windowRef: string;
+  windowIncarnation: string;
+  revision: number;
+  materialization: NativePaneMaterialization;
+  panes: ReadonlyArray<{ paneRef: string; entryId: string | null; viewport: ApplianceRect }>;
+  selected: { paneId: number; paneLineageId: string; overlay: ApplianceRect; content: ApplianceRect } | null;
+  overlays: readonly CompositorOverlayRegion[];
+};
+
+type Layout = {
+  panes: Record<string, ApplianceRect>;
+  overlay_regions: readonly CompositorOverlayRegion[];
+};
+
+type CaptureIdentity = {
+  window_id: string;
+  surface_epoch: string;
+  host_incarnation: string;
+  request_revision: number;
+  focus: unknown;
+};
+
+export type ApplianceObservation = {
+  phase: "pending" | "applied" | "unavailable" | "failed" | "superseded";
+  revision: number | null;
+  host: ObservedPresentationHost | null;
+  focus: unknown;
+  nativeGroups: ReturnType<typeof nativePaneWindowGroupsFromCompositorStatus>;
+  overlayRegions: unknown;
+  message?: string;
+};
+
+export type ApplianceCapture =
+  | { ok: true; png: Buffer; entryId: string | null; revision: number; geometry: CaptureGeometry }
+  | { ok: false; code: "superseded" | "capture_unavailable"; message: string };
+
+type CaptureGeometry = {
+  presentation: CaptureIdentity;
+  logicalRect: ApplianceRect;
+  physicalPixelRect: ApplianceRect;
+  displayScaleFactor: number;
+  rotation: string;
+};
+
+type Status = {
+  pane_presentation_host?: ObservedPresentationHost;
+  pane_presentations?: Array<PanePresentationRequest & { layout?: Layout }>;
+  overlay_regions?: { activeRevision?: number; regions?: unknown };
+  runtime?: { active_focus_target?: unknown; last_diagnostic?: string };
+};
+
+const STATUS_INTERVAL_MS = 500;
+const MAX_RECONNECT_DELAY_MS = 10_000;
+
+function send(socketPath: string, request: object, signal: AbortSignal): Promise<CompositorControlResponse> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ path: socketPath, signal });
+    socket.setEncoding("utf8");
+    let buffer = "";
+    socket.once("error", reject);
+    socket.once("close", () => reject(new Error("compositor closed before sending a reply")));
+    socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) return;
+      try {
+        resolve(JSON.parse(buffer.slice(0, newline)) as CompositorControlResponse);
+      } catch (error) {
+        reject(error);
+      } finally {
+        socket.destroy();
+      }
+    });
+  });
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Per-window appliance bridge. The compositor reports device focus and actual native ownership. */
+export class ApplianceBridge {
+  private readonly lifetime = new AbortController();
+  private readonly listeners = new Set<(state: ApplianceObservation) => void>();
+  private current: AppliancePresentation | null = null;
+  private applied: { snapshot: AppliancePresentation; host: ObservedPresentationHost; revision: number } | null = null;
+  private wireRevision = 0;
+  private queue: Promise<unknown> = Promise.resolve();
+  private monitor: ReturnType<typeof setTimeout> | undefined;
+  private retryDelay = STATUS_INTERVAL_MS;
+  private observation: ApplianceObservation = {
+    phase: "pending", revision: null, host: null, focus: null, nativeGroups: [], overlayRegions: null,
+  };
+
+  constructor(private readonly socketPath: string) {}
+
+  subscribe(listener: (state: ApplianceObservation) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.observation);
+    this.schedule(0);
+    return () => this.listeners.delete(listener);
+  }
+
+  applyPresentation(snapshot: AppliancePresentation): Promise<ApplianceObservation> {
+    const requested = structuredClone(snapshot);
+    this.current = requested;
+    this.schedule(STATUS_INTERVAL_MS);
+    return this.serial(async () => {
+      if (this.current !== requested) return { ...this.observation, phase: "superseded", revision: requested.revision };
+      return this.reconcile();
+    });
+  }
+
+  async setNativeTarget(intent: {
+    operationId: string;
+    launch: NativePaneMaterialization;
+  }): Promise<{ operationId: string; phase: "pending" | "failed" | "unknown"; message?: string }> {
+    return this.serial(async () => {
+      const { operationId, launch } = intent;
+      try {
+        const reply = await this.request(requestForCompositor({ ...launch, op: "native_pane.host" }));
+        this.schedule(0);
+        return reply.ok === true
+          ? { operationId, phase: "pending" }
+          : { operationId, phase: "failed", message: String(reply.error) };
+      } catch (error) {
+        this.schedule(0);
+        return { operationId, phase: "unknown", message: message(error) };
+      }
+    });
+  }
+
+  async releaseNativeTarget(surfaceRef: string, paneRef: string): Promise<void> {
+    return this.serial(async () => {
+      const reply = await this.request({
+        type: "native_pane.release", pane_ids: [compositorPaneIdForSurface(surfaceRef, paneRef)],
+      });
+      if (reply.ok !== true) throw new Error(String(reply.error));
+      this.schedule(0);
+    });
+  }
+
+  async capture(input: {
+    windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number;
+  }): Promise<ApplianceCapture> {
+    return this.serial(async () => {
+      const applied = this.applied;
+      const pane = applied?.snapshot.panes.find((candidate) => candidate.paneRef === input.paneRef);
+      if (!applied || applied.snapshot.windowRef !== input.windowRef ||
+          applied.snapshot.revision !== input.presentationRevision || !pane || pane.entryId !== input.entryId) {
+        return { ok: false, code: "superseded", message: "requested appliance presentation is no longer applied" };
+      }
+      const directory = await mkdtemp(join(tmpdir(), "surf-ace-capture-"));
+      const path = join(directory, "pane.png");
+      try {
+        const presentation: CaptureIdentity = {
+          window_id: input.windowRef,
+          surface_epoch: applied.snapshot.materialization.focus.surfaceEpoch,
+          host_incarnation: applied.host.host_incarnation,
+          request_revision: applied.revision,
+          focus: this.observation.focus,
+        };
+        const response = await this.request({
+          type: "capture_presentation_pane",
+          pane_id: compositorPaneIdForSurface(applied.snapshot.materialization.focus.surfaceId, input.paneRef),
+          output_path: path,
+          presentation,
+        });
+        if (response.ok !== true) throw new Error(String(response.error));
+        const geometry = response.geometry as CaptureGeometry | undefined;
+        if (!geometry || !isDeepStrictEqual(geometry.presentation, presentation)) {
+          throw new Error("compositor returned a different presentation");
+        }
+        return { ok: true, png: await readFile(path), entryId: pane.entryId, revision: applied.snapshot.revision, geometry };
+      } catch (error) {
+        return { ok: false, code: "capture_unavailable", message: message(error) };
+      } finally {
+        await rm(directory, { force: true, recursive: true });
+      }
+    });
+  }
+
+  dispose(): void {
+    this.lifetime.abort();
+    clearTimeout(this.monitor);
+    this.listeners.clear();
+  }
+
+  private schedule(delay: number): void {
+    if (this.lifetime.signal.aborted) return;
+    clearTimeout(this.monitor);
+    this.monitor = setTimeout(() => void this.serial(async () => {
+      await this.reconcile();
+      this.schedule(this.retryDelay === STATUS_INTERVAL_MS ? this.retryDelay : Math.random() * this.retryDelay);
+    }), delay);
+    this.monitor.unref();
+  }
+
+  private serial<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(action);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  private request(request: object): Promise<CompositorControlResponse> {
+    return send(this.socketPath, request, this.lifetime.signal);
+  }
+
+  private publish(state: ApplianceObservation): ApplianceObservation {
+    if (isDeepStrictEqual(state, this.observation)) return this.observation;
+    this.observation = state;
+    for (const listener of this.listeners) listener(state);
+    return state;
+  }
+
+  private async reconcile(): Promise<ApplianceObservation> {
+    const snapshot = this.current;
+    try {
+      const result = await this.request({ type: "get_status" });
+      if (result.ok !== true) throw new Error(String(result.error));
+      let status = result.status as Status;
+      const host = status.pane_presentation_host ?? null;
+      this.retryDelay = STATUS_INTERVAL_MS;
+      if (!host || !snapshot || host.source_rect.width <= 0 || host.source_rect.height <= 0) {
+        this.applied = null;
+        return this.observe(result, snapshot, host, "pending");
+      }
+      const groups = nativePaneWindowGroupsFromCompositorStatus(result);
+      const selectedPane = snapshot.selected && snapshot.materialization.panes.find(
+        (pane) => String(pane.id) === String(snapshot.selected?.paneId),
+      );
+      const selectedNative = selectedPane && compositorPaneIdForSurface(snapshot.materialization.focus.surfaceId, selectedPane.id);
+      const selectedHostIsAttached = groups.some((group) =>
+        group.paneId === selectedNative && group.primaryWindowId !== null);
+      const selectionHost = snapshot.selected ? (selectedHostIsAttached ? "native" : "renderer") : undefined;
+      const accepted = status.pane_presentations?.some((item) =>
+        item.request_revision === this.applied?.revision &&
+        item.window_route.window_id === snapshot.windowRef &&
+        item.window_route.host.host_incarnation === host.host_incarnation &&
+        item.selected?.host === selectionHost);
+      if (!accepted || this.applied?.snapshot !== snapshot || !isDeepStrictEqual(this.applied?.host, host)) {
+        const control = panePresentationRequest(
+          snapshot.materialization, ++this.wireRevision, snapshot.selected,
+          snapshot.selected?.overlay ?? null, snapshot.selected?.content ?? null,
+          { window_id: snapshot.windowRef, renderer_surface_id: String(snapshot.materialization.focus.surfaceId), host },
+        );
+        const surfaceRef = snapshot.materialization.focus.surfaceId;
+        const instances = nativePaneInstanceIdsForCompositor(snapshot.materialization);
+        const layout: Layout = {
+          panes: Object.fromEntries(snapshot.panes.map((pane) =>
+            [compositorPaneIdForSurface(surfaceRef, pane.paneRef), pane.viewport])),
+          overlay_regions: snapshot.overlays.map(({ zIndex, ...region }) => ({
+            ...region,
+            ...(zIndex === undefined ? {} : { zIndex }),
+            paneId: compositorPaneIdForSurface(surfaceRef, region.paneId),
+            paneInstanceId: instances.get(String(region.paneId)) ?? region.paneInstanceId,
+          })),
+        };
+        const selection = control.request.selected;
+        const selected = selection?.host === "native" && selectionHost === "renderer"
+          ? {
+            host: "renderer" as const, renderer_pane_id: selection.renderer_pane_id,
+            pane_lineage_id: selection.pane_lineage_id,
+          }
+          : selection;
+        const request = { ...control.request, selected, layout };
+        const reply = await this.request({ type: control.type, request });
+        if (reply.ok !== true || !isDeepStrictEqual(reply.pane_presentation, request)) {
+          this.applied = null;
+          return this.observe(result, snapshot, host, "failed", String(reply.error ?? "presentation acknowledgement mismatch"));
+        }
+        this.applied = { snapshot, host, revision: request.request_revision };
+        if (this.current !== snapshot) {
+          return { ...this.observation, phase: "superseded", revision: snapshot.revision };
+        }
+        status = reply.status as Status;
+        return this.observe(reply, snapshot, status.pane_presentation_host ?? host, "applied");
+      }
+      return this.observe(result, snapshot, host, "applied");
+    } catch (error) {
+      this.applied = null;
+      this.retryDelay = Math.min(this.retryDelay * 2, MAX_RECONNECT_DELAY_MS);
+      return this.publish({
+        phase: "unavailable", revision: snapshot?.revision ?? null, host: null, focus: null,
+        nativeGroups: [], overlayRegions: null, message: message(error),
+      });
+    }
+  }
+
+  private observe(
+    result: CompositorControlResponse, snapshot: AppliancePresentation | null, host: ObservedPresentationHost | null,
+    phase: ApplianceObservation["phase"], diagnostic?: string,
+  ): ApplianceObservation {
+    const status = result.status as Status;
+    const focus = status.runtime?.active_focus_target ?? null;
+    const hardwareOverlays = status.overlay_regions;
+    diagnostic ??= status.runtime?.last_diagnostic;
+    return this.publish({
+      phase, revision: snapshot?.revision ?? null, host, focus,
+      nativeGroups: nativePaneWindowGroupsFromCompositorStatus(result),
+      overlayRegions: phase === "applied" ? hardwareOverlays?.regions ?? [] : null,
+      ...(diagnostic ? { message: diagnostic } : {}),
+    });
+  }
+}
+
+export function createApplianceBridge(): ApplianceBridge | null {
+  const socket = process.env.SURF_ACE_COMPOSITOR_SOCKET;
+  return process.platform === "linux" && socket ? new ApplianceBridge(socket) : null;
+}

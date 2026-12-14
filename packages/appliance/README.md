@@ -1,0 +1,19 @@
+# Surf Ace Linux appliance
+
+The Electron app uses the appliance compositor when the Linux launch environment supplies `SURF_ACE_COMPOSITOR_SOCKET`. The compositor owns the device output, focus and physical input. Electron supplies pane geometry and overlays through the local Unix socket. Native launch uses the compositor's existing child supervisor. Persistent systemd user journal retention of 14 days or 200 MB belongs to the appliance environment.
+
+## Build
+
+Use Ubuntu 24.04 with Rust 1.95.0, jq, pkg-config, the system linker, and the compositor's EGL, GBM, libinput, libseat, libudev, Wayland and xkbcommon packages. From the assembled Surf Ace checkout run:
+
+```sh
+bash packages/appliance/build.sh vVERSION /path/to/output
+```
+
+The wrapper fetches the exact source in `upstream.env` into a temporary checkout, applies `compositor.patch`, and delegates the locked build and reproducible archive to upstream's packaging script. The output contains the archive, `SHA256SUMS`, and JSON provenance linking the compositor archive and binary hashes to the source, patch and Surf Ace commit. The archive carries the Apache-2.0 license and modification notice.
+
+## Exercise the package
+
+Use a job-owned Linux environment, virtual display and scratch paths. Use the exact compositor binary from the archive. Install the development tools for the Wayland proof client in the test environment, including a C compiler, `wayland-scanner`, the xdg-shell XML and libwayland-client. Run `bash packages/appliance/test.sh nested COMPOSITOR EVIDENCE_DIR` from a private X11 display that supports EGL and XTEST. The proof launches a nested compositor, a main window, and a native window group, checks composed colors and input routing through the nested seat, then restarts the compositor. The nested proof exercises compositor IPC. Device/DRM and persistent journal qualification use their respective isolated environments.
+
+With the matching packaged Electron, service and CLI joined in the disposable fleet, run `bash packages/appliance/test.sh product CLI PANE EVIDENCE_DIR`. The shipped CLI must list that pane, launch native content at that exact address and report an applied host and overlay state before its composed capture supplies the matching entry, revision and pixels.

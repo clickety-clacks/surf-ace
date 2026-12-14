@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Exercise the packaged compositor itself on an already isolated nested display."""
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import time
+import zlib
+from pathlib import Path
+
+BLUE = (0x18, 0x3c, 0x90)
+ORANGE = (0xcf, 0x48, 0x1c)
+
+
+def until(description, read):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            actual = read()
+            if actual:
+                return actual
+        except (FileNotFoundError, ConnectionRefusedError, socket.timeout, json.JSONDecodeError):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(description)
+
+
+def palette(path):
+    """Read RGB pixels from the compositor's 8-bit RGB or RGBA PNG."""
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks = []
+    offset = 8
+    while offset < len(data):
+        size, chunk = struct.unpack_from(">I4s", data, offset)
+        payload = data[offset + 8:offset + 8 + size]
+        if chunk == b"IHDR":
+            width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", payload)
+            assert depth == 8 and color in (2, 6) and interlace == 0
+        elif chunk == b"IDAT":
+            chunks.append(payload)
+        offset += size + 12
+    channels = 3 if color == 2 else 4
+    row_bytes = width * channels
+    pixels = zlib.decompress(b"".join(chunks))
+    colors = set()
+    previous = bytearray(row_bytes)
+    for y in range(height):
+        offset = y * (row_bytes + 1)
+        mode = pixels[offset]
+        current = bytearray(pixels[offset + 1:offset + 1 + row_bytes])
+        for i, value in enumerate(current):
+            left = current[i - channels] if i >= channels else 0
+            top_left = previous[i - channels] if i >= channels else 0
+            up = previous[i]
+            if mode == 0:
+                predictor = 0
+            elif mode == 1:
+                predictor = left
+            elif mode == 2:
+                predictor = up
+            elif mode == 3:
+                predictor = (left + up) // 2
+            else:
+                assert mode == 4
+                estimate = left + up - top_left
+                predictor = min((left, up, top_left), key=lambda v: abs(estimate - v))
+            current[i] = (value + predictor) & 255
+        for x in range(0, row_bytes, channels):
+            colors.add(tuple(current[x:x + 3]))
+        previous = current
+    return colors
+
+
+def rect(x, y, width, height):
+    return dict(x=x, y=y, width=width, height=height)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compositor", type=Path, required=True)
+    parser.add_argument("--window", type=Path, required=True)
+    parser.add_argument("--scratch", type=Path, required=True)
+    options = parser.parse_args()
+    scratch = options.scratch.resolve()
+    scratch.mkdir(mode=0o700)
+    runtime = scratch / "runtime"
+    runtime.mkdir(mode=0o700)
+    socket_path = scratch / "control"
+    client = str(options.window.resolve())
+    main_log, native_log = scratch / "main.events", scratch / "native.events"
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(scratch / "config"),
+               XDG_DATA_HOME=str(scratch / "data"), XDG_STATE_HOME=str(scratch / "state"),
+               WINIT_UNIX_BACKEND="x11")
+    env.pop("WAYLAND_DISPLAY", None)
+    intent = {
+        "process": {"command": client, "args": ["proof-main"], "env": {"SURF_ACE_PROOF_EVENTS": str(main_log)}},
+        "binding": {"kind": "app_id", "app_id": "proof-main"},
+    }
+
+    def request(kind, **values):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
+            link.settimeout(2)
+            link.connect(str(socket_path))
+            link.sendall(json.dumps(dict(type=kind, **values)).encode() + b"\n")
+            return json.loads(link.makefile("rb").readline())
+
+    def status():
+        return request("get_status")["status"]
+
+    def applied(reply):
+        assert reply["ok"], reply.get("error")
+        return reply
+
+    def launch():
+        return subprocess.Popen([
+            str(options.compositor.resolve()), "serve", "--runtime", "winit",
+            "--socket-path", str(socket_path), "--main-app-launch-intent-json", json.dumps(intent),
+        ], env=env, stdout=log, stderr=log, start_new_session=True)
+
+    def stop(process):
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=10)
+
+    def host():
+        observed = status().get("pane_presentation_host")
+        if observed and observed["source_rect"] == observed["logical_rect"] and observed["source_rect"]["width"] > 0:
+            return observed
+        return None
+
+    def layout_for(observed, revision, generation, tiles, overlays):
+        return dict(version=1, request_revision=revision, presentation_generation=generation,
+                    window_route=dict(window_id="proof-window", renderer_surface_id="proof-surface", host=observed),
+                    selected=None, overlay_rect=None, content_rect=None,
+                    layout=dict(panes=tiles, overlay_regions=overlays))
+
+    def capture(name, revision, observed, focus, pane):
+        output = scratch / (name + ".png")
+        identity = dict(window_id="proof-window", surface_epoch="proof-instance",
+                        host_incarnation=observed["host_incarnation"], request_revision=revision, focus=focus)
+
+        def frame():
+            reply = request("capture_presentation_pane", pane_id=pane, output_path=str(output),
+                            presentation=identity)
+            if reply["ok"]:
+                assert reply["geometry"]["presentation"] == identity
+                return reply["geometry"]
+            return None
+
+        return until(f"matching capture unavailable for {name}", frame), output
+
+    with (scratch / "compositor.log").open("wb") as log:
+        compositor = launch()
+        try:
+            observed = until("main host did not bind", host)
+            root = observed["logical_rect"]
+            left = rect(0, 0, root["width"] / 2, root["height"])
+            right = rect(root["width"] / 2, 0, root["width"] / 2, root["height"])
+            # Make the primary pane narrow enough that its accessory can
+            # overlap the other tile without obscuring all underlying pixels.
+            left["width"] = root["width"] / 4
+            right["x"] = left["width"]
+            right["width"] = root["width"] - left["width"]
+            generation = dict(surface_id="proof-surface", surface_epoch="proof-instance", topology_epoch=1,
+                              geometry_revision=1, focus_revision=0, pane_instances={"native": "lineage"})
+            applied(request("native_pane.host", presentation_generation=generation, panes=[dict(
+                id="native", revision=1, content_id="target", binding_id="binding", launchToken="fixture-launch",
+                geometry=dict(**left, coordinateSpace="compositor_logical"), target="native_app",
+                process=dict(command=client, args=["proof-native", "accessory"],
+                             env={"SURF_ACE_PROOF_EVENTS": str(native_log)}),
+                windowGroup=dict(launchIdentity=dict(launchToken="fixture-launch", paneId="native",
+                                                     paneInstanceId="lineage", surfaceId="proof-surface", targetId="target"),
+                                 policy=dict(accessoryVisibility="focused_pane_only", clipToPane=False,
+                                             constrainToPane=False, denyForeignToplevels=True,
+                                             primaryVisibility="always", sameLaunchSecondaryToplevels="accept"))
+            )]))
+            tiles = dict(native=left, renderer=right)
+            overlays = [dict(regionId="top", paneId="native", paneInstanceId="binding",
+                             kind="native_pane", rect=rect(0, 0, 20, 20), zIndex=1, captures=["pointer_button"])]
+            control = layout_for(observed, 1, generation, tiles, overlays)
+            reply = applied(request("pane_presentation.set", request=control))
+            assert reply["pane_presentation"] == control
+            assert reply["status"]["overlay_regions"]["activeRevision"] == 1
+            _, before = capture("before", 1, observed, reply["status"]["runtime"].get("active_focus_target"), "renderer")
+            before_colors = palette(before)
+            assert BLUE in before_colors and ORANGE not in before_colors, "unfocused accessory obscures underlying output"
+
+            window_id = until("nested X window did not appear", lambda:
+                              subprocess.run(["xdotool", "search", "--pid", str(compositor.pid)],
+                                             capture_output=True, text=True).stdout.split())
+            window_id = window_id[0]
+            window_geometry = subprocess.run(["xdotool", "getwindowgeometry", "--shell", window_id],
+                                             check=True, capture_output=True, text=True).stdout
+            width = int(re.search(r"^WIDTH=(\d+)$", window_geometry, re.M)[1])
+            scale = width / root["width"]
+
+            def click(x, y, *button):
+                subprocess.run(["xdotool", "mousemove", "--window", window_id,
+                                str(int(x * scale)), str(int(y * scale)), *button], check=True)
+
+            def groups():
+                return status().get("native_pane_window_groups") or []
+
+            def group_ready():
+                return next((group for group in groups() if group.get("acceptedSecondaryCount", 0) > 0), None)
+
+            until("native primary and accessory did not attach", group_ready)
+            click(left["width"] / 2, left["height"] / 2, "click", "1")
+            focus = {"native_pane": {"pane_id": "native"}}
+            until("click did not focus native pane", lambda: status()["runtime"].get("active_focus_target") == focus)
+            _, focused = capture("focused", 1, observed, focus, "renderer")
+            colors = palette(focused)
+            assert BLUE in colors and ORANGE in colors, "focused accessory must overlap visible underlying pixels"
+
+            group = group_ready()
+            accessory = next(member for member in group["members"] if member["role"] != "primary")
+            bounds = accessory["bounds"]
+            click(right["x"] + right["width"] * 0.9, right["height"] * 0.75, "click", "1")
+            until("focus did not return to the main surface",
+                  lambda: status()["runtime"].get("active_focus_target") == "main_app")
+            _, unfocused = capture("unfocused", 1, observed, "main_app", "renderer")
+            assert ORANGE not in palette(unfocused)
+            click(left["width"] / 2, left["height"] / 2, "click", "1")
+            until("native pane did not regain focus", lambda: status()["runtime"].get("active_focus_target") == focus)
+            restored = next(member for member in group_ready()["members"] if member["role"] != "primary")
+            assert restored["id"] == accessory["id"] and restored["bounds"] == bounds
+            click(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2, "mousedown", "1")
+            until("accessory did not receive the held press", lambda: "accessory pressed" in native_log.read_text())
+            host_pane = next(pane for pane in status()["panes"] if pane["id"] == "native")
+            os.kill(host_pane["external_native_state"]["pid"], signal.SIGTERM)
+            until("native owner loss did not cancel held grab", lambda:
+                  "grab canceled=true" in (status()["runtime"].get("last_diagnostic") or ""))
+            subprocess.run(["xdotool", "mouseup", "1"], check=True)
+            click(right["x"] + right["width"] / 2, right["height"] / 2, "click", "1")
+            until("ordinary input did not return to Surf Ace", lambda: "primary pressed" in main_log.read_text())
+            stop(compositor)
+            compositor = launch()
+            restart = until("new compositor did not bind the main host", host)
+            assert restart["host_incarnation"] != observed["host_incarnation"]
+            reply = applied(request("pane_presentation.set", request=layout_for(
+                restart, 2, dict(generation, pane_instances={}), tiles, [])))
+            _, recovered = capture("recovered", 2, restart, reply["status"]["runtime"].get("active_focus_target"), "renderer")
+            assert ORANGE not in palette(recovered) and BLUE in palette(recovered)
+        except Exception:
+            try:
+                current = status()
+                runtime_status = current["runtime"]
+                fields = ("phase", "backend", "last_diagnostic", "main_app_surface_id",
+                          "main_app_launch_state", "logical_surface_width", "logical_surface_height",
+                          "redraw_count", "window_width", "window_height")
+                (scratch / "failure-status.json").write_text(json.dumps({
+                    "runtime": {key: runtime_status.get(key) for key in fields},
+                    "observedHost": current.get("pane_presentation_host"),
+                    "overlayCount": current.get("overlay_regions", {}).get("regionCount"),
+                    "groups": current.get("native_pane_window_groups", []),
+                }, indent=2))
+            except (OSError, KeyError, ValueError):
+                pass
+            raise
+        finally:
+            stop(compositor)
+    print("verified nested host, native accessory overlap/input, composed capture and compositor restart")
+
+
+if __name__ == "__main__":
+    main()
