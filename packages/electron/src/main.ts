@@ -96,7 +96,24 @@ function nativeBindings(candidates: readonly Pane[]) {
   });
 }
 
-async function detachNative(windowRef: string, candidates: readonly Pane[]) {
+class NativeHandoffRefused extends EditError {
+  constructor(message: string, private readonly windowId: string, private readonly bindings: ReturnType<typeof nativeBindings>) {
+    super("native_detach_failed", message);
+  }
+
+  clearPending(state: State) {
+    const window = state.windows.find((item) => windowViewId(item) === this.windowId);
+    if (!window) return;
+    for (const pane of panes(window.tree)) {
+      const target = activeNativeTarget(pane);
+      if (target?.launchToken && this.bindings.some(({ paneId, token }) => paneId === pane.blankEntryId && token === target.launchToken)) {
+        delete target.detachPending;
+      }
+    }
+  }
+}
+
+async function detachNative(windowRef: string, candidates: readonly Pane[], recordClose?: (state: State, window: LocalWindow) => void) {
   const bridge = appliance.bridge;
   const bindings = nativeBindings(candidates);
   if (!bridge || !bindings.length) return;
@@ -112,42 +129,43 @@ async function detachNative(windowRef: string, candidates: readonly Pane[]) {
   };
   await views.present();
   const fresh = bindings.filter(({ pending }) => !pending);
-  let surfaceRef: string | undefined;
-  if (fresh.length) {
+  if (fresh.length || recordClose) {
+    let surfaceRef: string | undefined;
     try {
-      surfaceRef = await bridge.preflightNativeDetach(windowRef, fresh);
+      if (fresh.length) surfaceRef = await bridge.preflightNativeDetach(windowRef, fresh);
     } catch (error) {
       if (views.quitting) throw error;
       throw new EditError("native_detach_failed", String(error));
     }
-  }
-  for (const { paneId, ref, token, pending } of bindings) {
-    const route = pending ?? { surfaceRef: surfaceRef!, paneRef: ref };
-    const activeWindow = await store.order(async () => {
+    // Keep the whole close intent and every route in one durable edit before any detach.
+    await store.order(async () => {
       const state = structuredClone(store.state);
-      const { window, target } = bindingTarget(state, paneId, token);
-      if (!target.detachPending) {
-        target.detachPending = route;
-        await store.save(state);
+      for (const { paneId, ref, token } of fresh) {
+        const { target } = bindingTarget(state, paneId, token);
+        target.detachPending = { surfaceRef: surfaceRef!, paneRef: ref };
       }
-      return window.ref;
+      const { paneId, token } = bindings[0];
+      recordClose?.(state, bindingTarget(state, paneId, token).window);
+      await store.save(state);
     });
-    let refusal: NativeDetachRefused | undefined;
+  }
+  for (const { paneId, token } of bindings) {
+    const { window, target } = bindingTarget(store.state, paneId, token);
+    if (!target.detachPending) throw new Error("The persisted native detach route is missing");
     try {
-      await bridge.detachNativeTarget(activeWindow, route, token);
+      await bridge.detachNativeTarget(window.ref, target.detachPending, token);
     } catch (error) {
       if (views.quitting || !(error instanceof NativeDetachRefused)) throw error;
-      refusal = error;
+      throw new NativeHandoffRefused(error.message, id, bindings);
     }
     await store.order(async () => {
       const state = structuredClone(store.state);
       const { target } = bindingTarget(state, paneId, token);
-      if (!refusal) delete target.launchToken;
+      delete target.launchToken;
       delete target.detachPending;
       await store.save(state);
     });
     views.redraw();
-    if (refusal) throw new EditError("native_detach_failed", refusal.message);
   }
 }
 
@@ -230,24 +248,17 @@ async function localEdit(edit: LocalEdit) {
     else if (found && (closing || entry || edit.action === "clear" ||
         (edit.action === "back" && historyIndex(found.pane, -1) !== found.pane.index) ||
         (edit.action === "forward" && historyIndex(found.pane, 1) !== found.pane.index))) affected = [found.pane];
-    if (closing && appliance.bridge && nativeBindings(affected).length && !active?.localNativeClose) {
-      await store.order(async () => {
-        const state = structuredClone(store.state);
-        const window = state.windows.find(({ ref }) => ref === edit.windowRef);
-        if (!window) return;
-        window.localNativeClose = { paneId: found?.pane.blankEntryId };
-        await store.save(state);
-      });
-    }
     try {
-      await detachNative(edit.windowRef, affected);
+      await detachNative(edit.windowRef, affected, closing && !active?.localNativeClose ? (_state, window) => {
+        window.localNativeClose ??= { paneId: found?.pane.blankEntryId };
+      } : undefined);
     } catch (error) {
-      if (closing && !views.quitting && error instanceof EditError) {
+      if (!views.quitting && error instanceof NativeHandoffRefused) {
         await store.order(async () => {
           const state = structuredClone(store.state);
           const window = state.windows.find(({ ref }) => ref === edit.windowRef);
-          if (!window?.localNativeClose) return;
-          delete window.localNativeClose;
+          if (closing && window) delete window.localNativeClose;
+          error.clearPending(state);
           await store.save(state);
         });
       }
@@ -299,6 +310,13 @@ async function localEdit(edit: LocalEdit) {
       views.setError("");
       refresh();
     });
+  }).catch((error) => {
+    const pending = store.state.windows.find(({ ref }) => ref === edit.windowRef)?.localNativeClose;
+    if (!views.quitting && pending && (edit.action === "closeWindow" || edit.action === "close")) {
+      views.setError("Native close pending · " + String(error));
+      return;
+    }
+    throw error;
   });
 }
 
@@ -390,7 +408,7 @@ async function command(message: Command, media: MediaLane) {
   const existing = store.state.receipts[key];
   if (existing) {
     const reply = wireReceipt(message, existing, media, signature);
-    if (reply.state === "pending" && message.type === "invoke") resumeNativeClose(key, existing);
+    if (reply.state === "pending") resumeNativeClose(key, existing);
     return reply;
   }
   const pending = () => {
@@ -436,7 +454,15 @@ async function command(message: Command, media: MediaLane) {
     void execution.catch((error) => views.setError("Could not save capture receipt · " + String(error)));
     return resultFor(message, "pending", { entryId: message.args.entryId });
   }
-  return wireReceipt(message, await execution, media);
+  try {
+    return wireReceipt(message, await execution, media);
+  } catch (error) {
+    const receipt = store.state.receipts[key];
+    if (receipt?.nativeClose || (message.action === "close" && receipt)) {
+      return wireReceipt(message, receipt, media);
+    }
+    throw error;
+  }
 }
 
 async function executeCommand(message: Command, key: string, signature: string, staged?: string) {
@@ -445,16 +471,12 @@ async function executeCommand(message: Command, key: string, signature: string, 
   if (found) {
     try {
       const affected = nativeHandoffPanes(store.state, found.window, found.pane, message, staged);
-      if (message.action === "close" && nativeBindings(affected).length) {
-        await store.order(async () => {
-          if (store.state.receipts[key]) return;
-          const { controllerId, requestId, target, action } = message;
-          const receipt: Receipt = { controllerId, requestId, target, action, fingerprint: signature,
-            state: "pending", nativeClose: message };
-          await store.save({ ...store.state, receipts: { ...store.state.receipts, [key]: receipt } });
-        });
-      }
-      await detachNative(found.window.ref, affected);
+      await detachNative(found.window.ref, affected, message.action === "close" && !store.state.receipts[key] ? (state) => {
+        if (state.receipts[key]) return;
+        const { controllerId, requestId, target, action } = message;
+        state.receipts[key] = { controllerId, requestId, target, action, fingerprint: signature,
+          state: "pending", nativeClose: message };
+      } : undefined);
     } catch (error) {
       if (!(error instanceof EditError)) throw error;
       detachFailure = error;
@@ -615,6 +637,7 @@ function nativeHandoffPanes(state: State, window: LocalWindow, pane: Pane, messa
 async function commitCommand(message: Command, key: string, signature: string, staged?: string, detachFailure?: EditError) {
   const { controllerId, requestId, target, action, args } = message;
   const state = structuredClone(store.state);
+  if (detachFailure instanceof NativeHandoffRefused) detachFailure.clearPending(state);
   const found = resolve(state, target);
   const receipt: Receipt = { controllerId, requestId, target, action, fingerprint: signature, state: "committed" };
   if (!found) {
@@ -963,8 +986,18 @@ async function start() {
         if (edit) void localEdit(edit).catch((error) => { if (!views.quitting) views.setError(String(error)); });
       } else if (!remoteCloses.has(ref)) {
         const uncertain = leaves.filter((pane) => activeNativeTarget(pane)?.detachPending);
-        if (uncertain.length) void windowEdit(ref, () => detachNative(ref, uncertain))
-          .catch((error) => { if (!views.quitting) views.setError(String(error)); });
+        if (uncertain.length) void windowEdit(ref, async () => {
+          try {
+            await detachNative(ref, uncertain);
+          } catch (error) {
+            if (!views.quitting && error instanceof NativeHandoffRefused) await store.order(async () => {
+              const state = structuredClone(store.state);
+              error.clearPending(state);
+              await store.save(state);
+            });
+            throw error;
+          }
+        }).catch((error) => { if (!views.quitting) views.setError(String(error)); });
       }
     }
   }
