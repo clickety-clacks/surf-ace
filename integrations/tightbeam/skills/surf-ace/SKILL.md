@@ -31,7 +31,9 @@ entry, and `displayed` confirms presentation was observed. An `unknown`
 operation may have committed. Use its `requestId` with `status` before
 taking another action. Run `surf-ace requests` to find saved request IDs
 if the caller stopped before printing a result. Match the original pane
-and the show input before checking status. A URL show reports its origin
+and saved input before checking status. A close reports `input.scope`
+(`pane` or `window`), the affected pane IDs and generations, and the
+expected inventory and topology revisions. A URL show reports its origin
 and the SHA-256 of the exact submitted URL, with credential-bearing URL
 parts omitted from the output. For example, compare `printf '%s' "$URL" |
 sha256sum` on Linux or `printf '%s' "$URL" | shasum -a 256` on macOS. A file

@@ -51,6 +51,13 @@ impl Request {
                     "mediaType":file["mediaType"],
                 });
             }
+        } else if self.action == "close" {
+            summary["input"] = json!({
+                "scope":self.args["scope"],
+                "affected":self.args["affected"],
+                "expectedInventoryRevision":self.args["expectedInventoryRevision"],
+                "expectedTopologyRevision":self.args["expectedTopologyRevision"],
+            });
         }
         summary
     }

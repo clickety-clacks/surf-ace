@@ -76,6 +76,7 @@ class Fleet:
         self.requests = {}
         self.binary_observations = []
         self.capture_fault = None
+        self.interrupted_closes = None
 
     def target(self):
         generation = 1 if self.owner == "first" else 2
@@ -236,8 +237,13 @@ class Fleet:
                     assert args[field] == revision, args
                 if action == "resize":
                     assert args["splitId"] == "split-1" and len(args["children"]) == 2
-                if action == "close" and args["scope"] == "window":
-                    assert len(args["affected"]) == 2
+                if action == "close":
+                    assert len(args["affected"]) == (2 if args["scope"] == "window" else 1)
+                    if self.interrupted_closes is not None:
+                        await self.interrupted_closes.put(args["scope"])
+                        await socket.wait_closed()
+                        return
+                    fields.update(closed=args["affected"], inventoryRevision=5, topologyRevision=6)
                 if action == "rename" and args["name"] == "stale":
                     fields.update(state="failed", code="stale_topology", details={"topologyRevision": 6})
             elif action == "native.list":
@@ -455,6 +461,38 @@ async def exercise(binary, root):
         stored_file = [row for row in saved["requests"] if row["requestId"] == pdf["requestId"]][0]
         assert stored_file["input"]["sha256"] == hashlib.sha256(PDF).hexdigest()
         assert stored_file["input"]["byteLength"] == str(len(PDF))
+
+        earlier_ids = {row["requestId"] for row in saved["requests"]}
+        a.interrupted_closes = asyncio.Queue()
+        pane_caller = await start("close", "a1")
+        window_caller = await start("close", "a1", "--window")
+        assert {await a.interrupted_closes.get(), await a.interrupted_closes.get()} == {"pane", "window"}
+        for caller in (pane_caller, window_caller):
+            caller.kill()
+            output, stderr = await caller.communicate()
+            assert output == b"", (output, stderr)
+        a.interrupted_closes = None
+
+        rows = (await call("requests"))["requests"]
+        close_rows = [row for row in rows if row["action"] == "close" and row["requestId"] not in earlier_ids]
+        assert len(close_rows) == 2
+        by_scope = {row["input"]["scope"]: row for row in close_rows}
+        assert set(by_scope) == {"pane", "window"}
+        pane_close, window_close = by_scope["pane"], by_scope["window"]
+        target = pane_close["target"]
+        assert target == window_close["target"]
+        pane = {field: target[field] for field in ("paneId", "paneGeneration")}
+        assert pane_close["input"]["affected"] == [pane]
+        assert window_close["input"]["affected"] == [pane, {"paneId": "sibling", "paneGeneration": 3}]
+        for row in close_rows:
+            assert row["input"]["expectedInventoryRevision"] == 4
+            assert row["input"]["expectedTopologyRevision"] == 5
+            assert (await call("status", row["requestId"], code=1))["state"] == "not_committed"
+        replay = await call("retry", pane_close["requestId"])
+        assert replay["state"] == "committed" and replay["closed"] == [pane]
+        assert (await call("status", window_close["requestId"], code=1))["state"] == "not_committed"
+        print("close recovery selected pane scope from public requests; window stayed not_committed")
+
         a.online = False
         assert (await call("close", "1", code=1))["code"] == "offline"
         a.online = True
