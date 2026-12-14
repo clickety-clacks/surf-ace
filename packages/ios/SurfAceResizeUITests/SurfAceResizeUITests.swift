@@ -159,9 +159,11 @@ final class SurfAceResizeUITests: XCTestCase {
         settings.tap()
         let field = app.textFields["surf-ace-registry-url-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 15))
+        let clear = app.buttons["Clear saved URL"]
+        if clear.isEnabled { clear.tap() }
         field.tap()
-        field.typeKey("a", modifierFlags: .command)
         field.typeText(destination)
+        XCTAssertEqual(field.value as? String, destination)
         app.buttons["Switch fleet…"].tap()
         let confirm = app.buttons["Switch fleet"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 15))
