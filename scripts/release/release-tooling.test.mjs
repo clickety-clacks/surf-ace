@@ -47,7 +47,7 @@ import {
 import {
   SURF_ACE_APPLIANCE_ASSET,
   TIGHTBEAM,
-  TIGHTBEAM_BUILD_COMMANDS,
+  tightbeamBuildCommands,
   TIGHTBEAM_PLATFORM_ASSETS,
   TIGHTBEAM_PUBLIC_FILES,
   TIGHTBEAM_ROUTING,
@@ -1036,7 +1036,18 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
   assert.match(publishJob, /release_assets\+=\("release\/\$\{name\}"\)/);
   assert.match(workflow, /VERSION_NAME_MISMATCH/);
   assert.doesNotMatch(workflow, /test "\$\{tooling_version\}" = "\$\{product_version\}"/);
-  assert.doesNotMatch(TIGHTBEAM_BUILD_COMMANDS.join("\n"), /xcodebuild archive|-exportArchive|\.ipa\b/);
+  const buildCommands = tightbeamBuildCommands(["linux", "macos"]);
+  assert.doesNotMatch(buildCommands.join("\n"), /xcodebuild archive|-exportArchive|\.ipa\b/);
+  for (const platform of ["linux", "mac"]) {
+    const desktop = buildCommands.find((command) => command.includes(`electron-builder --${platform} `));
+    assert.ok(desktop.includes(`--config.extraMetadata.version ${TIGHTBEAM.version}`));
+  }
+  const cliBuilds = buildCommands.filter((command) => command.includes(" cargo build "));
+  assert.equal(cliBuilds.length, 2);
+  for (const command of cliBuilds) {
+    assert.ok(command.includes(`SURF_ACE_BUILD_COMMIT=${TIGHTBEAM.candidateCommit}`));
+    assert.ok(command.includes(`SURF_ACE_BUILD_VERSION=${TIGHTBEAM.version}`));
+  }
 });
 
 test("publication requires every platform gate and both packaged desktop candidates", async () => {

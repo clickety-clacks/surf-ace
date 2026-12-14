@@ -99,15 +99,53 @@ export const TIGHTBEAM_TEST_COMMANDS = Object.freeze([
   "xcodebuild test -project source/packages/ios/SurfAce.xcodeproj -scheme SurfAce -configuration Release -derivedDataPath ./DerivedData ENABLE_TESTABILITY=YES -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 180 -destination 'platform=iOS Simulator,id=$SIMULATOR_UUID' -resultBundlePath '$RESULT_BUNDLE'",
 ]);
 
-export const TIGHTBEAM_BUILD_COMMANDS = Object.freeze([
-  "pnpm --dir source fetch --frozen-lockfile",
-  "pnpm --dir source install --offline --frozen-lockfile",
-  `rustup run ${TOOLCHAINS.rust} cargo build --manifest-path source/packages/cli/Cargo.toml --target-dir source/packages/cli/target --release --locked --target ${TOOLCHAINS.linuxRustTarget}`,
-  "pnpm --dir source --filter @surf-ace/protocol build",
-  "pnpm --dir source --filter @surf-ace/allocator build",
-  'bash packages/appliance/build.sh "v$PRODUCT_VERSION" "$OUTPUT_DIR"',
-  "pnpm --dir source --filter @surf-ace/electron build",
-  "pnpm --dir source --filter @surf-ace/electron exec electron-builder --linux dir --x64 --publish never --config.executableName surf-ace",
-  `rustup run ${TOOLCHAINS.rust} cargo build --manifest-path source/packages/cli/Cargo.toml --target-dir source/packages/cli/target --release --locked --target ${TOOLCHAINS.macosRustTarget}`,
-  "pnpm --dir source --filter @surf-ace/electron exec electron-builder --mac dir --arm64 --publish never",
-]);
+export function tightbeamBuildIdentity() {
+  return {
+    SURF_ACE_BUILD_COMMIT: TIGHTBEAM.candidateCommit,
+    SURF_ACE_BUILD_VERSION: TIGHTBEAM.version,
+  };
+}
+
+export function tightbeamCliBuildArgs(source, target) {
+  return [
+    "run", TOOLCHAINS.rust, "cargo", "build", "--manifest-path", `${source}/packages/cli/Cargo.toml`,
+    "--target-dir", `${source}/packages/cli/target`, "--release", "--locked", "--target", target,
+  ];
+}
+
+export function tightbeamElectronBuildArgs(source, platform) {
+  return [
+    "--dir", source, "--filter", "@surf-ace/electron", "exec", "electron-builder",
+    ...(platform === "linux" ? ["--linux", "dir", "--x64"] : ["--mac", "dir", "--arm64"]),
+    "--publish", "never", "--config.extraMetadata.version", TIGHTBEAM.version,
+    ...(platform === "linux" ? ["--config.executableName", "surf-ace"] : []),
+  ];
+}
+
+export function tightbeamBuildCommands(components) {
+  const identity = Object.entries(tightbeamBuildIdentity()).map(([name, value]) => `${name}=${value}`).join(" ");
+  const cargo = (target) =>
+    `${identity} RUSTC="$(rustup which --toolchain ${TOOLCHAINS.rust} rustc)" rustup ${tightbeamCliBuildArgs("source", target).join(" ")}`;
+  const electron = (platform) => `pnpm ${tightbeamElectronBuildArgs("source", platform).join(" ")}`;
+  const buildProtocol = "pnpm --dir source --filter @surf-ace/protocol build";
+  const buildDesktop = `${identity} pnpm --dir source --filter @surf-ace/electron build`;
+
+  return [
+    "pnpm --dir source fetch --frozen-lockfile",
+    "pnpm --dir source install --offline --frozen-lockfile",
+    ...(components.includes("linux") ? [
+      cargo(TOOLCHAINS.linuxRustTarget),
+      buildProtocol,
+      `${identity} pnpm --dir source --filter @surf-ace/allocator build`,
+      buildDesktop,
+      electron("linux"),
+      '(cd source && bash packages/appliance/build.sh "v$PRODUCT_VERSION" "$OUTPUT_DIR")',
+    ] : []),
+    ...(components.includes("macos") ? [
+      cargo(TOOLCHAINS.macosRustTarget),
+      buildProtocol,
+      buildDesktop,
+      electron("macos"),
+    ] : []),
+  ];
+}

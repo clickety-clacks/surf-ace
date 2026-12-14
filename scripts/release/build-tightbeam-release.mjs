@@ -6,7 +6,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   SURF_ACE_APPLIANCE_ASSET,
   TIGHTBEAM,
-  TIGHTBEAM_BUILD_COMMANDS,
   TIGHTBEAM_PLATFORM_ASSETS,
   TIGHTBEAM_ROUTING,
   TIGHTBEAM_SKILL_ASSET,
@@ -14,6 +13,10 @@ import {
   TIGHTBEAM_TOOLING_TAG,
   TOOLCHAINS,
   tightbeamAssetsForComponents,
+  tightbeamBuildCommands,
+  tightbeamBuildIdentity,
+  tightbeamCliBuildArgs,
+  tightbeamElectronBuildArgs,
   tightbeamComponentsForAssets,
 } from "./tightbeam-release-config.mjs";
 import {
@@ -46,7 +49,6 @@ export const TIGHTBEAM_LINUX_SERVER_FILES = Object.freeze([
   ...SERVICE_SCHEMAS.map((name) => `server/sql/${name}`),
   "server/dist/main.mjs",
   "server/build.json",
-  "server/schema.json",
   "service/surf-ace-server@.service",
 ]);
 export const TIGHTBEAM_LINUX_RUNTIME_FILES = TIGHTBEAM_LINUX_SERVER_FILES;
@@ -172,7 +174,6 @@ export async function assembleTightbeamLinuxStage({ sourceDir, stageDir, target 
       `server/sql/${name}`, path.join(source, "packages/allocator/sql", name),
     ])),
     "service/surf-ace-server@.service": path.join(toolingRoot, "scripts/release/templates/surf-ace-server@.service"),
-    "server/schema.json": path.join(source, "packages/protocol/schema.json"),
   };
   await removeIfExists(stage);
   await fs.mkdir(stage, { recursive: true });
@@ -210,11 +211,7 @@ export async function assembleTightbeamCliStage({ binary, stageDir, platform }) 
 }
 
 function releaseBuildEnvironment() {
-  return {
-    ...process.env,
-    SURF_ACE_BUILD_COMMIT: TIGHTBEAM.candidateCommit,
-    SURF_ACE_BUILD_VERSION: TIGHTBEAM.version,
-  };
+  return { ...process.env, ...tightbeamBuildIdentity() };
 }
 
 async function buildTightbeamCli(source, target) {
@@ -225,10 +222,7 @@ async function buildTightbeamCli(source, target) {
     throw new Error(`release_rust_version_mismatch: expected ${toolchain}\n${version}`);
   }
   process.stdout.write(`${version}\n`);
-  await run("rustup", ["run", toolchain, "cargo",
-    "build", "--manifest-path", path.join(source, "packages/cli/Cargo.toml"),
-    "--target-dir", path.join(source, "packages/cli/target"), "--release", "--locked", "--target", target,
-  ], { env: { ...releaseBuildEnvironment(), RUSTC: rustc } });
+  await run("rustup", tightbeamCliBuildArgs(source, target), { env: { ...releaseBuildEnvironment(), RUSTC: rustc } });
 }
 
 export async function buildTightbeamLinuxStage({ sourceDir, stageDir, target = TOOLCHAINS.linuxRustTarget }) {
@@ -378,7 +372,7 @@ export async function buildTightbeamLinuxPackages({ sourceDir, outputDir, target
   await removeIfExists(cliStage);
 
   await removeIfExists(path.join(source, "packages/electron/dist/package"));
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "exec", "electron-builder", "--linux", "dir", "--x64", "--publish", "never", "--config.executableName", "surf-ace", "--config.extraMetadata.version", TIGHTBEAM.version]);
+  await run("pnpm", tightbeamElectronBuildArgs(source, "linux"));
   const electronRoot = path.join(source, "packages/electron/dist/package/linux-unpacked");
   await fs.access(path.join(electronRoot, "resources/app.asar"));
   await installLinuxElectronLauncher(electronRoot);
@@ -413,8 +407,7 @@ export async function buildTightbeamMacosPackages({ sourceDir, outputDir, unsign
   await createDirectoryTarGz(cliStage, "surf-ace-cli", cliArchive, epoch);
   await removeIfExists(cliStage);
   await removeIfExists(path.join(source, "packages/electron/dist/package"));
-  const electronArgs = ["--dir", source, "--filter", "@surf-ace/electron", "exec", "electron-builder",
-    "--mac", "dir", "--arm64", "--publish", "never", "--config.extraMetadata.version", TIGHTBEAM.version];
+  const electronArgs = tightbeamElectronBuildArgs(source, "macos");
   if (unsigned) electronArgs.push("--config.mac.identity=null");
   await run("pnpm", electronArgs);
   const app = path.join(source, "packages/electron/dist/package/mac-arm64/Surf Ace.app");
@@ -522,7 +515,7 @@ export async function writeTightbeamManifest({
       build: qualificationBuildCommands,
       tests: [],
     } : {
-      build: TIGHTBEAM_BUILD_COMMANDS,
+      build: tightbeamBuildCommands(selectedComponents),
       tests: iosXCTest
         ? [
           ...TIGHTBEAM_TEST_COMMANDS.filter((command) => !command.startsWith("xcodebuild test ")),
