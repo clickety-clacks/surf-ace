@@ -45,6 +45,7 @@ export class Views {
   private status = "Looking for fleet";
   private error = "";
   private updateNumber = 0;
+  private painting = Promise.resolve();
   private lastTrace = "";
   quitting = false;
 
@@ -123,6 +124,22 @@ export class Views {
   async present() {
     if (this.quitting) return;
     const update = ++this.updateNumber;
+    let painting = this.painting = Promise.resolve().then(() => this.paint(update));
+    // Inventory publication needs the latest completed chrome update. An
+    // overlapping resize or viewer update can supersede this paint.
+    for (;;) {
+      try {
+        await painting;
+      } catch (error) {
+        if (painting === this.painting) throw error;
+      }
+      if (painting === this.painting) return;
+      painting = this.painting;
+    }
+  }
+
+  private async paint(update: number) {
+    if (this.quitting || update !== this.updateNumber) return;
     const state = this.state();
     for (const [ref, frame] of this.frames) {
       if (state.windows.some((window) => window.ref === ref)) continue;
@@ -181,11 +198,13 @@ export class Views {
     await Promise.all(paints);
     if (update !== this.updateNumber) return;
     visible.sort((a, b) => a.ref.localeCompare(b.ref));
-    const badgeState = JSON.stringify([state.binding, visible]);
+    const fleetId = state.binding?.fleetId ?? null;
+    const installationId = state.binding?.installationId ?? null;
+    const badgeState = JSON.stringify([fleetId, installationId, state.revision, visible]);
     if (badgeState !== this.lastTrace) {
       this.lastTrace = badgeState;
       console.error(JSON.stringify({
-        type: "badgeTrace", fleetId: state.binding?.fleetId, installationId: state.binding?.installationId ?? null,
+        type: "badgeTrace", fleetId, installationId,
         revision: state.revision, windows: visible,
       }));
     }
