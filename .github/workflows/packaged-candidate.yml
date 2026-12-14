@@ -1,0 +1,108 @@
+name: Build Surf Ace packages for qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      product_commit:
+        description: Exact assembled product commit
+        required: true
+        type: string
+      version:
+        description: Candidate version for the archive filenames
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PRODUCT_COMMIT: ${{ inputs.product_commit }}
+  PRODUCT_TAG: surf-ace-v${{ inputs.version }}-r1
+  TOOLING_TAG: surf-ace-release-tooling-v${{ inputs.version }}-r1
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - component: linux
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - component: macos
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          ref: ${{ env.PRODUCT_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.3.0
+      - name: Install appliance build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+      - name: Build exact candidate packages
+        env:
+          COMPONENT: ${{ matrix.component }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.15.1 --activate
+          rustup toolchain install 1.89.0 --profile minimal --target "$RUST_TARGET"
+          pnpm --dir source install --frozen-lockfile
+          node tooling/scripts/release/build-packaged-candidate.mjs \
+            --source-dir source --output-dir "candidate-$COMPONENT" --component "$COMPONENT"
+      - name: Retain candidate packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ matrix.component }}
+          path: candidate-${{ matrix.component }}/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  assemble:
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          ref: ${{ env.PRODUCT_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.3.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: candidate-*
+          path: candidates
+      - name: Assemble candidate manifest and checksums
+        run: |
+          node tooling/scripts/release/build-packaged-candidate.mjs \
+            --source-dir source --output-dir candidate --component complete \
+            --linux-dir candidates/candidate-linux --macos-dir candidates/candidate-macos
+      - name: Retain complete candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: surf-ace-qualification-candidate
+          path: candidate/
+          if-no-files-found: error

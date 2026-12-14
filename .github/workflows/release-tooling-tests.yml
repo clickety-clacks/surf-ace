@@ -2,17 +2,23 @@ name: Release tooling tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, redesign/integration]
     paths:
       - "scripts/release/**"
       - "integrations/tightbeam/skills/surf-ace/SKILL.md"
       - ".github/actions/linux-release-smoke/**"
       - ".github/workflows/release-tightbeam.yml"
+      - ".github/workflows/packaged-upgrade.yml"
+      - ".github/workflows/packaged-candidate.yml"
       - ".github/workflows/release-tooling-tests.yml"
       - "package.json"
       - "pnpm-lock.yaml"
       - "rust-toolchain.toml"
       - "packages/cli/**"
+      - "packages/allocator/**"
+      - "packages/appliance/**"
+      - "packages/electron/**"
+      - "packages/protocol/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -83,6 +89,11 @@ jobs:
           corepack prepare "pnpm@${PNPM_VERSION}" --activate
           test "$(node --version)" = "v${NODE_VERSION}"
           test "$(pnpm --version)" = "${PNPM_VERSION}"
+      - name: Install appliance build libraries
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends \
+            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
       - name: Run the Linux CLI product tests
         run: cargo test --manifest-path source/packages/cli/Cargo.toml --locked
       - name: Build Linux packages for qualification
@@ -140,8 +151,6 @@ jobs:
           path: build/release/tightbeam
       - name: Run packaged Linux fresh-install smoke
         uses: ./tooling/.github/actions/linux-release-smoke
-        with:
-          qualification-only: 'true'
       - name: Retain Linux smoke results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -150,4 +159,4 @@ jobs:
           path: |
             linux-smoke.json
             linux-smoke-stderr.log
-            linux-smoke-failure/
+            linux-smoke-evidence/

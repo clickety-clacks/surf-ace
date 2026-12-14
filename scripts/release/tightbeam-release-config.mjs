@@ -9,6 +9,7 @@ const RELEASE_NAMES = publicReleaseNamesFromTags({
 export const TIGHTBEAM_TOOLING_TAG = RELEASE_NAMES.toolingTag;
 
 export const TIGHTBEAM_SKILL_ASSET = RELEASE_NAMES.skillAsset;
+export const SURF_ACE_APPLIANCE_ASSET = `surf-ace-compositor-v${RELEASE_NAMES.version}-x86_64-unknown-linux-gnu.tar.gz`;
 
 function requiredProductCommit() {
   const commit = process.env.PRODUCT_COMMIT;
@@ -39,15 +40,14 @@ export const TIGHTBEAM = Object.freeze({
   version: RELEASE_NAMES.version,
   channel: RELEASE_NAMES.channel,
   toolingTag: TIGHTBEAM_TOOLING_TAG,
-  assets: RELEASE_NAMES.assets,
+  assets: Object.freeze([...RELEASE_NAMES.assets, SURF_ACE_APPLIANCE_ASSET]),
   manifest: RELEASE_NAMES.manifest,
   checksums: RELEASE_NAMES.checksums,
 });
 
 export const TIGHTBEAM_ROUTING = Object.freeze({
-  clientOperations: "packaged-cli-direct-to-client-websocket",
-  registryResponsibilities: ["client-registration", "global-window-label-allocation", "postgresql-backed-registry-health"],
-  securityBoundary: "tailnet",
+  clientOperations: "packaged-cli-via-fleet-service",
+  fleetServiceResponsibilities: ["display-enrollment", "fleet-name-allocation", "command-forwarding", "annotation-journal"],
 });
 
 export const TIGHTBEAM_PUBLIC_FILES = Object.freeze([
@@ -57,7 +57,7 @@ export const TIGHTBEAM_PUBLIC_FILES = Object.freeze([
 ]);
 
 export const TIGHTBEAM_PLATFORM_ASSETS = Object.freeze({
-  linux: Object.freeze(TIGHTBEAM.assets.slice(0, 3)),
+  linux: Object.freeze([...RELEASE_NAMES.assets.slice(0, 3), SURF_ACE_APPLIANCE_ASSET]),
   macos: Object.freeze(TIGHTBEAM.assets.slice(3, 5)),
   skill: Object.freeze([TIGHTBEAM_SKILL_ASSET]),
 });
@@ -90,9 +90,7 @@ export function tightbeamComponentsForAssets(assetNames) {
 export const TIGHTBEAM_TEST_COMMANDS = Object.freeze([
   "pnpm --dir source --filter @surf-ace/protocol build",
   "pnpm --dir source --filter @surf-ace/allocator build",
-  "pnpm --dir source --filter @surf-ace/controller build",
   "pnpm --dir source --filter @surf-ace/electron build",
-  "pnpm --dir source --filter @surf-ace/controller test",
   "pnpm --dir source --filter @surf-ace/protocol test",
   "cargo test --manifest-path source/packages/cli/Cargo.toml --locked",
   "pnpm --dir source --filter @surf-ace/electron test",
@@ -105,7 +103,6 @@ export const TIGHTBEAM_BUILD_COMMANDS = Object.freeze([
   `rustup run ${TOOLCHAINS.rust} cargo build --manifest-path source/packages/cli/Cargo.toml --target-dir source/packages/cli/target --release --locked --target ${TOOLCHAINS.linuxRustTarget}`,
   "pnpm --dir source --filter @surf-ace/protocol build",
   "pnpm --dir source --filter @surf-ace/allocator build",
-  "pnpm --dir source --filter @surf-ace/controller build",
   "pnpm --dir source --filter @surf-ace/electron build",
   "pnpm --dir source --filter @surf-ace/electron exec electron-builder --linux dir --x64 --publish never --config.executableName surf-ace",
   `rustup run ${TOOLCHAINS.rust} cargo build --manifest-path source/packages/cli/Cargo.toml --target-dir source/packages/cli/target --release --locked --target ${TOOLCHAINS.macosRustTarget}`,
