@@ -232,7 +232,7 @@ export class Transfers {
     return received.finally(() => this.delete(socket, id));
   }
 
-  offer(socket: TransferEndpoint, data: Buffer, metadata: Omit<BlobDescriptor, 'transferId'>, onComplete?: () => void) {
+  offer(socket: TransferEndpoint, data: Buffer, metadata: Omit<BlobDescriptor, 'transferId'>) {
     const transferId = randomUUID();
     const length = BigInt(data.length);
     let sent = 0n;
@@ -270,7 +270,6 @@ export class Transfers {
           }
           if (message.type === 'transfer.complete' && sent === length && decimal(message.byteLength) === String(length)) {
             forget();
-            onComplete?.();
             resolve();
             return;
           }

@@ -33,6 +33,7 @@ witness. The first outbound release uses two fresh databases. Subsequent
 builds start against the existing databases.
 
 The service emits a JSON `listening` record with fleet ID and bound port
+(`event: "listening"` for the foreground launcher)
 after it has verified both databases and opened the socket. Loopback binds
 use a runtime service URL such as `ws://127.0.0.1:8787/ws`. On a network bind,
 the service advertises `_surf-ace-fleet._tcp` with the actual port and

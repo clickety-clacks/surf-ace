@@ -44,7 +44,7 @@ type Options = {
   witnessURL: string;
   build: Build;
   journalSchema: string;
-  journal: (store: FleetStore, transfers: Transfers) => JournalTransport;
+  journal: (store: FleetStore, transfers: Transfers) => Promise<JournalTransport>;
   log(event: Fields): void;
 };
 
@@ -109,12 +109,12 @@ export async function startFleetService(options: Options) {
     journalSchema: options.journalSchema,
     onPrimaryLost: error => options.log({ type: 'storeUnavailable', message: error.message }),
     onRecovered: snapshot => {
+      journal?.restored();
       void ordered(async () => {
         updateDirectory(snapshot);
         traceAllocation(snapshot);
         await advanceDirectory();
         options.log({ type: 'storeRecovered', fleetId: store.fleetId });
-        journal?.restored();
       }).catch(fatal);
     },
     onOwnershipLost: fatal,
@@ -451,7 +451,7 @@ export async function startFleetService(options: Options) {
 
   try {
     const snapshot = await store.start();
-    journal = options.journal(store, transfers);
+    journal = await options.journal(store, transfers);
     updateDirectory(snapshot);
     traceAllocation(snapshot);
     await advanceDirectory();
@@ -470,7 +470,7 @@ export async function startFleetService(options: Options) {
       });
     }
     heartbeat = setInterval(checkHeartbeats, 30_000);
-    options.log({ type: 'listening', fleetId: store.fleetId, port: address.port });
+    options.log({ type: 'listening', event: 'listening', fleetId: store.fleetId, port: address.port });
     return { address, fleetId: store.fleetId, close };
   } catch (error) {
     await close();

@@ -501,6 +501,9 @@ export class FleetStore {
       );
       if (history.rows.length === 0) throw new FleetError('unknown_annotation_source', 'The pane did not belong to this source window');
     }
-    return { windowId: source.windowAssignment?.id ?? null, paneId: source.paneAssignment?.id ?? null };
+    return {
+      windowId: window.object_id === null ? null : publicId('window', window.object_id),
+      paneId: pane?.object_id == null ? null : publicId('pane', pane.object_id),
+    };
   }
 }

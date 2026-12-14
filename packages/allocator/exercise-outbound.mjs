@@ -55,7 +55,10 @@ function launch(database, witness, fault) {
       const event = JSON.parse(line);
       traces.push({ run, ...event });
       process.stderr.write(JSON.stringify({ serviceRun: run, ...event }) + '\n');
-      if (event.type === 'listening') resolve({ child, exited, run, applicationName, ...event });
+      if (event.type === 'listening') {
+        assert.equal(event.event, 'listening');
+        resolve({ child, exited, run, applicationName, ...event });
+      }
     });
     exited.then(([code, signal]) => reject(new Error(`Service exited: ${code ?? signal}`)), reject);
   });
@@ -144,7 +147,7 @@ class Peer {
     return descriptor;
   }
 
-  take(descriptor, holdCredit) {
+  take(descriptor, holdCredit, holdCompletion) {
     const samples = [];
     let offset = 0;
     const length = Number(descriptor.byteLength);
@@ -162,8 +165,12 @@ class Peer {
           else {
             const bytes = Buffer.concat(samples);
             assert.equal(createHash('sha256').update(bytes).digest('hex'), descriptor.sha256);
-            this.send({ type: 'transfer.complete', transferId: id, byteLength: descriptor.byteLength });
-            this.transfers.delete(id);
+            const complete = () => {
+              this.send({ type: 'transfer.complete', transferId: id, byteLength: descriptor.byteLength });
+              this.transfers.delete(id);
+            };
+            if (holdCompletion) holdCompletion(complete);
+            else complete();
             resolve(bytes);
           }
         },
@@ -192,6 +199,7 @@ async function display(service, enrollment) {
     fleetId: enrollment?.fleetId ?? null,
     build, capabilities,
   }), 'welcome');
+  assert.deepEqual(welcome.build, build);
   return { peer, welcome };
 }
 
@@ -410,6 +418,13 @@ try {
   assert.deepEqual(retirement.released, [{ ref: '1' }, { ref: '2' }]);
   assert.deepEqual(retirement.windows, []);
   await confirm(drawing, 1);
+  const persistedRelease = await db.query(
+    'SELECT object_id, window_label, pane_label, retired FROM outbound_objects WHERE installation_id = $1 ORDER BY ref',
+    [drawing.welcome.installationId],
+  );
+  const tombstone = { object_id: null, window_label: null, pane_label: null, retired: true };
+  assert.deepEqual(persistedRelease.rows, [tombstone, tombstone]);
+  assert.deepEqual((await list(reader)).windows, initial.windows);
   const png = Buffer.from(
     '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63507048f80f00030401c0802870da0000000049454e44ae426082', 'hex',
   );
@@ -426,9 +441,9 @@ try {
       }],
     },
   };
-  const append = peer => {
+  const append = (peer, savedFrame = frame) => {
     const image = { ...peer.offer(png), mediaType: 'image/png' };
-    return peer.ask('annotation.append', { record: { ...frame, frame: { ...frame.frame, image } } });
+    return peer.ask('annotation.append', { record: { ...savedFrame, frame: { ...savedFrame.frame, image } } });
   };
   let droppedReceipt;
   drawing.peer.ignore = message => {
@@ -545,31 +560,57 @@ try {
   const replay = expect(await append(drawingAgain.peer), 'annotation.appended');
   assert(replay.duplicate);
   for (const field of ['cursor', 'sourceId', 'committedAt']) assert.deepEqual(replay[field], droppedReceipt[field]);
+  const changedReplay = await append(drawingAgain.peer, { ...frame, entryId: 'changed-replay' });
+  assert.equal(expect(changedReplay, 'error').code, 'annotation_source_event_conflict');
 
-  async function readDrawing(service, consumerId, action) {
+  async function readDrawing(service, consumerId, action, holdCompletion) {
     const peer = await agent(service, consumerId);
     let seen;
     peer.onDispatch = async event => {
       expect(event, 'annotation.record');
       assert.equal(event.consumerId, consumerId);
       assert.deepEqual(event.record.source, { sourceId: replay.sourceId, windowId: null, paneId: null });
-      assert.deepEqual(await peer.take(event.record.frame.image), png);
+      assert.deepEqual(await peer.take(event.record.frame.image, undefined, holdCompletion), png);
       seen = event.cursor;
     };
     const reading = expect(await peer.ask(action, { consumerId }), 'annotation.watching');
-    return { reading, received: () => seen };
+    return { peer, reading, received: () => seen };
   }
-  const [annotationA, annotationB] = await Promise.all([
-    readDrawing(second, 'reader-a', 'annotation.watch'),
+  let finishDelivery;
+  const [annotationA, annotationB, annotationC] = await Promise.all([
+    readDrawing(second, 'reader-a', 'annotation.watch', complete => { finishDelivery = complete; }),
     readDrawing(second, 'reader-b', 'annotation.watch'),
+    readDrawing(second, 'reader-c', 'annotation.watch'),
   ]);
-  await until(() => annotationA.received() && annotationB.received());
-  const ackClient = await agent(second, 'ack-reader-a');
-  const ack = expect(await ackClient.ask('annotation.ack', {
-    consumerId: 'reader-a', leaseId: annotationA.reading.leaseId, throughCursor: annotationA.received(),
-  }), 'annotation.acked');
-  assert.deepEqual(ack.ackCursor, replay.cursor);
-  console.log(JSON.stringify({ type: 'annotationReplayVerified', duplicate: true, cursor: replay.cursor, historicalSource: true }));
+  await until(() => annotationA.received() && annotationB.received() && annotationC.received());
+  const ackClient = await agent(second, 'cross-socket-ack');
+  const acknowledge = (consumerId, subscription) => ackClient.ask('annotation.ack', {
+    consumerId, leaseId: subscription.reading.leaseId, throughCursor: subscription.received(),
+  });
+  let acknowledged = false;
+  const inFlightAck = acknowledge('reader-a', annotationA).then(response => {
+    acknowledged = true;
+    return expect(response, 'annotation.acked');
+  });
+  // The list response on the ACK socket proves the prior ACK reached the
+  // service while the reader's final binary completion remained withheld.
+  await list(ackClient);
+  assert.equal(acknowledged, false);
+  finishDelivery();
+  assert.deepEqual((await inFlightAck).ackCursor, replay.cursor);
+
+  annotationC.peer.socket.close();
+  await annotationC.peer.closed;
+  await until(async () => {
+    const { rows } = await db.query('SELECT lease_connected FROM annotation_consumers WHERE consumer_id=$1', ['reader-c']);
+    return rows[0]?.lease_connected === false;
+  });
+  assert.deepEqual(expect(await acknowledge('reader-c', annotationC), 'annotation.acked').ackCursor, replay.cursor);
+  console.log(JSON.stringify({
+    type: 'annotationReplayVerified', duplicate: true, cursor: replay.cursor,
+    historicalSource: true, releasedReservation: false, changedReplayRejected: true,
+    ackWaitedForTransfer: true, disconnectedLeaseAcknowledged: true,
+  }));
   const offline = await list(observer);
   assert(offline.windows.every(window => !window.online));
   assert.equal(expect(await invoke(observer, 'one', 'offline', bTarget, 'inspect'), 'error').code, 'offline');
@@ -650,6 +691,13 @@ try {
   const thirdReader = await agent(third, 'reader');
   const recovered = await list(thirdReader);
   assert.equal(recovered.fleetId, first.fleetId);
+  const startupLeases = await db.query('SELECT lease_id, lease_connected FROM annotation_consumers ORDER BY consumer_id');
+  assert(startupLeases.rows.length >= 3);
+  assert(startupLeases.rows.every(row => row.lease_id === null && !row.lease_connected));
+  const staleAck = await thirdReader.ask('annotation.ack', {
+    consumerId: 'reader-a', leaseId: annotationA.reading.leaseId, throughCursor: replay.cursor,
+  });
+  assert.equal(expect(staleAck, 'error').code, 'annotation_consumer_lease_stale');
   const [resumedReaderA, resumedReaderB] = await Promise.all([
     readDrawing(third, 'reader-a', 'annotation.resume'),
     readDrawing(third, 'reader-b', 'annotation.resume'),
@@ -658,7 +706,7 @@ try {
   assert.equal(resumedReaderB.reading.ackCursor, null);
   await until(() => resumedReaderB.received());
   assert.equal(resumedReaderA.received(), undefined);
-  console.log(JSON.stringify({ type: 'annotationConsumersVerified', a: replay.cursor, b: null }));
+  console.log(JSON.stringify({ type: 'annotationConsumersVerified', a: replay.cursor, b: null, startupFenced: true }));
   assert.deepEqual(recovered.windows, owners.windows.map(window => ({ ...window, online: false })));
   console.log(JSON.stringify({ type: 'witnessLossVerified', recoveredWindows: recovered.windows.length }));
 
@@ -786,6 +834,22 @@ try {
   assert.equal(recoveredClaims.length, 3);
   await confirm(cFifth, 4);
   console.log(JSON.stringify({ type: 'primaryOutageVerified', routedWhileDown: true, resumedWithoutRejoin: true }));
+
+  const historicalAppend = expect(await append(cFifth.peer, {
+    ...frame, sourceEventId: 'closed-after-unseen-claim', entryId: 'entry-before-unseen-claim',
+  }), 'annotation.appended');
+  const recoveredDb = new Client({ connectionString: DATABASE_URL });
+  await recoveredDb.connect();
+  try {
+    const result = await recoveredDb.query(
+      'SELECT window_id,pane_id FROM annotation_payloads WHERE fleet_id=$1 AND sequence=$2',
+      [fifth.fleetId, historicalAppend.cursor.sequence],
+    );
+    assert.deepEqual(result.rows, [{ window_id: cNames[0].windowId, pane_id: cNames[0].panes[0].paneId }]);
+  } finally {
+    await recoveredDb.end();
+  }
+  console.log(JSON.stringify({ type: 'annotationMissedAssignmentRecovered', preservedHistoricalIds: true }));
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);

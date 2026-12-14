@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   AnnotationJournal, AnnotationSubscription, JournalError,
-  type AnnotationRecord, type Cursor, type Lease,
+  type AnnotationRecord, type Cursor,
 } from './annotations/index.js';
 import type { JournalPeer, JournalTransport } from './outbound-server.js';
 import type { FleetStore } from './outbound-store.js';
@@ -13,22 +13,56 @@ type Reader = {
   socket: JournalPeer;
   subscription: AnnotationSubscription;
   online: boolean;
-  delivered: Cursor | null;
+  needsDisconnect: boolean;
   cancelTransfer?: () => void;
 };
+
+function staleLease(error: JournalError): boolean {
+  return error.code === 'annotation_lease_replaced' || error.code === 'annotation_consumer_lease_stale';
+}
 
 function cursor(value: unknown): Cursor {
   const fields = record(value);
   return { epoch: text(fields.epoch), sequence: decimal(fields.sequence) };
 }
 
-export function journalTransport(store: FleetStore, transfers: Transfers, log: (event: Fields) => void): JournalTransport {
+export async function journalTransport(
+  store: FleetStore, transfers: Transfers, log: (event: Fields) => void,
+): Promise<JournalTransport> {
   const journal = new AnnotationJournal({
     read: work => store.read(work),
     write: work => store.write(work),
     resolveOrigin: (db, producer, source) => store.resolveAnnotationSource(db, producer.installationId, source),
   });
+  await journal.fenceLeases(store.fleetId);
+  await journal.compact(store.fleetId);
   const readers = new Map<string, Reader>();
+
+  function maintenanceError(error: unknown): void {
+    if (error instanceof FleetError && error.code === 'service_unavailable') return;
+    log({ type: 'journalMaintenanceError', message: error instanceof Error ? error.message : String(error) });
+  }
+
+  function disconnect(reader: Reader): void {
+    reader.online = false;
+    reader.subscription.close();
+    reader.cancelTransfer?.();
+    reader.needsDisconnect = true;
+    flushDisconnect(reader);
+  }
+
+  function flushDisconnect(reader: Reader): void {
+    if (!store.available || !reader.needsDisconnect) return;
+    reader.needsDisconnect = false;
+    void journal.disconnect(reader.subscription.lease).catch(error => {
+      reader.needsDisconnect = true;
+      maintenanceError(error);
+    });
+  }
+
+  function compact(): void {
+    void journal.compact(store.fleetId).catch(maintenanceError);
+  }
 
   function wakeReaders(): void {
     for (const reader of readers.values()) if (reader.online) reader.subscription.wake();
@@ -70,11 +104,10 @@ export function journalTransport(store: FleetStore, transfers: Transfers, log: (
       async (event, image) => {
         if (event.record.kind !== 'frame_commit' || !image) {
           await socket.send(event);
-          reader.delivered = event.cursor;
           return;
         }
         const { transferId, ...metadata } = event.record.frame.image;
-        const offered = transfers.offer(socket, image, metadata, () => { reader.delivered = event.cursor; });
+        const offered = transfers.offer(socket, image, metadata);
         reader.cancelTransfer = offered.cancel;
         try {
           await socket.send({ ...event, record: { ...event.record, frame: { ...event.record.frame, image: offered.descriptor } } });
@@ -86,18 +119,17 @@ export function journalTransport(store: FleetStore, transfers: Transfers, log: (
       },
       event => socket.send(event),
       error => {
-        if (error instanceof JournalError && error.code === 'annotation_lease_replaced') return;
+        if (error instanceof JournalError && staleLease(error)) return;
         if (error instanceof FleetError && error.code === 'service_unavailable') return;
         log({ type: 'journalDeliveryError', consumerId: key.consumerId, message: error instanceof Error ? error.message : String(error) });
       },
     );
-    reader = { socket, subscription, online: true, delivered: null };
+    reader = { socket, subscription, online: true, needsDisconnect: false };
     readers.set(key.consumerId, reader);
     try {
       await socket.send({ type: 'annotation.watching', id: message.id, ...reply });
     } catch (error) {
-      reader.online = false;
-      subscription.close();
+      disconnect(reader);
       throw error;
     }
     subscription.wake();
@@ -115,19 +147,29 @@ export function journalTransport(store: FleetStore, transfers: Transfers, log: (
         return;
       case 'annotation.ack':
       case 'annotation.gap.ack': {
-        const lease: Lease = { ...key, leaseId: text(message.leaseId) };
-        const reader = readers.get(key.consumerId);
-        const current = reader?.subscription.lease.leaseId === lease.leaseId ? reader.subscription : undefined;
+        const leaseId = text(message.leaseId);
+        const subscription = readers.get(key.consumerId)?.subscription;
+        if (!subscription || subscription.lease.leaseId !== leaseId) {
+          throw new FleetError('annotation_consumer_lease_stale', 'The annotation consumer lease is no longer current');
+        }
         if (message.type === 'annotation.ack') {
-          const through = cursor(message.throughCursor);
-          const result = await journal.ack(lease, through, current ? reader!.delivered : null);
-          await socket.send({ type: 'annotation.acked', id: message.id, ...result });
+          const result = await subscription.ack(cursor(message.throughCursor));
+          try {
+            await socket.send({ type: 'annotation.acked', id: message.id, ...result });
+          } finally {
+            subscription.wake();
+            compact();
+          }
           return;
         }
         const gapId = text(message.gapId);
-        const result = current ? await current.ackGap(gapId) : await journal.ackGap(lease, gapId, null);
-        await socket.send({ type: 'annotation.acked', id: message.id, ...result });
-        current?.resumeAfterGapAck(gapId);
+        const result = await subscription.ackGap(gapId);
+        try {
+          await socket.send({ type: 'annotation.acked', id: message.id, ...result });
+        } finally {
+          subscription.resumeAfterGapAck(gapId);
+          compact();
+        }
         return;
       }
       case 'annotation.retire': {
@@ -139,6 +181,7 @@ export function journalTransport(store: FleetStore, transfers: Transfers, log: (
         const { replacedLeaseId, ...reply } = retired as typeof retired & { replacedLeaseId?: string };
         if (replacedLeaseId) endReader(key.consumerId, 'annotation.consumer_retired');
         await socket.send({ type: 'annotation.retired', id: message.id, ...reply });
+        compact();
         return;
       }
       default:
@@ -152,19 +195,21 @@ export function journalTransport(store: FleetStore, transfers: Transfers, log: (
         if (message.type === 'annotation.append') await append(socket, message);
         else await consume(socket, message);
       } catch (error) {
-        if (error instanceof JournalError) throw new FleetError(error.code, error.message);
+        if (error instanceof JournalError) {
+          const code = staleLease(error) ? 'annotation_consumer_lease_stale' : error.code;
+          throw new FleetError(code, error.message, error.detail);
+        }
         throw error;
       }
     },
     closed(socket) {
       for (const reader of readers.values()) {
-        if (reader.socket !== socket) continue;
-        reader.online = false;
-        // Keep the delivered position for an ack from another CLI invocation
-        // until this lease is replaced, regardless of its transport lifetime.
-        reader.subscription.close();
+        if (reader.socket === socket && reader.online) disconnect(reader);
       }
     },
-    restored: wakeReaders,
+    restored() {
+      for (const reader of readers.values()) flushDisconnect(reader);
+      wakeReaders();
+    },
   };
 }
