@@ -259,6 +259,31 @@ try {
   await waitFor(b.list, (result) => result.windows.some((window) => window.panes.some((pane) =>
     pane.paneLabel === removedLabel && pane.paneId !== sibling.paneId)));
   assert.equal((await a.invoke(sibling, "inspect")).code, "stale_target");
+  const ownerLog = (await readFile(join(evidence, "desktop-a.log"), "utf8"))
+    .includes(`"installationId":"${sibling.installationId}"`) ? "desktop-a.log" : "desktop-b.log";
+  const events = await waitFor(async () => {
+    const text = await readFile(join(evidence, ownerLog), "utf8");
+    return text.split("\n").slice(0, -1).filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  }, (events) => events.some((event) => event.type === "badgeTrace" && event.windows.some((window) =>
+    window.panes.some((pane) => pane.paneLabel === removedLabel && pane.paneId !== sibling.paneId))));
+  const release = events.findIndex((event) => event.type === "wireTrace" && event.direction === "sent" &&
+    event.message.type === "announce" && event.message.releases.some(({ ref }) => {
+      const prior = events.find((row) => row.type === "badgeTrace" && row.windows.some((window) =>
+        window.panes.some((pane) => pane.paneId === sibling.paneId && pane.ref === ref)));
+      return !!prior;
+    }));
+  assert(release >= 0, "Missing actual release announcement");
+  const announcement = events[release];
+  const withdraw = events.slice(0, release).findLast((event) => event.type === "badgeTrace" &&
+    event.fleetId === announcement.fleetId && event.revision === announcement.message.revision);
+  assert(withdraw && withdraw.windows.every((window) => window.panes.every((pane) => pane.paneId !== sibling.paneId)),
+    "A committed badge withdrawal must precede the release announcement");
+  const reused = (event) => event.windows.some((window) => window.panes.some((pane) =>
+    pane.paneLabel === removedLabel && pane.paneId !== sibling.paneId));
+  const assignment = events.findIndex((event) => event.type === "wireTrace" && event.direction === "received" &&
+    event.message.type === "assign" && reused(event.message));
+  const paint = events.findIndex((event) => event.type === "badgeTrace" && reused(event));
+  assert(release < assignment && assignment < paint, "The assignment must arrive before the reused badge is painted");
   console.log("Closed pane withdrew its badge and the reused number rejected an old target");
 } finally {
   for (const agent of agents) agent.close();

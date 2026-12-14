@@ -21,12 +21,15 @@ export type Command = Envelope & {
   args: { kind?: string; url?: string; data?: string };
 };
 
+type Binding = Pick<Reply, "fleetId" | "installationId">;
+
 class Connection {
   readonly socket: WebSocket;
   private outgoing = Promise.resolve();
   private pending = new Map<string, { resolve: (message: Reply) => void; reject: (error: Error) => void }>();
   published = 0;
   publishing = false;
+  binding?: Binding;
   joined = false;
 
   constructor(url: string, onCommand: (message: Command) => Promise<object>) {
@@ -41,6 +44,7 @@ class Connection {
       }
       const exchange = this.pending.get(message.id);
       if (exchange) {
+        if (message.type === "assign") this.trace("received", message);
         this.pending.delete(message.id);
         if (message.type === "error" && "message" in message) {
           exchange.reject(new Error(message.message ?? message.code ?? "Fleet request failed"));
@@ -63,7 +67,15 @@ class Connection {
     });
   }
 
-  send(message: object) {
+  private trace(direction: "sent" | "received", message: Envelope) {
+    console.error(JSON.stringify({
+      type: "wireTrace", direction,
+      fleetId: this.binding?.fleetId, installationId: this.binding?.installationId,
+      message,
+    }));
+  }
+
+  send(message: Envelope & Record<string, unknown>) {
     const bytes = Buffer.from(JSON.stringify(message));
     const result = this.outgoing.then(async () => {
       // Serial data messages, with protocol control frames able to interleave
@@ -74,6 +86,9 @@ class Connection {
         await new Promise<void>((resolve, reject) => {
           this.socket.send(bytes.subarray(start, end), { binary: false, fin: end === bytes.length },
             (error) => error ? reject(error) : resolve());
+          if (end === bytes.length && message.type === "announce" && this.socket.readyState === WebSocket.OPEN) {
+            this.trace("sent", message);
+          }
         });
         if (end !== bytes.length) await new Promise<void>((resolve) => setImmediate(resolve));
       }
@@ -215,6 +230,7 @@ export class Fleet {
     });
     if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
     await this.present();
+    connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId };
     connection.joined = true;
     this.failures = 0;
     this.tried.clear();

@@ -38,7 +38,40 @@ comes from completed navigation or PDF page rendering. A displayed receipt
 comes from Chromium frame observation. Capture returns a copy of the pane
 viewport, with its entry and pixel dimensions, or a viewer diagnostic. The
 capture does not include the app toolbar, other windows or the operating-system
-desktop. The process logs ordered `badgeTrace` observations to stderr.
+desktop. Keep the target pane visible at a usable size for capture. Arrange
+windows side by side in a virtual desktop. Each target needs visible pixels
+when its frame is copied. Keyboard focus is unnecessary. Fully covered
+windows may report a Chromium copy failure.
+
+## Export presentation evidence
+
+Start a continuous recording of the whole virtual desktop before launching the
+displays, and keep it running through badge reuse. On X11, for example:
+
+```sh
+ffmpeg -f x11grab -framerate 30 -i "$DISPLAY" -c:v libx264 -pix_fmt yuv420p desktop.mkv
+```
+
+Save each Electron process's stderr to a separate file. Keep the original logs,
+including each restarted process's file. To export ordered evidence from one
+process:
+
+```sh
+SURF_ACE_DEMO_URL=ws://127.0.0.1:8787/ws SURF_ACE_DEMO_STATE="$PWD/desktop-a" \
+  npm start 2> desktop-a.stderr
+jq -Rrc 'fromjson? | select(.type == "badgeTrace" or .type == "wireTrace")' \
+  < desktop-a.stderr > desktop-a.jsonl
+```
+
+Each `badgeTrace` carries `fleetId`, `installationId`, the committed inventory
+`revision`, and a snapshot of visible assigned windows and panes. A withdrawal
+omits the retired badge. The first trace can have null IDs while unenrolled.
+In the same stream, `wireTrace` carries `fleetId`, `installationId`, `direction`,
+and the `message` envelope. A `sent` announce records the actual WebSocket
+handoff after the same-revision presentation update. A `received` assign
+records the echoed exchange ID before local save and presentation. Correlate
+them to the service trace by `message.id` and preserve line order. Use the
+continuous recording to check what was visible on the virtual desktop.
 
 ## Component exercise
 
