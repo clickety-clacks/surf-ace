@@ -2839,9 +2839,41 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                 showWebView()
             case .pdf(let data):
                 finishPendingHTMLRender()
-                renderPDF(data)
+                renderPDF(Data(base64Encoded: data, options: [.ignoreUnknownCharacters]).flatMap(PDFDocument.init(data:)))
                 applyCurrentInteractionState()
                 return
+            case .localFile(let type, let name, let mediaType):
+                let file = surfAceLocalContentFile(name)
+                switch type {
+                case .pdf:
+                    finishPendingHTMLRender()
+                    renderPDF(PDFDocument(url: file))
+                    applyCurrentInteractionState()
+                    return
+                case .html:
+                    beginPendingHTMLRender()
+                    pendingViewportRestore = restoreViewport
+                    showWebView()
+                    webView.loadFileURL(file, allowingReadAccessTo: file)
+                    applyCurrentInteractionState()
+                    return
+                case .image:
+                    let data = (try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data()
+                    html = imageHTML(data: data.base64EncodedString(), mediaType: mediaType, alt: entry.title)
+                case .video:
+                    beginPendingHTMLRender()
+                    showWebView()
+                    webView.loadFileURL(file, allowingReadAccessTo: file)
+                    applyCurrentInteractionState()
+                    return
+                case .markdown:
+                    html = markdownHTML((try? String(contentsOf: file, encoding: .utf8)) ?? "")
+                default:
+                    html = placeholderHTML(title: "Content unavailable", detail: "This file could not be displayed.")
+                }
+                beginPendingHTMLRender()
+                baseURL = nil
+                showWebView()
             case .terminal(let lines, _):
                 beginPendingHTMLRender()
                 html = terminalHTML(lines: lines)
@@ -2863,7 +2895,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                 baseURL = nil
                 showWebView()
             case .browserURL(let url, _, _):
-                finishPendingHTMLRender()
+                beginPendingHTMLRender()
+                pendingViewportRestore = restoreViewport
                 guard let requestURL = URL(string: url) else {
                     html = placeholderHTML(title: "Browser URL", detail: "Invalid URL.")
                     baseURL = nil
@@ -3092,12 +3125,13 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         await waitForPendingHTMLRenderIfNeeded()
 
         switch currentEntry?.payload {
-        case .html, .markdown, .image, .terminal, .browserURL, .video, .canvas:
+        case .html, .markdown, .image, .terminal, .browserURL, .video, .canvas, .localFile(.html, _, _),
+             .localFile(.image, _, _), .localFile(.markdown, _, _), .localFile(.video, _, _):
             await refreshWebViewportFromDocument()
-        case .pdf:
+        case .pdf, .localFile(.pdf, _, _):
             lastViewport = pdfViewport()
             lastSelection = nil
-        case nil:
+        case .localFile, nil:
             break
         }
 
@@ -3416,7 +3450,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         // Let WebKit paint the browser canvas, including the page's color-scheme.
         // Generated presentations retain their transparent pane composition.
         switch currentEntry?.payload {
-        case .html, .browserURL:
+        case .html, .browserURL, .localFile(.html, _, _):
             webView.isOpaque = true
         default:
             webView.isOpaque = false
@@ -3438,11 +3472,10 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         webView.isHidden = true
     }
 
-    private func renderPDF(_ base64Data: String) {
+    private func renderPDF(_ document: PDFDocument?) {
         webView.isHidden = true
         pdfView.isHidden = false
-        guard let data = Data(base64Encoded: base64Data, options: [.ignoreUnknownCharacters]),
-              let document = PDFDocument(data: data) else {
+        guard let document else {
             pdfView.document = nil
             webView.loadHTMLString(placeholderHTML(title: "PDF unavailable", detail: "This PDF could not be rendered on iOS."), baseURL: nil)
             showWebView()
@@ -3463,13 +3496,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private func applyCurrentContentScale() {
         guard surfAcePaneContentCanScale(currentEntry ?? .empty()) else { return }
         switch currentEntry?.payload {
-        case .pdf:
+        case .pdf, .localFile(.pdf, _, _):
             applyPDFContentScale()
-        case .html, .image, .terminal, .markdown, .browserURL:
+        case .html, .image, .terminal, .markdown, .browserURL, .localFile(.html, _, _),
+             .localFile(.image, _, _), .localFile(.markdown, _, _):
             Task { @MainActor in
                 await applyWebContentScale()
             }
-        case .canvas, .video, nil:
+        case .canvas, .video, .localFile, nil:
             break
         }
     }
@@ -3484,7 +3518,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 
     private var webPresentationScale: CGFloat {
         switch currentEntry?.payload {
-        case .html, .browserURL:
+        case .html, .browserURL, .localFile(.html, _, _):
             (SurfAceWebContentScale.base * contentScale * 1000).rounded() / 1000
         default:
             1
@@ -3508,14 +3542,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private func applyWebContentScale() async {
         guard !webView.isHidden else { return }
         let baseScale: CGFloat = switch currentEntry?.payload {
-        case .html, .browserURL:
+        case .html, .browserURL, .localFile(.html, _, _):
             SurfAceWebContentScale.base
         case .image, .terminal, .markdown, .video, .canvas, .pdf, nil:
             1
         }
         let effectiveScale = (baseScale * contentScale * 1000).rounded() / 1000
         let scalesWholePage: Bool = switch currentEntry?.payload {
-        case .html, .browserURL: true
+        case .html, .browserURL, .localFile(.html, _, _): true
         default: false
         }
         layoutWebViewport()

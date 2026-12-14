@@ -52,17 +52,29 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
             }
         case .pdf(let encoded):
             _ = try pdf(encoded)
+        case .localFile(.pdf, let name, _):
+            _ = try pdf(Data(contentsOf: surfAceLocalContentFile(name), options: .mappedIfSafe))
+        case .localFile(.image, let name, _):
+            guard UIImage(contentsOfFile: surfAceLocalContentFile(name).path) != nil else {
+                throw NativeRenderError.invalidImage
+            }
+        case .localFile(.markdown, _, _):
+            break
         case .terminal, .markdown: break
         default: throw NativeRenderError.unsupported
         }
     }
     enum NativeRenderError: Error { case invalidImage, invalidPDF, unsupported }
     private static func pdf(_ encoded: String) throws -> CGPDFDocument {
+        guard let data = Data(base64Encoded: encoded) else { throw NativeRenderError.invalidPDF }
+        return try pdf(data)
+    }
+
+    private static func pdf(_ data: Data) throws -> CGPDFDocument {
         // Core Graphics on tvOS 27 can crash while rejecting non-PDF bytes.
         // Allow leading bytes before the header, but reject a missing signature
         // before entering the native parser so accepted pane content survives.
-        guard let data = Data(base64Encoded: encoded),
-              data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else {
+        guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else {
             throw NativeRenderError.invalidPDF
         }
         guard let provider = CGDataProvider(data: data as CFData),
@@ -94,6 +106,14 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
                 image.image = UIImage(data: Data(base64Encoded: encoded)!)
                 image.isHidden = false
                 text.isHidden = true
+            case .localFile(.image, let name, _):
+                image.image = UIImage(contentsOfFile: surfAceLocalContentFile(name).path)
+                image.isHidden = false
+                text.isHidden = true
+            case .localFile(.pdf, let name, _):
+                document = try Self.pdf(Data(contentsOf: surfAceLocalContentFile(name), options: .mappedIfSafe))
+                page = sameContent ? min(page, document?.numberOfPages ?? 1) : 1
+                renderPage()
             case .pdf(let encoded):
                 document = try Self.pdf(encoded)
                 page = sameContent ? min(page, document?.numberOfPages ?? 1) : 1
@@ -102,6 +122,13 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
                 text.attributedText = Self.terminal(lines.joined(separator: "\n"), size: 24 * scale)
                 image.isHidden = true
                 text.isHidden = false
+            case .localFile(.markdown, let name, _):
+                let formatted = SurfAceTVMarkdown.render(
+                    try String(contentsOf: surfAceLocalContentFile(name), encoding: .utf8), scale: scale)
+                text.attributedText = formatted.text
+                image.isHidden = true
+                text.isHidden = false
+                if let warning = formatted.warning { onWarning?(warning) }
             case .markdown(let source):
                 let formatted = SurfAceTVMarkdown.render(source, scale: scale)
                 text.attributedText = formatted.text

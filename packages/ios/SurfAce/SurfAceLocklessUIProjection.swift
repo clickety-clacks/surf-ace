@@ -18,6 +18,9 @@ enum SurfAceLocklessUIProjection {
             let fields = try Self.object(raw)
             switch try string(fields["kind"]) {
             case "html": payload = .html(html: try string(fields["html"]), baseURL: try optionalString(fields["baseURL"]))
+            case "localFile":
+                guard let type = SurfAceContentType(rawValue: try string(fields["type"])) else { throw invalid() }
+                payload = .localFile(type: type, name: try string(fields["name"]), mediaType: try string(fields["mediaType"]))
             case "image": payload = .image(data: try string(fields["data"]), mediaType: try string(fields["mediaType"]), alt: try optionalString(fields["alt"]))
             case "pdf": payload = .pdf(data: try string(fields["data"]))
             case "terminal":

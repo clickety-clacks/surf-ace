@@ -1745,6 +1745,13 @@ actor SurfAceLocklessRuntimeAdapter {
         }
     }
 
+    func outboundEdit<Result: Sendable>(
+        skipUnchanged: Bool = true,
+        _ edit: @escaping @Sendable (inout SurfAceLocklessAuthorityState) throws -> Result
+    ) async throws -> Result {
+        try await coordinator.transact(trigger: "outbound.edit", skipUnchanged: skipUnchanged, edit)
+    }
+
     nonisolated func committedRegistrationSnapshot() -> SurfAceLocklessAuthorityState {
         coordinator.committedSnapshot()
     }
