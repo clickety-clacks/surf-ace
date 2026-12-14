@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";
 import { promisify } from "node:util";
@@ -70,7 +71,10 @@ function desktop(state, log, hint = url(port), move) {
   const flags = process.env.SURF_ACE_DEMO_PROOF_UNSANDBOXED === "1" ? ["--no-sandbox", "--disable-gpu"] : [];
   if (move) flags.push(`--move-to=${move}`);
   return child(electron, [...flags, "."], {
-    env: { ...process.env, SURF_ACE_DEMO_STATE: join(evidence, state), SURF_ACE_DEMO_URL: hint },
+    env: {
+      ...process.env, SURF_ACE_DEMO_STATE: join(evidence, state), SURF_ACE_DEMO_URL: hint,
+      LD_PRELOAD: process.env.SURF_ACE_DEMO_PROOF_WRITE_GATE_LIBRARY ?? process.env.LD_PRELOAD,
+    },
   }, log);
 }
 
@@ -181,6 +185,29 @@ function color(png, x, y) {
 }
 
 const agents = [];
+const mdnsPort = Number(process.env.SURF_ACE_DEMO_PROOF_MDNS_PORT);
+const mdns = mdnsPort ? createRequire(import.meta.resolve("bonjour-service"))("multicast-dns")({
+  port: mdnsPort, interface: "127.0.0.1", bind: "224.0.0.251",
+}) : undefined;
+let queries = 0;
+mdns?.on("query", ({ questions }) => {
+  if (questions.some(({ name }) => name === "_surf-ace-demo._tcp.local")) queries++;
+});
+
+function advertise(name, fleetId, servicePort) {
+  const type = "_surf-ace-demo._tcp.local";
+  const instance = `${name}.${type}`;
+  const host = `${name}.local`;
+  const reply = () => mdns.respond([
+    { name: type, type: "PTR", ttl: 120, data: instance },
+    { name: instance, type: "SRV", ttl: 120, data: { port: servicePort, target: host } },
+    { name: instance, type: "TXT", ttl: 120, data: [Buffer.from(`fleetId=${fleetId}`)] },
+    { name: host, type: "A", ttl: 120, data: "127.0.0.1" },
+  ]);
+  mdns.on("query", reply);
+  reply();
+}
+
 try {
   ({ server: service, port } = await startService("service.log"));
   const left = desktop("installation-a", "desktop-a.log");
@@ -194,6 +221,7 @@ try {
   assert.equal(new Set(addresses.flatMap((item) => [item.windowId, item.paneId])).size, 4);
   const backups = await Promise.all(["installation-a", "installation-b"].map((name) =>
     readFile(join(evidence, name, "state.json"))));
+  assert.equal(queries, 0, "A working deployment hint must avoid Bonjour browsing");
   console.log("Two independently enrolled Electron instances");
 
   await capture(a, addresses[0], "blank.png");
@@ -307,6 +335,52 @@ try {
   assert(release < assignment && assignment < paint, "The assignment must arrive before the reused badge is painted");
   console.log("Closed pane withdrew its badge and the reused number rejected an old target");
 
+  const writeGate = process.env.SURF_ACE_DEMO_PROOF_WRITE_GATE;
+  if (writeGate) {
+    const previous = await a.invoke(addresses[0], "inspect");
+    const siblingWindow = expanded.windows.find((window) =>
+      window.installationId === addresses[0].installationId && window.windowId !== addresses[0].windowId);
+    const otherPane = target(expanded, siblingWindow);
+    const writeId = randomUUID();
+    await writeFile(join(writeGate, "armed"), join(evidence, restoredState, "installation.json"));
+    const show = await a.invoke(addresses[0], "show", { kind: "url", url: site + "/left" }, writeId);
+    assert.equal(show.state, "pending");
+    await waitFor(() => stat(join(writeGate, "reached")).then(() => true, () => false), Boolean);
+
+    let absentResolved = false;
+    const absent = a.status(addresses[0], randomUUID()).then((result) => {
+      absentResolved = true;
+      return result;
+    });
+    const captureId = randomUUID();
+    const [prior, latest, pendingShow, pendingCapture] = await Promise.all([
+      a.status(addresses[0], requestId),
+      b.invoke(addresses[0], "inspect"),
+      a.status(addresses[0], writeId),
+      b.invoke(otherPane, "capture", {}, captureId),
+    ]);
+    assert.equal(prior.entryId, receipt.entryId);
+    assert.deepEqual(latest.history, previous.history);
+    assert.equal(latest.entryId, previous.entryId);
+    assert.equal(latest.state, "committed");
+    assert.equal(pendingShow.state, "pending");
+    assert.equal(pendingCapture.state, "pending");
+    assert.equal(pendingCapture.requestId, captureId);
+    assert.equal(pendingCapture.controllerId, "component-agent-b");
+    assert.equal((await b.status(otherPane, captureId)).state, "pending");
+    assert.equal(absentResolved, false, "Unknown receipt reconciliation must stay ordered");
+    await writeFile(join(writeGate, "release"), "1");
+    assert.equal((await absent).state, "not_committed");
+
+    const committed = await waitFor(() => a.status(addresses[0], writeId), (result) => result.state !== "pending");
+    assert(committed.entryId && committed.entryId !== previous.entryId);
+    const captured = await waitFor(() => b.status(otherPane, captureId), (result) => result.state !== "pending");
+    assert.equal(captured.state, "displayed");
+    assert.equal(captured.entryId, null);
+    PNG.sync.read(Buffer.from(captured.png, "base64"));
+    console.log("Held commit: known status, inspect and capture handoff returned while unknown status stayed ordered");
+  }
+
   if (process.env.SURF_ACE_DEMO_CLI) {
     const exec = promisify(execFile);
     const cli = async (...args) => {
@@ -391,9 +465,35 @@ try {
     const movedHistory = await otherAgent.invoke(target(moved, moved.windows[0]), "inspect");
     assert(movedHistory.history.some((entry) => entry.entryId === receipt.entryId));
     console.log("A deliberate move enrolled the copied content in the other fleet");
+
+    if (mdns) {
+      const unresolved = queries;
+      await stop(service);
+      ({ server: service, port } = await startService("service-moved.log", { listenPort: 0 }));
+      const relocated = await agent("relocated-fleet");
+      agents.push(relocated);
+      await waitFor(() => queries, (count) => count > unresolved);
+      const competitorCount = (text) => text.split("Fleet candidate does not match the saved fleet").length;
+      const beforeCompetitor = competitorCount(await readFile(join(evidence, ownerLog), "utf8"));
+      advertise("competing-demo", moved.fleetId, alternate.port);
+      await waitFor(() => readFile(join(evidence, ownerLog), "utf8"),
+        (text) => competitorCount(text) > beforeCompetitor);
+      assert.equal((await otherAgent.list()).windows.length, moved.windows.length);
+      advertise("original-demo", enrolled.fleetId, port);
+      const rejoined = await waitFor(relocated.list, (result) =>
+        addresses.every((address) => result.windows.some((window) =>
+          window.windowId === address.windowId && window.online)));
+      assert.equal(rejoined.fleetId, enrolled.fleetId);
+      for (const address of addresses) {
+        const window = rejoined.windows.find((window) => window.windowId === address.windowId);
+        assert(window?.online && window.panes.some((pane) => pane.paneId === address.paneId));
+      }
+      console.log("Failed direct locations triggered loopback Bonjour; desktops refused the competitor and rejoined their moved fleet");
+    }
   }
 } finally {
   for (const agent of agents) agent.close();
   await Promise.all([...children].map((process) => stop(process)));
   sites.close();
+  mdns?.destroy();
 }

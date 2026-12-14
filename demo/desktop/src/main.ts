@@ -6,7 +6,7 @@ import { join, resolve as absolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Fleet, type Command } from "./fleet.js";
 import {
-  Store, type Entry, type Pane, type Receipt, type State, changeInventory, closePane,
+  Store, type Entry, type Pane, type Receipt, type State, type Target, changeInventory, closePane,
   closeWindow, createWindow, current, locate, makeEntry, panes, resolve, sameTarget, split,
 } from "./model.js";
 import { type LocalEdit, Views } from "./views.js";
@@ -22,6 +22,7 @@ const directory = fileURLToPath(new URL("..", import.meta.url));
 let store: Store;
 let views: Views;
 let fleet: Fleet;
+const inFlight = new Map<string, Target>();
 
 function historyEdit(state: State, pane: Pane, entry?: Entry, delta = 0) {
   if (entry) {
@@ -99,83 +100,114 @@ async function localEdit(edit: LocalEdit) {
   });
 }
 
-async function command(message: Command) {
-  const { controllerId, requestId, target, action } = message;
-  const key = keyOf(message);
-  const result = await store.order(async () => {
-    const existing = store.state.receipts[key];
-    if (existing) {
-      if (sameTarget(existing.target, target)) return existing;
-      return { controllerId, requestId, state: "failed", message: "Request belongs to a different assignment" };
-    }
-    if (message.type === "status") return { controllerId, requestId, state: "not_committed" };
+function resultFor(message: Command, state: "failed" | "pending" | "not_committed", reason?: string) {
+  return { controllerId: message.controllerId, requestId: message.requestId, state, message: reason };
+}
 
-    const found = resolve(store.state, target);
-    const receipt: Receipt = { controllerId, requestId, target, action, state: "committed" };
-    const state = structuredClone(store.state);
-    if (!found) {
-      receipt.state = "failed";
-      receipt.message = "The resolved assignment is no longer live";
-    } else {
-      const { pane, window } = locate(state, found.window.ref, found.pane.ref)!;
-      receipt.paneRef = pane.ref;
-      switch (action) {
-        case "show": {
-          let entry: Entry;
-          try {
-            entry = makeEntry(message.args);
-          } catch (error) {
-            receipt.state = "failed";
-            receipt.message = String(error);
-            break;
-          }
-          if (entry.kind === "pdf") {
-            await store.writeAsset(entry.entryId, Buffer.from(message.args.data!, "base64"));
-          }
-          historyEdit(state, pane, entry);
-          receipt.entryId = entry.entryId;
-          break;
-        }
-        case "open":
-          changeInventory(state);
-          createWindow(state);
-          receipt.revision = state.revision;
-          break;
-        case "split":
-          changeInventory(state);
-          window.tree = split(state, window.tree, pane.ref);
-          receipt.revision = state.revision;
-          break;
-        case "close":
-          closePane(state, window, pane);
-          finishClosedWork(state);
-          receipt.revision = state.revision;
-          break;
-        case "inspect":
-          receipt.history = pane.history;
-          receipt.entryId = current(pane)?.entryId ?? null;
-          break;
-        case "capture":
-          receipt.state = "pending";
-          receipt.entryId = current(pane)?.entryId ?? null;
-          break;
-        default:
-          receipt.state = "failed";
-          receipt.message = `Unsupported action: ${action}`;
-      }
-    }
-    state.receipts[key] = receipt;
-    await store.save(state);
-    refresh();
-    if (receipt.action === "capture" && receipt.state === "pending") void finishCapture(key, receipt);
-    return receipt;
-  });
-
-  if (!("target" in result)) return result;
-  const { target: _target, paneRef: _pane, action: _action, capture, ...fields } = result;
+async function wireReceipt(message: Command, receipt: Receipt) {
+  if (!sameTarget(receipt.target, message.target)) {
+    return resultFor(message, "failed", "Request belongs to a different assignment");
+  }
+  const { target: _target, paneRef: _pane, action: _action, capture, ...fields } = receipt;
   if (!capture) return fields;
   const png = (await readFile(store.assetPath(capture.asset))).toString("base64");
   return { ...fields, png, width: capture.width, height: capture.height };
+}
+
+async function command(message: Command) {
+  const { controllerId, requestId, target, action } = message;
+  const key = keyOf(message);
+  const existing = store.state.receipts[key];
+  if (existing) return wireReceipt(message, existing);
+  const pending = () => {
+    const active = inFlight.get(key);
+    if (!active) return;
+    return sameTarget(active, target) ? resultFor(message, "pending") :
+      resultFor(message, "failed", "Request belongs to a different assignment");
+  };
+  const active = pending();
+  if (active) return active;
+
+  if (message.type === "status") {
+    // Absence is a reconciliation result, so establish it in local order.
+    return store.order(() => {
+      const receipt = store.state.receipts[key];
+      return receipt ? wireReceipt(message, receipt) : pending() ?? resultFor(message, "not_committed");
+    });
+  }
+
+  if (action === "inspect") {
+    const found = resolve(store.state, target);
+    if (!found) return resultFor(message, "failed", "The resolved assignment is no longer live");
+    return { controllerId, requestId, state: "committed", history: found.pane.history, entryId: current(found.pane)?.entryId ?? null };
+  }
+
+  inFlight.set(key, target);
+  const execution = store.order(() => commitCommand(message, key)).finally(() => inFlight.delete(key));
+  if (action === "capture") {
+    void execution.catch((error) => views.setError("Could not save capture receipt · " + String(error)));
+    return resultFor(message, "pending");
+  }
+  return wireReceipt(message, await execution);
+}
+
+async function commitCommand(message: Command, key: string) {
+  const { controllerId, requestId, target, action } = message;
+  const state = structuredClone(store.state);
+  const found = resolve(state, target);
+  const receipt: Receipt = { controllerId, requestId, target, action, state: "committed" };
+  if (!found) {
+    receipt.state = "failed";
+    receipt.message = "The resolved assignment is no longer live";
+  } else {
+    const { pane, window } = found;
+    receipt.paneRef = pane.ref;
+    switch (action) {
+      case "show": {
+        let entry: Entry;
+        try {
+          entry = makeEntry(message.args);
+        } catch (error) {
+          receipt.state = "failed";
+          receipt.message = String(error);
+          break;
+        }
+        if (entry.kind === "pdf") {
+          await store.writeAsset(entry.entryId, Buffer.from(message.args.data!, "base64"));
+        }
+        historyEdit(state, pane, entry);
+        receipt.entryId = entry.entryId;
+        break;
+      }
+      case "open":
+        changeInventory(state);
+        createWindow(state);
+        receipt.revision = state.revision;
+        break;
+      case "split":
+        changeInventory(state);
+        window.tree = split(state, window.tree, pane.ref);
+        receipt.revision = state.revision;
+        break;
+      case "close":
+        closePane(state, window, pane);
+        finishClosedWork(state);
+        receipt.revision = state.revision;
+        break;
+      case "capture":
+        receipt.state = "pending";
+        receipt.entryId = current(pane)?.entryId ?? null;
+        break;
+      default:
+        receipt.state = "failed";
+        receipt.message = `Unsupported action: ${action}`;
+    }
+  }
+  state.receipts[key] = receipt;
+  await store.save(state);
+  refresh();
+  if (receipt.action === "capture" && receipt.state === "pending") void finishCapture(key, receipt);
+  return receipt;
 }
 
 async function finishCapture(key: string, receipt: Receipt) {
