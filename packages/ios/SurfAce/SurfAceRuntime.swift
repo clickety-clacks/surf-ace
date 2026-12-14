@@ -2103,12 +2103,20 @@ final class SurfAceRuntime {
     }
 
     func orderOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String,
-                                   navigate: @escaping @MainActor (Bool) async -> URL?) -> Bool {
+                                   allow: @escaping @MainActor (Bool) -> Void) -> Bool {
         guard let adapter = locklessAdapter, adapter.committedRegistrationSnapshot().outbound != nil else { return false }
-        orderOutboundWindowEdit([surfaceId]) { [self] in
+        orderOutboundWindowEdit([surfaceId]) {
             let material = adapter.committedRegistrationSnapshot().liveSurfaces[surfaceId]?.panes[String(paneId)]
-            let stillCurrent = material?.history.visible.contentId == contentId && material?.annotationMode == false
-            guard let url = await navigate(stillCurrent) else { return }
+            allow(material?.history.visible.contentId == contentId && material?.annotationMode == false)
+        }
+        return true
+    }
+
+    func commitOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String, url: URL,
+                                    isCurrent: @escaping @MainActor () -> Bool) {
+        guard let adapter = locklessAdapter else { return }
+        orderOutboundWindowEdit([surfaceId]) { [self] in
+            guard isCurrent() else { return }
             do {
                 let changed = try await adapter.outboundEdit { state in
                     try SurfAceOutboundCommands.recordBrowserVisit(url, surfaceId: surfaceId, paneId: Int64(paneId),
@@ -2116,17 +2124,23 @@ final class SurfAceRuntime {
                 }
                 guard let pane = pane(surfaceId: surfaceId, paneId: paneId) else { return }
                 if let changed {
-                    try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot(), observedBrowserEntryId: changed)
-                    noteOutboundPresentation(surfaceId: surfaceId, paneId: paneId, contentId: changed, phase: "loaded", message: nil)
+                    try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot(),
+                                                       observedBrowserEntryId: isCurrent() ? changed : nil)
+                    pane.bridge?.observeBrowserPresentation(contentId: changed)
+                } else if isCurrent() {
+                    if pane.currentEntry.contentId == contentId, pane.currentEntry.url == url.absoluteString,
+                       !pane.annotationMode {
+                        pane.bridge?.observeBrowserPresentation(contentId: contentId)
+                    } else {
+                        pane.bridge?.render(entry: renderableEntry(pane.currentEntry), restoreViewport: nil)
+                    }
                 }
-                pane.bridge?.observeBrowserPresentation(contentId: changed ?? contentId)
             } catch {
                 let pane = pane(surfaceId: surfaceId, paneId: paneId)
                 pane?.toast = error.localizedDescription
-                if let pane { pane.bridge?.render(entry: renderableEntry(pane.currentEntry), restoreViewport: nil) }
+                if let pane, isCurrent() { pane.bridge?.render(entry: renderableEntry(pane.currentEntry), restoreViewport: nil) }
             }
         }
-        return true
     }
 
     func handleNavigationEvent(surfaceId: String, paneId: Int, url: String, sentAt: Int64?) {
@@ -6581,10 +6595,10 @@ extension SurfAceRuntime {
         if let member = outbound.current {
             let windows: [SurfAceLocklessJSON] = surfaces.compactMap { surface in
                 guard !surface.windowLabel.isEmpty, let window = outbound.windows[surface.surfaceId],
-                      let windowName = member.names[window.ref] else { return nil }
+                      let windowName = member.name(for: window.ref) else { return nil }
                 let panes: [SurfAceLocklessJSON] = surface.panes.compactMap { pane in
                     guard pane.paneLabel > 0, let ref = window.panes[pane.paneLineageId],
-                          let name = member.names[ref] else { return nil }
+                          let name = member.name(for: ref) else { return nil }
                     return .object(["ref": .string(ref), "paneLabel": .integer(Int64(pane.paneLabel)),
                                     "paneId": .string(name.assignment.id), "paneGeneration": .integer(name.assignment.generation)])
                 }
@@ -7018,23 +7032,20 @@ extension SurfAceRuntime {
 
     private func commitOutboundStrokes(_ adapter: SurfAceLocklessRuntimeAdapter, surfaceId: String,
                                        pane: SurfAcePaneModel, strokes: [SurfAceStroke], drawingData: Data) async throws {
-        let state = adapter.committedRegistrationSnapshot()
         let paneId = String(pane.paneId)
-        guard let material = state.liveSurfaces[surfaceId]?.panes[paneId],
-              material.paneLineageId == pane.paneLineageId,
-              let outbound = state.outbound, let window = outbound.windows[surfaceId],
-              let paneRef = window.panes[material.paneLineageId] else { return }
-        let entry = material.history.visible
-        guard let frame = outbound.drawingDrafts?[paneRef], frame.entryId == entry.historyEntryId else {
-            throw SurfAceFleetError("capture_unavailable", "Open the drawing tool when the current pane is visible")
-        }
+        let lineage = pane.paneLineageId
+        guard let entry = adapter.committedRegistrationSnapshot().liveSurfaces[surfaceId]?.panes[paneId]?.history.visible else { return }
         let encodedStrokes = try SurfAceLocklessJSON.fleetEncode(Dictionary(uniqueKeysWithValues: strokes.map { ($0.strokeId, $0) }))
         let ordered = strokes.map(Self.annotationFrameStroke)
-        try await adapter.outboundEdit { state in
+        let frame = try await adapter.outboundEdit { state in
             guard var outbound = state.outbound, var surface = state.liveSurfaces[surfaceId],
-                  var pane = surface.panes[paneId], pane.paneLineageId == material.paneLineageId,
+                  var pane = surface.panes[paneId], pane.paneLineageId == lineage,
                   pane.history.visible.historyEntryId == entry.historyEntryId else {
                 throw SurfAceFleetError("superseded", "The drawing source has changed")
+            }
+            guard let paneRef = outbound.windows[surfaceId]?.panes[lineage],
+                  var draft = outbound.drawingDrafts?[paneRef], draft.entryId == entry.historyEntryId else {
+                throw SurfAceFleetError("capture_unavailable", "Open the drawing tool when the current pane is visible")
             }
             var annotations = pane.history.visible.annotations.fleetObject ?? [:]
             var savedStrokes = annotations["strokesById"]?.fleetObject ?? [:]
@@ -7046,8 +7057,6 @@ extension SurfAceRuntime {
             surface.panes[paneId] = pane
             surface.surfaceRevision += 1
             state.liveSurfaces[surfaceId] = surface
-            var draft = outbound.drawingDrafts?[paneRef] ?? frame
-            if draft.entryId != frame.entryId { draft = frame }
             for stroke in ordered {
                 if let index = draft.strokes.firstIndex(where: { $0.strokeId == stroke.strokeId }) {
                     draft.strokes[index] = stroke
@@ -7060,6 +7069,7 @@ extension SurfAceRuntime {
             drafts[paneRef] = draft
             outbound.drawingDrafts = drafts
             state.outbound = outbound
+            return draft
         }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
         runtimeFleetTrace(["type": .string("annotationStrokeSaved"), "entryId": .string(frame.entryId),

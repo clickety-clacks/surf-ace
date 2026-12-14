@@ -14,10 +14,32 @@ struct SurfAceOutboundMembership: Codable, Equatable, Sendable {
     var retired: Set<String> = []
     var historicalAssignments: [String: SurfAceFleetAssignment]?
     var annotationRefMoves: [String: String]?
+    // The local topology can be rekeyed by another fleet without changing this fleet’s refs.
+    var localRefs: [String: String]?
     var announcement: SurfAceFleetInventory?
     var confirmedRevision: Int64?
     var presentationSession: String?
     var ownershipPending = false
+
+    func wireRef(_ localRef: String) -> String { localRefs?[localRef] ?? localRef }
+
+    func name(for localRef: String) -> SurfAceOutboundName? { names[wireRef(localRef)] }
+
+    func hasSource(_ localRef: String) -> Bool {
+        let ref = wireRef(localRef)
+        return localRefs?[localRef] != nil || names[ref] != nil || announcement?.windows.contains {
+            $0.ref == ref || $0.panes.contains { $0.ref == ref }
+        } == true
+    }
+
+    mutating func setWireRef(_ wire: String, for local: String) {
+        if localRefs == nil { localRefs = [:] }
+        localRefs?[local] = wire
+    }
+
+    mutating func release(_ ref: String) {
+        releases.append(SurfAceFleetRelease(ref: ref, assignment: names[ref]?.assignment))
+    }
 }
 
 struct SurfAceOutboundRequest: Codable, Equatable, Sendable {
@@ -146,50 +168,65 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             nextRef = highestRef + 1
             current?.ownershipPending = true
         }
+        guard let member = current else { return }
         let collisions = (unsubmittedRefs ?? []).filter { ref in
-            UInt64(ref).map { $0 <= highestRef } ?? false
+            UInt64(member.wireRef(ref)).map { $0 <= highestRef } ?? false
+                && member.names[member.wireRef(ref)] == nil
+                && member.announcement?.windows.contains(where: {
+                    $0.ref == member.wireRef(ref) || $0.panes.contains { $0.ref == member.wireRef(ref) }
+                }) != true
         }.sorted(by: Self.refLess)
         guard !collisions.isEmpty else { return }
-        try moveUnverifiedRefs(collisions, rebindPending: true)
+        try moveUnverifiedRefs(collisions.map { (local: $0, wire: member.wireRef($0)) }, rebindPending: true)
     }
 
-    private mutating func moveUnverifiedRefs(_ refs: [String], rebindPending: Bool = false) throws {
-        var moves: [String: String] = [:]
-        for ref in refs { moves[ref] = createRef() }
-        unsubmittedRefs?.subtract(refs)
-        if rebindPending {
-            try editAnnotations { $0.rebindUnsubmittedRefs(moves) }
+    private mutating func preserveParkedRef(from previous: String, to next: String) {
+        for fleet in memberships.keys {
+            guard fleet != selectedFleet, var member = memberships[fleet], member.hasSource(previous) else { continue }
+            member.setWireRef(member.wireRef(previous), for: next)
+            member.localRefs?.removeValue(forKey: previous)
+            memberships[fleet] = member
+        }
+        current?.localRefs?.removeValue(forKey: previous)
+    }
+
+    private mutating func moveUnverifiedRefs(_ refs: [(local: String, wire: String)], rebindPending: Bool = false) throws {
+        var localMoves: [String: String] = [:]
+        var wireMoves: [String: String] = [:]
+        for (local, wire) in refs {
+            let next = createRef()
+            localMoves[local] = next
+            wireMoves[wire] = next
+            preserveParkedRef(from: local, to: next)
+        }
+        unsubmittedRefs?.subtract(localMoves.keys)
+        if rebindPending && memberships.count == 1 {
+            try editAnnotations { $0.rebindUnsubmittedRefs(wireMoves) }
         }
 
         for key in windows.keys.sorted() {
             guard let window = windows[key] else { continue }
-            let panes = window.panes.mapValues { moves[$0] ?? $0 }
-            windows[key] = SurfAceOutboundWindow(ref: moves[window.ref] ?? window.ref, panes: panes)
+            let panes = window.panes.mapValues { localMoves[$0] ?? $0 }
+            windows[key] = SurfAceOutboundWindow(ref: localMoves[window.ref] ?? window.ref, panes: panes)
         }
         for key in drawingDrafts?.keys.sorted() ?? [] {
             guard var draft = drawingDrafts?.removeValue(forKey: key) else { continue }
-            draft.windowRef = moves[draft.windowRef] ?? draft.windowRef
-            draft.paneRef = moves[draft.paneRef] ?? draft.paneRef
+            draft.windowRef = localMoves[draft.windowRef] ?? draft.windowRef
+            draft.paneRef = localMoves[draft.paneRef] ?? draft.paneRef
             drawingDrafts?[draft.paneRef] = draft
         }
-        func repairedRelease(_ release: SurfAceFleetRelease) -> SurfAceFleetRelease {
-            guard let replacement = moves[release.ref] else { return release }
+        guard var member = current else { return }
+        member.releases = member.releases.map { release in
+            guard let replacement = wireMoves[release.ref] else { return release }
             return SurfAceFleetRelease(ref: replacement, assignment: nil)
         }
-        unboundReleases = unboundReleases.map(repairedRelease)
-        for fleet in memberships.keys {
-            guard var member = memberships[fleet] else { continue }
-            let affected = member.releases.contains { moves[$0.ref] != nil } || fleet == selectedFleet
-            guard affected else { continue }
-            member.releases = member.releases.map(repairedRelease)
-            for ref in refs { member.names.removeValue(forKey: ref) }
-            var aliases = (member.annotationRefMoves ?? [:]).mapValues { moves[$0] ?? $0 }
-            aliases.merge(moves) { _, new in new }
-            member.annotationRefMoves = aliases
-            member.announcement = nil
-            member.ownershipPending = true
-            memberships[fleet] = member
-        }
+        for ref in wireMoves.keys { member.names.removeValue(forKey: ref) }
+        var aliases = (member.annotationRefMoves ?? [:]).mapValues { wireMoves[$0] ?? $0 }
+        aliases.merge(wireMoves) { _, new in new }
+        member.annotationRefMoves = aliases
+        member.announcement = nil
+        member.ownershipPending = true
+        current = member
         inventoryRevision += 1
     }
 
@@ -204,13 +241,13 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         }
         if refusal.code == "stale_assignment", let ref = details["ref"]?.fleetString {
             guard member.names[ref] != nil || member.releases.contains(where: { $0.ref == ref }) else { return false }
-            try moveUnverifiedRefs([ref])
+            try moveUnverifiedRefs([(local: member.localRefs?.first(where: { $0.value == ref })?.key ?? ref, wire: ref)])
             if let updated = current { member = updated }
         } else if refusal.code == "retired_ref" && details["retiredRefs"] == nil,
                   let ref = details["ref"]?.fleetString {
             // A ref-only refusal does not establish which local object owned that ref.
             guard member.releases.contains(where: { $0.ref == ref }) else { return false }
-            try moveUnverifiedRefs([ref])
+            try moveUnverifiedRefs([(local: ref, wire: ref)])
             if let updated = current { member = updated }
         } else if refusal.code == "retired_ref" || refusal.code == "stale_inventory" ||
                     (refusal.code == "invalid_inventory" && authoritativeRevision != nil) {
@@ -218,25 +255,31 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             guard authoritativeRevision != nil || !retired.isEmpty else { return false }
             for key in windows.keys.sorted() {
                 guard var window = windows[key] else { continue }
-                if retired.contains(window.ref) {
+                let oldWindow = member.wireRef(window.ref)
+                if retired.contains(oldWindow) {
                     var panes: [String: String] = [:]
-                    retire(window.ref)
+                    current?.release(oldWindow)
                     let windowRef = createRef()
+                    preserveParkedRef(from: window.ref, to: windowRef)
                     for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) {
-                        // Leave a terminal origin for queued drawings with this historical parent.
-                        // The refusal's high-water mark proves the abandoned new child was never allocated.
-                        let unused = highestRef.flatMap { highest in UInt64(previous).map { $0 > highest } } ?? false
-                        if retired.contains(previous) || unused { retire(previous) }
-                        let preservesAssignment = !retired.contains(previous) && member.names[previous] != nil
+                        let oldPane = member.wireRef(previous)
+                        // A terminal child keeps its journal origin under its historical parent.
+                        let unused = highestRef.flatMap { highest in UInt64(oldPane).map { $0 > highest } } ?? false
+                        if retired.contains(oldPane) || unused { current?.release(oldPane) }
+                        let preservesAssignment = !retired.contains(oldPane) && member.names[oldPane] != nil
                         let next = preservesAssignment ? previous : createRef()
+                        if next != previous { preserveParkedRef(from: previous, to: next) }
                         panes[lineage] = next
                         moveDraft(from: previous, to: next, in: windowRef)
                     }
                     window = SurfAceOutboundWindow(ref: windowRef, panes: panes)
                 } else {
-                    for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) where retired.contains(previous) {
-                        retire(previous)
+                    for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) {
+                        let oldPane = member.wireRef(previous)
+                        guard retired.contains(oldPane) else { continue }
+                        current?.release(oldPane)
                         let next = createRef()
+                        preserveParkedRef(from: previous, to: next)
                         window.panes[lineage] = next
                         moveDraft(from: previous, to: next, in: window.ref)
                     }
@@ -267,9 +310,12 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             guard let removed = windows.removeValue(forKey: id) else { continue }
             // Explicit terminal refs also cover sources that closed before their first claim.
             for pane in removed.panes.values.sorted() { retire(pane) }
+            let origins = Set(memberships.values.map { $0.wireRef(removed.ref) }).union([removed.ref])
             retire(removed.ref)
             if annotationMaterial != nil {
-                try editAnnotations { $0.finalizeWindow(windowRef: removed.ref) }
+                try editAnnotations { outbox in
+                    for ref in origins.sorted() { outbox.finalizeWindow(windowRef: ref) }
+                }
             }
         }
         for id in live.keys.sorted() {
@@ -304,6 +350,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         var unsubmitted = unsubmittedRefs ?? []
         unsubmitted.insert(ref)
         unsubmittedRefs = unsubmitted
+        current?.setWireRef(ref, for: ref)
         return ref
     }
 
@@ -312,15 +359,10 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             unboundReleases.append(SurfAceFleetRelease(ref: ref, assignment: nil))
         }
         for fleet in memberships.keys {
-            guard var member = memberships[fleet] else { continue }
-            let knownName = member.names[ref]
-            let wasAnnounced = member.announcement?.windows.contains {
-                $0.ref == ref || $0.panes.contains { $0.ref == ref }
-            } ?? false
-            if fleet == selectedFleet || knownName != nil || wasAnnounced {
-                member.releases.append(SurfAceFleetRelease(ref: ref, assignment: knownName?.assignment))
-                memberships[fleet] = member
-            }
+            guard var member = memberships[fleet], fleet == selectedFleet || member.hasSource(ref) else { continue }
+            member.release(member.wireRef(ref))
+            member.localRefs?.removeValue(forKey: ref)
+            memberships[fleet] = member
         }
     }
 
@@ -331,10 +373,10 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             revision: inventoryRevision,
             windows: windows.values.sorted { Self.refLess($0.ref, $1.ref) }.map { window in
                 SurfAceFleetWindowClaim(
-                    ref: window.ref,
-                    assignment: member.names[window.ref]?.assignment,
+                    ref: member.wireRef(window.ref),
+                    assignment: member.name(for: window.ref)?.assignment,
                     panes: window.panes.values.sorted(by: Self.refLess).map {
-                        SurfAceFleetRelease(ref: $0, assignment: member.names[$0]?.assignment)
+                        SurfAceFleetRelease(ref: member.wireRef($0), assignment: member.name(for: $0)?.assignment)
                     }
                 )
             },
@@ -356,7 +398,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
               snapshot.revision == reply.revision else {
             throw SurfAceFleetError("stale_inventory", "Assignment no longer matches the announced inventory")
         }
-        let live = Set(windows.values.flatMap { [$0.ref] + Array($0.panes.values) })
+        let live = Set(windows.values.flatMap { [$0.ref] + Array($0.panes.values) }.map(member.wireRef))
         for window in reply.windows {
             if live.contains(window.ref) {
                 member.names[window.ref] = SurfAceOutboundName(
@@ -393,14 +435,15 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         var outcomes: [AnnotationSourceOutcome] = []
         let aliases = member.annotationRefMoves ?? [:]
         for window in windows.values {
-            guard let windowName = member.names[window.ref] else { continue }
+            let windowRef = member.wireRef(window.ref)
+            guard let windowName = member.names[windowRef] else { continue }
             var panes: [String: OutboundAnnotationAssignment] = [:]
-            for ref in window.panes.values {
+            for ref in window.panes.values.map(member.wireRef) {
                 guard let name = member.names[ref] else { continue }
                 panes[ref] = name.assignment.annotationAssignment
                 for (old, destination) in aliases where destination == ref { panes[old] = name.assignment.annotationAssignment }
             }
-            for origin in [window.ref] + aliases.filter({ $0.value == window.ref }).map(\.key) {
+            for origin in [windowRef] + aliases.filter({ $0.value == windowRef }).map(\.key) {
                 outcomes.append(AnnotationSourceOutcome(fleetId: fleet, windowRef: origin,
                     windowAssignment: windowName.assignment.annotationAssignment, panes: panes))
             }
@@ -450,10 +493,10 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         }
         let windowID = SurfAceFleetAssignment(id: target.windowId, generation: target.windowGeneration)
         let paneID = SurfAceFleetAssignment(id: target.paneId, generation: target.paneGeneration)
-        for (key, window) in windows where member.names[window.ref]?.assignment == windowID {
+        for (key, window) in windows where member.name(for: window.ref)?.assignment == windowID {
             guard let surface = live[key] else { continue }
             for pane in surface.panes.values {
-                if let ref = window.panes[pane.paneLineageId], member.names[ref]?.assignment == paneID {
+                if let ref = window.panes[pane.paneLineageId], member.name(for: ref)?.assignment == paneID {
                     return (surface, pane)
                 }
             }
@@ -518,8 +561,10 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
             guard member?.confirmedRevision != nil, member?.ownershipPending != true else { return nil }
             return (member?.names[ref]?.assignment ?? member?.historicalAssignments?[ref])?.annotationAssignment
         }
-        return OutboundAnnotationSource(fleetId: fleetId, windowRef: windowRef, paneRef: paneRef,
-                                        windowAssignment: assignment(windowRef), paneAssignment: assignment(paneRef))
+        let wireWindow = member?.wireRef(windowRef) ?? windowRef
+        let wirePane = member?.wireRef(paneRef) ?? paneRef
+        return OutboundAnnotationSource(fleetId: fleetId, windowRef: wireWindow, paneRef: wirePane,
+                                        windowAssignment: assignment(wireWindow), paneAssignment: assignment(wirePane))
     }
 
     private func wireViewport() throws -> OutboundAnnotationViewport {

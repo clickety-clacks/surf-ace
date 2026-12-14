@@ -283,7 +283,7 @@ enum SurfAceOutboundCommands {
     private static func topologyResult(_ surface: SurfAceLocklessSurfaceMaterial,
                                        outbound: SurfAceOutboundState) -> SurfAceFleetFields {
         let refs = outbound.windows[surface.surfaceId]
-        let name = refs.flatMap { outbound.current?.names[$0.ref] }
+        let name = refs.flatMap { outbound.current?.name(for: $0.ref) }
         let window: SurfAceFleetFields = ["ref": .string(refs?.ref ?? ""), "assignment":
             name.map { .object(["windowId": .string($0.assignment.id), "windowGeneration": .integer($0.assignment.generation)]) } ?? .null]
         return [
@@ -299,7 +299,7 @@ enum SurfAceOutboundCommands {
     private static func paneKey(_ pane: SurfAceLocklessPaneMaterial, surface: SurfAceLocklessSurfaceMaterial,
                                 outbound: SurfAceOutboundState) -> SurfAceLocklessJSON {
         guard let ref = outbound.windows[surface.surfaceId]?.panes[pane.paneLineageId],
-              let name = outbound.current?.names[ref] else { return .null }
+              let name = outbound.current?.name(for: ref) else { return .null }
         return .object(["paneId": .string(name.assignment.id), "paneGeneration": .integer(name.assignment.generation)])
     }
 
