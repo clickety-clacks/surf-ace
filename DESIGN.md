@@ -16,6 +16,21 @@ The [demo specification](specs/outbound-display-demo.md) records the earlier
 milestone. Retain all nonconflicting product behavior, supported platforms,
 presentation, input, content, history, diagnostics and conformance requirements.
 
+For clarity, apply the following replacements throughout this document.
+
+- Phase 1 and multi-controller routing retain both committed history entries.
+  [Presentation](specs/outbound-display-product.md#presentation-input-and-annotations)
+  can be superseded before a frame becomes visible.
+- [Command recovery](specs/outbound-display-product.md#commands-transfers-and-recovery)
+  replaces §4.9's blocking receipt, pairing, capacity and new-request-ID retry
+  rules. Keep cross-platform standalone and shipped skill proof.
+- [Offline Done](specs/outbound-display-product.md#presentation-input-and-annotations)
+  replaces §4.10's direct flush and commit-event prerequisites for journal
+  publication. Keep the durable journal, deduplication and consumer semantics.
+- The [shipped CLI](specs/outbound-display-product.md#shipped-behavior-and-proof)
+  replaces the old provider and tool calls in native launch and other proof
+  requirements. Retain the real end-to-end presentation and input evidence.
+
 ## 1. Purpose and Goals
 
 Surf Ace is a standalone display and annotation system that turns any screen running the Surf Ace app into an OpenClaw-managed surface. It is a purpose-built binary application — not embedded in another app — available on iOS/iPadOS, on visionOS as the Surf Ace Spatial app, and as an Electron app on Linux and macOS. Supported clients are Linux, macOS, iOS, iPadOS, and visionOS. Windows is not supported and is not a delivery or soak gate. Linux and macOS controller/server requirements remain in scope.

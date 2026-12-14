@@ -84,16 +84,21 @@ with its identity and geometry, or report the specific failure.
 Restore the committed screen before network work. Search a runtime hint,
 last successful location and current Bonjour answers in that order, removing
 duplicates. Only the fleet service advertises. Choose the first valid fleet
-on first use. Prefer the saved fleet across addresses. A missing response,
-different advertisement or storage outage cannot move a display. For a
-deliberate fleet change, withdraw old badges first, retain content and
+on first use. Bind both the display and the CLI context to that fleet
+across addresses. A missing response, different advertisement or storage
+outage cannot move either. If only a different fleet answers, report the
+mismatch. Never look up even a bare number there without deliberate selection
+of that fleet. Resolve pending requests only in their original fleet.
+When moving a display, withdraw old badges first, retain content and
 creation references, enroll at the destination and get new assignments.
 Outstanding releases and journal records stay with the original fleet.
 On a fresh device without a service, show local work and discovery status.
 
 Use versioned WebSocket messages with role, build, capabilities, fleet and
-session identity. One publisher sends committed inventory after an edit or
-rejoin. Do no network work inside the edit. Reconcile outstanding claims,
+session identity. One publisher sends committed inventory on creation,
+topology change, release or rejoin. Ordinary content, history and stroke
+edits do not republish unchanged inventory. Keep network work outside the
+edit. Reconcile outstanding claims,
 confirmations and final releases by creation reference and revision. Close
 during allocation must retire a possible reservation before it can reappear.
 A final window close includes its children. Quit and system destruction of
@@ -122,7 +127,8 @@ The standalone Rust CLI and shipped skill are the one agent path. No paired
 controller, agent daemon, endpoint map or controller-owned layout is required.
 Resolve a number or full address once. Persist the controller, request and
 exact target before sending. Order local and remote edits per window.
-Ordinary shows append history. Destructive topology edits identify affected
+Every committed show stays in history even if its render is superseded
+before display. Destructive topology edits identify affected
 panes and the observed revision. Report current state for a stale edit.
 Save the entry, provenance, revision and receipt atomically on the display.
 
@@ -162,7 +168,9 @@ rotated. Use the same geometry for capture, mouse, touch, Pencil and strokes.
 A delay or navigation callback alone cannot prove paint.
 
 Done exits drawing mode and durably saves the frame, pane, entry, coordinate
-space and delivery intent locally, including offline. Distinguish saved
+space and delivery intent locally, including offline. This local commit
+makes the frame eligible for journal append without a direct flush or
+commit-event exchange. Restore and retry that same frame. Distinguish saved
 from delivered. Retry the same source window and sequence until acknowledged
 through the fleet session. Append once to the durable journal. Preserve
 events after close, explicit gaps and independent consumer acknowledgements
@@ -192,7 +200,10 @@ badge transitions and captures across simultaneous installs, edits, close,
 reuse and recovery. Exercise the shipped agent instructions, interrupted
 commands, store loss, responsive control during transfers, covered and
 resized views, renderer loss, offline Done, duplicate delivery and independent
-readers. Check native focus, overlap, owner loss, input and composed pixels.
+readers. List and launch native content through the shipped CLI. For the same pane
+verify the applied native host and overlay regions with visible rendering.
+Check native focus, overlap, owner loss, input and composed pixels.
+Direct compositor calls or mocked status alone cannot prove this path.
 Exercise background and foreground, rotation, network change and physical
 input on applicable devices. Identify simulator and device evidence separately.
 
