@@ -333,6 +333,37 @@ paint ahead of assignment, or substitute the wrong session for a
 release. Final badge snapshots stay valid in all three copies. These
 are service and analyzer exercises with synthetic protocol peers.
 
+## Compare an offline close after a lost assignment and after restore
+
+Run both cases with the real client and a disposable store, witness and
+display profile for each case. Start with one confirmed window. Record
+the window and pane IDs, the directory and the allocation ledger revision.
+Keep the display and service wire logs through both rejoins.
+
+1. **Close the submitted window.** Create a second window and hold
+   its real `assign` reply before delivery to the display. Record the
+   reply and verify that the ledger already reserves those window and
+   pane refs while the directory has yet to publish them. Disconnect
+   the display and keep its connection down while using the pane's
+   Close control to close that window. Reconnect and verify that its
+   final release carries the original submitted refs and null
+   assignments. Both of those reservations must retire.
+2. **Close distinct restored work.** Save the confirmed one-window
+   profile, then open and confirm a second window. Restore the
+   earlier profile while disconnected. Open and close a different
+   window locally using the restored creation counter. On rejoin,
+   verify that the release uses the fresh refs above the fleet's
+   high-water mark. The earlier window and pane IDs and labels must
+   remain reserved in the ledger. The directory should omit those
+   names while the restored display does not present their objects.
+
+In both cases the first window and pane keep their original IDs and
+labels. After the close is reconciled, reconnect again. Check the
+ledger for the same rows and allocation revision, and check that the
+directory again publishes the same confirmed assignments. The two
+directory snapshots can look alike even though the ledger records
+opposite outcomes for the allocated second window.
+
 ## Record and verify causal reuse with Electron and iPad Simulator
 
 1. Start a fresh disposable service with the trace launcher, as shown
