@@ -15,8 +15,8 @@ The service advertises `_surf-ace-demo._tcp` with TXT record `path=/ws`. A displ
 ## Store and witness
 
 - **Fresh fleet.** Provision two empty databases, one for fleet state and one for its sole witness. Use one authoritative PostgreSQL primary for each, with durable commits. The service initializes both and writes the first fleet ID and continuity head. Use a different pair for each independent fleet.
-- **Restart or replacement.** Use the same store and witness. The service locks both databases and verifies that the fleet and store head match the external witness before listening or advertising. If a crash interrupted witness acceptance, restart finishes it when the store contains the exact prepared head. The witness also excludes another process using a copy of the store.
-- **Restore.** Keep the witness outside the store's backup and restore boundary. Restore the store through the exact head accepted by that witness, or through its prepared head when acceptance was interrupted. An older backup, missing witness, or uncertain prepared commit stops startup. Keep the witness intact and recover the matching store from its authoritative backup and WAL. If the matching head cannot be recovered, a new empty pair creates a new fleet identity. A rollout from an earlier demonstration without a witness also uses a fresh pair.
+- **Restart or replacement.** Use the same store and witness. The service locks both databases and verifies that the fleet and store head match the external witness before listening or advertising. Restart discards an unaccepted prepare when the store still has the accepted head, including an interrupted first bootstrap. If the store already contains the prepared head, restart completes its acceptance before serving. The witness also excludes another process using a copy of the store.
+- **Restore.** Keep the witness outside the store's backup and restore boundary. Restore the store through the exact head accepted by that witness, or through its prepared head when acceptance was interrupted. An older backup that would lose an accepted head, a missing witness for an existing fleet, or a store with neither witnessed head stops startup. Keep the witness intact and recover the matching store from its authoritative backup and WAL. If the matching head cannot be recovered, a new empty pair creates a new fleet identity. A rollout from an earlier demonstration without a witness also uses a fresh pair.
 - **Independent durability.** Keep every service for this fleet on the same authoritative witness. Co-restoring or forking both sources removes the external evidence needed to detect rollback. In loopback proof, separate databases can share one disposable cluster because only the store database is copied or restored. Losing either writer connection terminates service. A locked or slow store transaction leaves existing confirmed routing in memory while writer ownership holds.
 
 The witness stores the accepted head and any successor prepared before the store commit. After committing the store, the service confirms the new head in the witness before publishing names or acknowledging enrollment. This follows the allocator's external-head check without requiring its production replication setup.
@@ -45,7 +45,9 @@ npm run exercise > exercise.out 2> exercise.trace
 ```
 
 The exercise uses real service processes, PostgreSQL and WebSocket peers.
-It tests stale-restore refusal, stalled mutation and status after the caller
+It tests abrupt stops before the initial and subsequent store commits,
+rejoin and repeated inventory after rollback, stale-restore refusal, and
+stalled mutation and status after the caller
 leaves, pending and confirmed reservations, forwarding during blocked
 allocation and large transfers, competing writers, restart and receipt
 reconciliation, socket replacement, reuse and independent fleets. Probe
