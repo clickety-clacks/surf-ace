@@ -6787,6 +6787,7 @@ extension SurfAceRuntime {
         try await adapter.outboundEdit { state in
             var outbound = state.outbound ?? SurfAceOutboundState()
             outbound.enroll(binding, at: location, highestRef: highestRef)
+            try outbound.editAnnotations { $0.bindFirstFleet(binding.fleetId) }
             if let member = outbound.current {
                 try ownership.write(SurfAceOutboundOwnership(member: member, state: outbound))
             }
@@ -6952,13 +6953,22 @@ extension SurfAceRuntime {
                 guard let state = committedOutboundState, let outbound = state.outbound else {
                     throw SurfAceFleetError("offline", "Display is restoring")
                 }
-                let (targetSurface, _) = try outbound.locate(request.target, in: state.liveSurfaces)
+                let (targetSurface, targetPane) = try outbound.locate(request.target, in: state.liveSurfaces)
                 if request.action == "capture" {
-                    await answerOutbound(request, id: id, fields: ["state": .string("pending")], on: connection)
+                    var captureMetadata: SurfAceFleetFields = ["entryId": request.arguments["entryId"] ?? .null]
+                    if let pane = pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId)),
+                       let geometry = pane.geometrySnapshot {
+                        captureMetadata["viewport"] = .object(Self.outboundViewport(pane.lastViewport,
+                            scale: Double(geometry.scale), size: geometry.contentViewport.size))
+                    }
+                    var pending = captureMetadata
+                    pending["state"] = .string("pending")
+                    await answerOutbound(request, id: id, fields: pending, on: connection)
                     do {
                         try await captureOutbound(request, adapter: adapter)
                     } catch {
                         let failure = Self.outboundFailure(error, stage: "capture")
+                            .merging(captureMetadata) { observed, _ in observed }
                         let receipt = SurfAceOutboundReceipt(request: request.canonical, result: failure)
                         outboundLoadedReceipts[request.key] = receipt
                         if (try? await adapter.outboundEdit({ state in
@@ -7273,6 +7283,8 @@ extension SurfAceRuntime {
             state.outbound = outbound
         }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
+        runtimeFleetTrace(["type": .string("annotationStrokeSaved"), "entryId": .string(frame.entryId),
+                           "frameId": .string(frame.frameId), "strokeCount": .integer(Int64(strokes.count))])
         for stroke in strokes {
             if let index = pane.pendingFlushStrokes.firstIndex(where: { $0.strokeId == stroke.strokeId }) {
                 pane.pendingFlushStrokes[index] = stroke
@@ -7364,11 +7376,18 @@ extension SurfAceRuntime {
                 pane.firstPendingStrokeAt = nil
                 pane.lastPendingStrokeAt = nil
                 pane.finishAnnotationDone(generation: done.generation, failed: false, localSaveProven: true)
-                projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+                let snapshot = adapter.committedRegistrationSnapshot()
+                projectOutboundAnnotationFeedback(snapshot)
+                if let historyEntryId = snapshot.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.historyEntryId,
+                   let annotation = snapshot.outbound?.annotationReferences?[historyEntryId] {
+                    runtimeFleetTrace(["type": .string("annotationDoneSaved"), "entryId": .string(historyEntryId),
+                                       "frameId": .string(annotation.frameId), "sourceEventId": .string(annotation.eventId)])
+                }
             }
             outboundAnnotationDelivery.wake()
         } catch {
             if let done { pane.finishAnnotationDone(generation: done.generation, failed: true, localSaveProven: false) }
+            runtimeFleetTrace(["type": .string("annotationSaveError"), "message": .string(error.localizedDescription)])
             pane.toast = error.localizedDescription
         }
     }

@@ -24,8 +24,9 @@ final class SurfAceResizeUITests: XCTestCase {
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
         start.press(forDuration: 0.15, thenDragTo: end)
         done.tap()
-        let saved = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Saved on device")).firstMatch
+        let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
         let committed = XCTAttachment(screenshot: app.screenshot())
         committed.name = "Offline Done"
         committed.lifetime = .keepAlways

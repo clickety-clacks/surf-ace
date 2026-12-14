@@ -1301,6 +1301,7 @@ struct SurfAceLocklessGenerationStore: Sendable {
            (try? limits.validate()) != nil {
             state.limits = limits
         }
+        state.outbound = decode(root["outbound"], as: SurfAceOutboundState.self)
         state.generation = max(0, integer(root["generation"]) ?? 0)
         state.surfaceSetRevision = max(0, integer(root["surfaceSetRevision"]) ?? 0)
         let savedSequences = root["sequences"] as? [String: Any] ?? [:]
@@ -1542,6 +1543,7 @@ struct SurfAceLocklessGenerationStore: Sendable {
         recovered.surfaceSetRevision = source.surfaceSetRevision
         recovered.registryBinding = source.registryBinding
         recovered.annotationPublisher = source.annotationPublisher
+        recovered.outbound = source.outbound
         recovered.controllers = [:]
         recovered.terminalCloseRecords = source.terminalCloseRecords
         recovered.allocationReleaseIntents = source.allocationReleaseIntents
