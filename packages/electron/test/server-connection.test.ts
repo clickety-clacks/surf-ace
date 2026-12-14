@@ -3237,6 +3237,8 @@ for (const alreadyLabelled of [false, true]) {
     } finally {
       for (const socket of sockets) socket.close();
       await server.stop();
+      // Socket closure queues durable controller-disconnect saves.
+      await core.locklessAuthority.transactionAsync(async () => {});
       await registration.stop();
       await registry.close();
       await fs.rm(stateDir, { recursive: true, force: true });
