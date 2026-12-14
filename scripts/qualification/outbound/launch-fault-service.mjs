@@ -10,6 +10,7 @@ const send = WebSocket.prototype.send;
 const enrollments = new WeakMap();
 const fragments = new WeakMap();
 let request;
+let ack;
 
 function decode(data) {
   try {
@@ -62,11 +63,28 @@ function hold(message) {
   });
 }
 
+function loseAck(socket, message) {
+  trace({
+    type: 'ackFault', boundary, ...enrollments.get(socket),
+    exchangeId: message.id, consumerId: ack.message.consumerId, leaseId: ack.message.leaseId,
+    cursor: boundary === 'before-consumer-ack' ? ack.message.throughCursor : message.ackCursor,
+  });
+  socket.terminate();
+}
+
 WebSocket.prototype.emit = function (event, data, binary) {
   if (event === 'message' && binary) transferPart(this, 'received', data);
   if (event === 'message' && !binary) {
     const message = decode(data);
     control(this, 'received', message);
+    if (!ack && message?.type === 'annotation.ack' && message.consumerId === marker &&
+        (boundary === 'before-consumer-ack' || boundary === 'after-consumer-ack')) {
+      ack = { socket: this, message };
+      if (boundary === 'before-consumer-ack') {
+        loseAck(this, message);
+        return true;
+      }
+    }
     if (message?.type === 'announce') {
       wire(this, 'received', { type: 'announce', id: message.id, revision: message.revision,
                               releases: message.releases });
@@ -104,6 +122,11 @@ WebSocket.prototype.send = function (data, options) {
   }
   if (message?.type === 'assign') wire(this, 'sent', message);
   control(this, 'sent', message);
+  if (boundary === 'after-consumer-ack' && ack && this === ack.socket &&
+      message?.type === 'annotation.acked' && message.id === ack.message.id) {
+    loseAck(this, message);
+    return;
+  }
   if (boundary && !request && message?.type === 'invoke' && message.action === 'show' &&
       message.args?.url === marker) {
     request = { ...message, socket: this };

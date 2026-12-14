@@ -719,7 +719,7 @@ export type JournalRecord = {
   sourceEpoch: string;
   sourceSequence: string;
   sourceEventId: string;
-  source: JournalSource;
+  source: JournalGapSource;
   kind: "source_gap";
   lostFromSequence: string;
   lostThroughSequence: string;
@@ -865,6 +865,12 @@ export type Welcome = AgentWelcome | DisplayWelcome;
 export type ProducerWindowSource = {
   windowRef: string;
   windowAssignment: SavedAssignment | null;
+};
+
+export type JournalGapSource = {
+  sourceId: string;
+  windowId: string | null;
+  paneId: null;
 };
 
 export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reorder copies of a verified trace to exercise the causal analyzer."""
+"""Mutate copies of a verified trace to exercise the causal analyzer."""
 import argparse
 import json
 from pathlib import Path
@@ -16,15 +16,23 @@ def rejected(analyzer, service, paths, evidence, case, expected):
         "late-withdrawal": ("oldInstallation", "oldDisplayWithdrawalLine", "oldDisplayReleaseLine", 0),
         "early-repaint": ("newInstallation", "newDisplayFirstBadgeLine", "newDisplayAssignmentLine", -1),
     }
-    installation, source, destination, adjustment = moved[case]
+    installation, source, destination, adjustment = moved.get(
+        case, ("oldInstallation", "oldDisplayReleaseLine", None, None))
     target = owner_path(paths, evidence[installation])
     with TemporaryDirectory() as scratch:
         copies = []
         for index, path in enumerate(paths):
             lines = path.read_text().splitlines(keepends=True)
             if path == target:
-                row = lines.pop(evidence[source] - 1)
-                lines.insert(evidence[destination] + adjustment - int(evidence[source] < evidence[destination]), row)
+                source_index = evidence[source] - 1
+                if case == "wrong-session":
+                    row = json.loads(lines[source_index])
+                    row["sessionId"] = evidence["assignmentSessionId"]
+                    require(row["sessionId"] != evidence["releaseSessionId"], "exercise needs distinct sessions")
+                    lines[source_index] = json.dumps(row) + "\n"
+                else:
+                    row = lines.pop(source_index)
+                    lines.insert(evidence[destination] + adjustment - int(evidence[source] < evidence[destination]), row)
             copy = Path(scratch) / f"display-{index}.jsonl"
             copy.write_text("".join(lines))
             copies.append(copy)
@@ -55,6 +63,7 @@ def main():
     print(verified, end="")
     rejected(analyzer, args.service, args.badges, reuse, "late-withdrawal", "no causal withdrawal")
     rejected(analyzer, args.service, args.badges, reuse, "early-repaint", "no causal assignment")
+    rejected(analyzer, args.service, args.badges, reuse, "wrong-session", "no causal withdrawal")
 
 
 if __name__ == "__main__":

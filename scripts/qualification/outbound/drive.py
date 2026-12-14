@@ -100,6 +100,24 @@ class Run:
         require(value.get("state") in ("committed", "loaded", "displayed"), f"result: {value}")
         return value
 
+    def displayed(self, agent, receipt):
+        request = receipt.get("requestId")
+
+        def accepted(value):
+            if value.get("code") in ("offline", "service_unavailable"):
+                return False
+            require(value.get("state") in ("pending", "unknown", "committed", "loading", "loaded", "displayed"),
+                    f"presentation did not display: {value}")
+            return value["state"] == "displayed"
+
+        if accepted(receipt):
+            return receipt
+        require(request, "presentation receipt has no request handle")
+        result = wait_for(lambda: self.cli(agent, "status", request, failure=True), accepted)
+        if receipt.get("entryId"):
+            require(result["entryId"] == receipt["entryId"], "presentation changed its entry")
+        return result
+
     def marker(self, value):
         return f"{self.site}/card/{quote(self.run_id + ' ' + value)}"
 
@@ -169,7 +187,7 @@ def await_inventory(run, previous, added):
 
 
 def show(run, agent, pane, url):
-    result = run.result(agent, run.cli(agent, "show", pane, url, failure=True))
+    result = run.displayed(agent, run.cli(agent, "show", pane, url, failure=True))
     return result["entryId"]
 
 
@@ -207,6 +225,38 @@ def concurrent_shows(run, address):
     return tail
 
 
+def open_and_split(run, baseline, owners):
+    attempts = [
+        (f"{action}-{index}", action, window["panes"][0]["paneId"])
+        for index, window in enumerate(owners.values()) for action in ("open", "split")
+    ]
+    targets = panes(baseline)
+
+    def submit(agent, action, identity):
+        value = run.cli(agent, action, targets[identity]["address"], failure=True)
+        if value.get("state") in ("pending", "unknown", "loading"):
+            value = run.reconcile(agent, value["requestId"])
+        return value
+
+    results = concurrent(*(lambda attempt=attempt: submit(*attempt) for attempt in attempts))
+    for (agent, action, identity), result in zip(attempts, results):
+        if result.get("code") in ("stale_inventory", "stale_topology"):
+            require(result.get("type") == "error" or result.get("state") == "failed",
+                    f"{action} reported stale without a definite refusal: {result}")
+            directory = run.list()
+            require(directory["fleetId"] == baseline["fleetId"]
+                    and panes(directory).get(identity) == targets[identity],
+                    f"{action} cannot replan against a different assignment")
+            observed = run.cli(agent, "inspect", targets[identity]["address"])
+            run.record({"type": "topologyReplan", "agent": agent, "action": action,
+                        "refusedRequestId": result.get("requestId"), "code": result["code"],
+                        "inventoryRevision": observed["inventoryRevision"],
+                        "topologyRevision": observed["topologyRevision"]})
+            # A fresh public CLI invocation takes a new observation and request ID.
+            result = submit(agent, action, identity)
+        run.result(agent, result)
+
+
 def scenario(run, args):
     baseline = wait_for(run.list, lambda value: len(online_by_owner(value)) >= args.displays)
     owners = online_by_owner(baseline)
@@ -222,15 +272,7 @@ def scenario(run, args):
             omitted.append(address)
     require(panes(run.list()) == panes(baseline), "initial capture changed labels")
 
-    addresses = [next(iter(window["panes"]))["paneLabel"] for window in owners.values()]
-    opened_and_split = [
-        lambda action=action, index=index, address=address: run.result(
-            f"{action}-{index}", run.cli(f"{action}-{index}", action, address, failure=True)
-        )
-        for index, address in enumerate(addresses)
-        for action in ("open", "split")
-    ]
-    concurrent(*opened_and_split)
+    open_and_split(run, baseline, owners)
     directory = await_inventory(run, baseline, 2 * len(owners))
 
     require(len(directory["windows"]) == 2 * len(owners), "open did not create new windows")
@@ -273,7 +315,7 @@ def scenario(run, args):
     other = next(pane for pane in all_panes.values() if pane["owner"] != first_pane["owner"])
     run.prompt(f"Foreground {address} for PDF and {other['address']} for the control read")
     pdf, _ = concurrent(
-        lambda: run.result("a", run.cli("a", "show", address, "--pdf", args.pdf.resolve(), failure=True)),
+        lambda: run.displayed("a", run.cli("a", "show", address, "--pdf", args.pdf.resolve(), failure=True)),
         lambda: run.cli("b", "inspect", other["address"]),
     )
     run.prompt(f"Check the PDF at {address} for readable text and the words Cedar 47")
@@ -297,7 +339,8 @@ def pathname(address):
     return f"capture-{address}"
 
 
-def read_display_state(run):
+def read_display_state(run, deterministic=None):
+    deterministic = deterministic or {}
     directory = wait_for(
         run.list, lambda current: current["windows"] and all(w["online"] for w in current["windows"])
     )
@@ -316,6 +359,17 @@ def read_display_state(run):
             read = run.result("a", run.cli("a", "read", address, failure=True))
             capture = run.capture("a", address, pathname(address), inspected["entryId"])
             require(capture["entryId"] == inspected["entryId"], f"{address}: capture entry mismatch")
+            if address in deterministic:
+                expectation = deterministic[address]
+                require(capture["entryId"] == expectation["entryId"], "deterministic fixture entry changed")
+                helper = Path(__file__).with_name("check-fixture-pixels.mjs")
+                pixels = subprocess.run(
+                    ["node", helper, run.directory / capture["file"], *expectation["colors"]],
+                    capture_output=True, text=True,
+                )
+                require(pixels.returncode == 0, f"{address}: deterministic fixture pixels differ: {pixels.stderr}")
+                run.record({"type": "deterministicPixels", "address": address,
+                            "entryId": capture["entryId"], "pixels": json.loads(pixels.stdout)})
             views[address] = {
                 "inspect": {field: inspected[field] for field in
                             ("entryId", "topologyRevision", "contentRevision", "layout", "history")},
@@ -323,6 +377,8 @@ def read_display_state(run):
                 "capture": {field: capture[field] for field in
                             ("entryId", "width", "height", "viewport", "composition") if field in capture},
             }
+            if address in deterministic:
+                views[address]["capture"]["deterministicPngSha256"] = capture["sha256"]
     return {"fleetId": directory["fleetId"], "windows": sorted(windows, key=lambda w: w["windowId"]),
             "views": views}
 
@@ -333,14 +389,15 @@ def cursor_key(item):
 
 
 @contextmanager
-def subscription(run, reader, verb, consumer):
+def subscription(run, reader, verb, consumer, stream=None):
+    stream = stream or reader
     argv = run.argv(reader, "annotations", verb, "--consumer-id", consumer)
-    with (run.directory / f"{reader}.stderr").open("w") as errors:
+    with (run.directory / f"{stream}.stderr").open("w") as errors:
         process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=errors, text=True)
         try:
             def read():
                 line = process.stdout.readline()
-                require(line, f"annotation {verb} ended before the next record; see {reader}.stderr")
+                require(line, f"annotation {verb} ended before the next record; see {stream}.stderr")
                 item = json.loads(line)
                 run.record({"type": "annotationCLI", "reader": reader, "value": item})
                 require(item.get("type") != "error", f"annotation {verb}: {item}")
@@ -362,6 +419,15 @@ def first_frame(read):
                     and value["record"]["kind"] == "frame_commit")
 
 
+def image_digest(item):
+    descriptor = item["record"]["frame"]["image"]
+    data = Path(item["imagePath"]).read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == descriptor["sha256"] and str(len(data)) == descriptor["byteLength"],
+            "downloaded annotation image differs from the journal descriptor")
+    return digest
+
+
 def check_frame(item, expected):
     record = item["record"]
     require(record["entryId"] == expected["entryId"]
@@ -369,8 +435,9 @@ def check_frame(item, expected):
             and record["source"]["windowId"] == expected["windowId"]
             and record["frame"]["frameId"] == expected["frameId"]
             and record["frame"]["strokes"] == expected["strokes"]
-            and record["frame"]["viewport"] == expected["viewport"],
-            "journal frame differs from the observed drawing context")
+            and record["frame"]["viewport"] == expected["viewport"]
+            and image_digest(item) == expected["imageSha256"],
+            "journal frame differs from the observed drawing context or frozen image")
 
 
 def same_frame(first, replay):
@@ -378,14 +445,15 @@ def same_frame(first, replay):
     later = json.loads(json.dumps(replay["record"]))
     for record in (original, later):
         record["frame"]["image"].pop("transferId", None)
-    require(cursor_key(first) == cursor_key(replay) and original == later,
-            "journal replay changed the saved frame or cursor")
+    require(cursor_key(first) == cursor_key(replay) and original == later
+            and first["committedAt"] == replay["committedAt"] and image_digest(first) == image_digest(replay),
+            "journal replay changed the saved frame, image, cursor or commit time")
 
 
-def seed_journal(run, checkpoints):
+def seed_journal(run, draw_online):
     with subscription(run, "reader-a", "watch", "upgrade-a") as (_, read_a), \
          subscription(run, "reader-b", "watch", "upgrade-b") as (_, read_b):
-        run.prompt("On the chosen pane draw the first frame and press Done while connected")
+        draw_online()
         first, peer = first_frame(read_a), first_frame(read_b)
         same_frame(first, peer)
         epoch, sequence = cursor_key(first)
@@ -393,11 +461,7 @@ def seed_journal(run, checkpoints):
                       "--cursor", f"ann1:{epoch}:{sequence}")
         require(ack["ackCursor"] == first["cursor"], "reader A did not acknowledge the first frame")
 
-    run.prompt("Stop the isolated fleet service, draw the second frame, press Done, record saved/pending, and quit")
-    offline = json.loads(checkpoints.read_text())
-    require(first["record"]["frame"]["frameId"] != offline["frameId"] and offline["strokes"],
-            "offline checkpoint must describe a distinct observed drawing")
-    return {"first": first, "offline": offline}
+    return {"first": first}
 
 
 def resume_journal(run, baseline):
@@ -417,13 +481,19 @@ def qualify(run, args):
         scenario(run, args)
         baseline = read_display_state(run)
         if args.annotation_checkpoints:
-            baseline["annotation"] = seed_journal(run, args.annotation_checkpoints)
+            baseline["annotation"] = seed_journal(
+                run, lambda: run.prompt("On the chosen pane draw the first frame and press Done while connected"))
+            run.prompt("Stop the isolated fleet service, draw the second frame, press Done, record saved/pending, and quit")
+            offline = json.loads(args.annotation_checkpoints.read_text())
+            require(baseline["annotation"]["first"]["record"]["frame"]["frameId"] != offline["frameId"]
+                    and offline["strokes"], "offline checkpoint must describe a distinct observed drawing")
+            baseline["annotation"]["offline"] = offline
         (run.directory / "baseline.json").write_text(json.dumps(baseline, indent=2) + "\n")
         return
 
     baseline = json.loads(Path(args.baseline).read_text())
     if args.stage in ("observe", "verify-upgrade"):
-        observed = read_display_state(run)
+        observed = read_display_state(run, baseline.get("deterministic"))
         require(all(baseline[key] == observed[key] for key in ("fleetId", "windows", "views")),
                 "the upgraded display differs in fleet, layout, history, content or capture geometry")
         (run.directory / "observation.json").write_text(json.dumps(observed, indent=2) + "\n")

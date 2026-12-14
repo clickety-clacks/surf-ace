@@ -780,5 +780,64 @@
         "restoreReason": "initial_apply"
       }
     }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "annotation.append",
+      "id": "source-gap-append",
+      "record": {
+        "kind": "source_gap",
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "sourceSequence": "4",
+        "sourceEventId": "source-gap-1",
+        "source": {
+          "windowRef": "9",
+          "windowAssignment": null
+        },
+        "lostFromSequence": "2",
+        "lostThroughSequence": "3",
+        "reason": "source_retention_overflow"
+      }
+    },
+    {
+      "v": 1,
+      "type": "annotation.appended",
+      "id": "source-gap-append",
+      "sourceId": "journal-source-9",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "2"
+      },
+      "duplicate": false,
+      "committedAt": "2026-12-14T20:00:05Z"
+    },
+    {
+      "v": 1,
+      "type": "annotation.record",
+      "eventId": "annotation-event-2",
+      "consumerId": "reader-a",
+      "leaseId": "lease-a1",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "2"
+      },
+      "installationId": "I1",
+      "record": {
+        "kind": "source_gap",
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "sourceSequence": "4",
+        "sourceEventId": "source-gap-1",
+        "source": {
+          "sourceId": "journal-source-9",
+          "windowId": null,
+          "paneId": null
+        },
+        "lostFromSequence": "2",
+        "lostThroughSequence": "3",
+        "reason": "source_retention_overflow"
+      },
+      "committedAt": "2026-12-14T20:00:05Z"
+    }
   ]
 ]

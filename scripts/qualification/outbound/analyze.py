@@ -71,6 +71,16 @@ def events(path, types):
                 yield number, event
 
 
+@dataclass(frozen=True)
+class WireKey:
+    fleet: str
+    owner: str
+    session: str
+    kind: str
+    exchange: str
+    revision: int
+
+
 class WireTrace:
     def __init__(self):
         self.entries = {}
@@ -83,22 +93,24 @@ class WireTrace:
             return
         require(event["fleetId"] == fleet and direction == directions[kind],
                 "wire evidence has the wrong fleet or direction")
-        key = (event["installationId"], kind, message["id"])
-        require(all(key) and key not in self.entries, f"missing or duplicate wire exchange: {key}")
+        key = WireKey(fleet, event["installationId"], event["sessionId"], kind,
+                      message["id"], message["revision"])
+        require(all(isinstance(value, str) and value for value in (key.owner, key.session, key.exchange))
+                and type(key.revision) is int and key.revision > 0 and key not in self.entries,
+                f"missing or duplicate wire exchange: {key}")
         self.entries[key] = (number, message)
 
     def linked(self, peer, owner, kind):
         for key, (number, message) in self.entries.items():
-            if key[:2] != (owner, kind) or key not in peer.entries:
+            if (key.owner, key.kind) != (owner, kind) or key not in peer.entries:
                 continue
             other_number, other_message = peer.entries[key]
             if kind == "announce":
                 same = message["releases"] == other_message["releases"]
             else:
                 same = "windows" not in message or message["windows"] == other_message["windows"]
-            require(same and message["revision"] == other_message["revision"],
-                    f"conflicting wire evidence for {key}")
-            yield number, other_number, other_message
+            require(same, f"conflicting wire evidence for {key}")
+            yield number, other_number, other_message, key.session
 
 
 class Fleet:
@@ -205,6 +217,9 @@ class Fleet:
                             "badge trace contains another fleet")
                     require(owners.setdefault(owner, path) == path,
                             f"installation {owner} must have one ordered log")
+                    session = event.get("sessionId")
+                    if current or visible.get(owner):
+                        require(isinstance(session, str) and session, "badge trace lacks the presenting session")
                     for obj in current.values():
                         historical = self.ever.get(obj.identity)
                         require(obj.owner == owner and historical is not None
@@ -212,9 +227,9 @@ class Fleet:
                                 f"badge showed an unknown or reassigned binding: {obj}")
                         require(not obj.ref or not historical.ref or obj.ref == historical.ref,
                                 f"badge relabeled a different creation: {obj}")
-                        shown.setdefault(obj.identity, []).append((number, event["revision"]))
+                        shown.setdefault(obj.identity, []).append((number, event["revision"], session))
                     for identity in visible.get(owner, {}).keys() - current.keys():
-                        withdrawn.setdefault(identity, []).append((number, event["revision"]))
+                        withdrawn.setdefault(identity, []).append((number, event["revision"], session))
                     visible[owner] = current
                     count += 1
                 except (ProofError, KeyError, TypeError) as error:
@@ -247,31 +262,31 @@ class Fleet:
             release_refs.add(self.ever[old.parent].ref)
         release_refs.discard(None)
         withdrawal = None
-        for dispatch, receive, message in local_wire.linked(self.wire, old.owner, "announce"):
+        for dispatch, receive, message, session in local_wire.linked(self.wire, old.owner, "announce"):
             if receive >= retired or not release_refs.intersection(
                     release["ref"] for release in message["releases"]):
                 continue
-            for row, revision in withdrawn.get(old.identity, []):
+            for row, revision, badge_session in withdrawn.get(old.identity, []):
                 if old_paints[-1][0] < row < dispatch and revision <= message["revision"]:
-                    withdrawal = (row, dispatch, receive, message["id"])
+                    withdrawal = (row, dispatch, receive, message["id"], session, badge_session)
                     break
             if withdrawal:
                 break
         require(withdrawal is not None, f"{label}: no causal withdrawal before retirement of {old.identity}")
 
         replacement = None
-        first_paint, paint_revision = new_paints[0]
-        for receive, dispatch, message in local_wire.linked(self.wire, new.owner, "assign"):
+        first_paint, paint_revision, paint_session = new_paints[0]
+        for receive, dispatch, message, session in local_wire.linked(self.wire, new.owner, "assign"):
             if dispatch <= allocated or receive >= first_paint or message["revision"] > paint_revision:
                 continue
             returned = snapshot({**message, "installationId": new.owner}).get(new.identity)
             if returned and returned.binding == new.binding and returned.ref == new.ref:
-                replacement = (dispatch, receive, message["id"])
+                replacement = (dispatch, receive, message["id"], session)
                 break
         require(replacement is not None,
                 f"{label}: no causal assignment before first replacement badge {new.identity}")
-        withdrawal_row, release_sent, release_received, release_exchange = withdrawal
-        assignment_sent, assignment_received, assignment_exchange = replacement
+        withdrawal_row, release_sent, release_received, release_exchange, release_session, withdrawal_session = withdrawal
+        assignment_sent, assignment_received, assignment_exchange, assignment_session = replacement
         return {
             "kind": old.kind, "label": old.label, "oldId": old.identity, "newId": new.identity,
             "oldInstallation": old.owner, "newInstallation": new.owner,
@@ -280,7 +295,9 @@ class Fleet:
             "serviceAllocationLine": allocated, "servicePublicationLine": self.published_at[new.identity],
             "serviceAssignmentLine": assignment_sent, "newDisplayAssignmentLine": assignment_received,
             "newDisplayFirstBadgeLine": first_paint, "releaseExchangeId": release_exchange,
-            "assignmentExchangeId": assignment_exchange,
+            "assignmentExchangeId": assignment_exchange, "releaseSessionId": release_session,
+            "assignmentSessionId": assignment_session, "withdrawalSessionId": withdrawal_session,
+            "replacementPaintSessionId": paint_session,
         }
 
     def report(self, owners, shown, reuses):

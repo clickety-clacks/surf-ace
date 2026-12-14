@@ -3284,7 +3284,7 @@
               "minLength": 1
             },
             "source": {
-              "$ref": "#/$defs/JournalSource"
+              "$ref": "#/$defs/JournalGapSource"
             },
             "kind": {
               "const": "source_gap"
@@ -3919,6 +3919,35 @@
       "required": [
         "windowRef",
         "windowAssignment"
+      ],
+      "additionalProperties": false
+    },
+    "JournalGapSource": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "sourceId",
+        "windowId",
+        "paneId"
       ],
       "additionalProperties": false
     }

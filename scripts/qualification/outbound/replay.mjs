@@ -41,9 +41,9 @@ async function connect(label, hello, handle = () => assert.fail('Unexpected forw
   let enrollment;
   const record = (event) => {
     if (badgeDirectory && enrollment?.installationId) {
-      const { installationId, fleetId } = enrollment;
+      const { installationId, fleetId, sessionId } = enrollment;
       appendFileSync(join(badgeDirectory, `display-${encodeURIComponent(installationId)}.jsonl`),
-                     JSON.stringify({ installationId, fleetId, ...event }) + '\n');
+                     JSON.stringify({ installationId, fleetId, sessionId, ...event }) + '\n');
     }
   };
   socket.addEventListener('close', () => {
@@ -69,8 +69,9 @@ async function connect(label, hello, handle = () => assert.fail('Unexpected forw
     }
   });
   await once(socket, 'open');
+  let exchange = 0;
   const request = (type, body = {}) => {
-    const id = randomUUID();
+    const id = `exchange-${++exchange}`;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       send({ v: 1, id, type, ...body });

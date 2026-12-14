@@ -59,7 +59,11 @@ python3 "$proof/drive.py" \
 The default is two Electron desktops plus an iPad app, using Simulator for isolated development. `--displays 2` is useful for
 development on two displays. The CLI takes its assignments from the
 directory. The runner lists and attempts captures before writes, opens
-and splits concurrently on all installations, shows distinguishable
+and splits concurrently on all installations. An open or split can
+definitively refuse an observation made stale by its concurrent edit.
+The transcript keeps the original calls and refusal. The runner confirms
+the same fleet and pane identity, records a fresh revision observation,
+and submits a new CLI request for the refused edit. It then shows distinguishable
 cards in every pane by number and by full address, compares each pane's
 history, and checks both agents' concurrent edits. It uploads and captures
 the PDF while invoking an unrelated control read. The transcript records
@@ -141,6 +145,34 @@ same service and witness databases. Put the two versions and evidence
 directories side by side. Transfer managed artifacts by their exact source
 revision. Record the packaged CLI and display build identifiers with each run.
 
+The release runner invokes `node scripts/qualification/outbound/packaged.mjs
+PHASE CONTEXT_JSON` with `seed-first`, `save-first-offline`,
+`observe-upgrade-offline`, `verify-upgrade` and `fresh-second`. The
+context supplies `cli`, `cliState`, `skill`, `serviceUrl`, `evidenceDir`,
+`displays` and optionally `baseline`. Use two disposable display
+profiles for drawing qualification. The driver fills both profiles and
+puts the authored pixel fixture and the drawing on separate panes. For
+the framing-protected page and the authored fixture it waits for the
+original show to report `displayed` before capturing. The authored
+capture must show both expected colors and retain its PNG digest across
+the two builds. Other captures retain identity and geometry evidence.
+
+With the release runner's `--annotation-checkpoints FILE`, add an object
+for each drawing phase to the same JSON file when prompted. The driver
+records the pane and entry in `outbound-PHASE/drawing-target.json`.
+Each object identifies `windowId`, `paneId`, `entryId` and the absolute
+path to an original `screenshot`. Record `delivery` as `drawn` after
+online Done and `pending` in each offline phase. Record `frameId`,
+`viewport`, `strokes` and `imageSha256` from the locally frozen frame
+for both offline phases. Keep the source observation and recording.
+An executable set by `SURF_ACE_QUALIFICATION_UI` or context `uiDriver`
+can drive the ordinary UI instead. It receives the phase and context
+file and prints that phase's observation JSON. The unattended release
+run checks content without the annotation stages.
+
+For an interactive source-build run, the same observations can be
+recorded through the individual CLI stages.
+
 ```sh
 python3 "$proof/drive.py" --stage seed --cli "$build_a_cli"   --service "$test_service_url" --state-root "$cli_state" --site "$test_fixture_origin"   --pdf "$run/reading.pdf" --evidence "$run/seed" --review-screens   --annotation-checkpoints "$run/offline-frame.json"
 
@@ -153,7 +185,7 @@ During seed draw the connected frame on a known entry and press Done. Observe
 its two independent consumer deliveries. The driver acknowledges it for
 reader A only. Stop the test fleet service and draw and save a second frame
 offline. Record the exact observed frame by `windowId`, `paneId`, `entryId`,
-`frameId`, `viewport` and `strokes` in the supplied checkpoint JSON. Attach
+`frameId`, `viewport`, `strokes` and `imageSha256` in the supplied checkpoint JSON. Attach
 the observation or instrumentation that supplied those values beside the
 screen recording. The driver reads that checkpoint after the prompt.
 Quit normally, replace the build, and open it while the test service is
@@ -166,10 +198,42 @@ replay, including the offline frame. `verify-upgrade` runs observe and
 resume consecutively. A seed without annotation checkpoints supports the
 content-only observe stage.
 
+## Exercise lost consumer acknowledgement
+
+Run each boundary with a fresh consumer and a fresh CLI state root. Start
+the test launcher with the boundary and consumer ID, then use an ordinary
+display to commit two frames with Done. Order them and preserve their
+original source observations. Use its service trace and the public CLI:
+
+```sh
+boundary=before-consumer-ack # repeat with after-consumer-ack
+consumer=proof-reader
+DATABASE_URL="$ack_database_url" WITNESS_DATABASE_URL="$ack_witness_url" \
+  HOST=127.0.0.1 PORT="$ack_port" node "$proof/launch-fault-service.mjs" \
+  "$PWD/packages/allocator/dist/main.js" "$boundary" "$consumer" \
+  >"$run/$boundary-service.jsonl" 2>&1 &
+ack_service_pid=$!
+# Rejoin the test display and save both frames before running the CLI exercise.
+python3 "$proof/ack-loss.py" --cli "$test_cli" --service "$ack_service_url" \
+  --state-root "$run/$boundary-state" --evidence "$run/$boundary" \
+  --boundary "$boundary" --consumer "$consumer" \
+  --service-trace "$run/$boundary-service.jsonl"
+kill "$ack_service_pid"
+```
+
+The launcher closes only the matching ACK socket, before dispatch or
+after the durable commit and before sending the reply. Resume must
+replay the original frame with the same cursor, commit time and image
+digest in the first case, and deliver the next frame in the second.
+The original live reader must receive lease replacement and an ACK
+from a disposable copy of its stale CLI state must be refused.
+
+## Check additional product boundaries
+
 Use `--stage closed-source --annotation-checkpoints FILE --review-screens`
 with an isolated fresh fleet and a previously unenrolled display to prove
 Done followed by close before first claim. The checkpoint carries the
-observed entry, frame, viewport and strokes. The proof requires a durable
+observed entry, frame, viewport, strokes and frozen image digest. The proof requires a durable
 journal source and null historical pane/window IDs. Record the app trace,
 release and append, connected replay and screen evidence. A seeded protocol
 fixture only verifies its own transport or journal boundary.
@@ -212,11 +276,11 @@ The replay covers an assignment interrupted before confirmation, repeated
 and stale inventory, reconnect, offline reservations, explicit retirement,
 reuse with fresh IDs and generations, and delayed commands and releases.
 The optional CLI path uses status to reconcile a pending or unknown show.
-The causal exercise first accepts a positive trace. It then rejects two
-modified copies whose final badge snapshots are still valid. One moves
-withdrawal after its release send. The other moves the replacement's
-first paint ahead of receiving the assignment. These are service and
-analyzer exercises with synthetic protocol peers.
+The causal exercise first accepts a positive trace. It then rejects
+copies that move withdrawal after release, move the first replacement
+paint ahead of assignment, or substitute the wrong session for a
+release. Final badge snapshots stay valid in all three copies. These
+are service and analyzer exercises with synthetic protocol peers.
 
 ## Record and verify causal reuse with Electron and iPad Simulator
 
@@ -231,12 +295,16 @@ analyzer exercises with synthetic protocol peers.
    display before either installation joins. Retain both `badgeTrace`
    and `wireTrace` in the same stream. The display records the release
    announcement at socket send and the assignment at receipt before
-   applying it. Each wire row carries `fleetId`, `installationId`,
+   applying it. Each wire row carries `fleetId`, `installationId`, `sessionId`,
    `direction` (`sent` or `received`), and `message` with `type`, `id`
    and `revision`. An announce includes its exact `releases` array.
    The service's assignment row includes the assigned `windows`.
-   Preserve source order through an app restart and keep one file per
-   installation. Do not combine disconnected logs by timestamp.
+   Keep the session from the connection's welcome on each row. Badge
+   rows carry the presenting session, including a withdrawal while
+   disconnected, and the committed local inventory revision. Append
+   reconnects and app restarts to the same per-installation file in log
+   order. Keep recording through the reconnect and keep both trace types
+   in that file.
 3. Choose a visible one-pane window on the old owner and show a
    distinctive card in it. Keep another window available on that
    display. Mark the old label and visible card in its recording, then
