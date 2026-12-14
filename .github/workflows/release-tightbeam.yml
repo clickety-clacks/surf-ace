@@ -30,8 +30,21 @@ on:
         required: true
         type: boolean
         default: false
+      upgrade_first_commit:
+        description: Full product commit of the retained first redesign candidate
+        type: string
+      upgrade_first_run:
+        description: Workflow run ID for the retained first redesign candidate
+        type: string
+      upgrade_first_artifact_id:
+        description: Immutable complete artifact ID for the retained first redesign candidate
+        type: string
+      upgrade_linux_ui_driver:
+        description: Linux annotation UI driver path in the exact second product commit
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -1573,6 +1586,7 @@ jobs:
       - test-ios
       - summarize-ios-tests
     outputs:
+      candidate_artifact_id: ${{ steps.candidate.outputs.artifact-id }}
       has_linux: ${{ steps.select.outputs.has_linux }}
       has_macos: ${{ steps.select.outputs.has_macos }}
       components: ${{ steps.select.outputs.components }}
@@ -1769,13 +1783,47 @@ jobs:
             --components "${COMPONENTS}" \
             --target "${LINUX_RUST_TARGET}"
       - name: Retain the smoke-approved release candidate
+        id: candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: tightbeam-release-candidate
+          name: tightbeam-release-candidate-attempt-${{ github.run_attempt }}
           path: build/release/tightbeam
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
+
+  upgrade-linux:
+    if: >-
+      ${{ inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      needs.assemble.outputs.has_linux == 'true' &&
+      needs.assemble.outputs.has_macos == 'true' }}
+    needs: [assemble, guard]
+    uses: ./.github/workflows/packaged-upgrade.yml
+    with:
+      platform: linux
+      first_commit: ${{ inputs.upgrade_first_commit }}
+      first_run: ${{ inputs.upgrade_first_run }}
+      first_artifact_id: ${{ inputs.upgrade_first_artifact_id }}
+      second_commit: ${{ needs.guard.outputs.product_commit }}
+      second_run: ${{ github.run_id }}
+      second_artifact_id: ${{ needs.assemble.outputs.candidate_artifact_id }}
+      ui_driver: ${{ inputs.upgrade_linux_ui_driver }}
+
+  upgrade-macos:
+    if: >-
+      ${{ inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      needs.assemble.outputs.has_linux == 'true' &&
+      needs.assemble.outputs.has_macos == 'true' }}
+    needs: [assemble, guard]
+    uses: ./.github/workflows/packaged-upgrade.yml
+    with:
+      platform: macos
+      first_commit: ${{ inputs.upgrade_first_commit }}
+      first_run: ${{ inputs.upgrade_first_run }}
+      first_artifact_id: ${{ inputs.upgrade_first_artifact_id }}
+      second_commit: ${{ needs.guard.outputs.product_commit }}
+      second_run: ${{ github.run_id }}
+      second_artifact_id: ${{ needs.assemble.outputs.candidate_artifact_id }}
 
   publish:
     if: >-
@@ -1799,7 +1847,13 @@ jobs:
       - test-ios
       - summarize-ios-tests
       - assemble
+      - upgrade-linux
+      - upgrade-macos
     env:
+      CANDIDATE_ARTIFACT_ID: ${{ needs.assemble.outputs.candidate_artifact_id }}
+      UPGRADE_FIRST_COMMIT: ${{ inputs.upgrade_first_commit }}
+      UPGRADE_FIRST_RUN: ${{ inputs.upgrade_first_run }}
+      UPGRADE_FIRST_ARTIFACT_ID: ${{ inputs.upgrade_first_artifact_id }}
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
       PRODUCT_TAG: ${{ inputs.product_tag }}
       PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
@@ -1818,6 +1872,7 @@ jobs:
     environment: tightbeam-release
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
@@ -1837,8 +1892,21 @@ jobs:
       - name: Download the smoke-approved release candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: tightbeam-release-candidate
+          artifact-ids: ${{ env.CANDIDATE_ARTIFACT_ID }}
+          merge-multiple: true
           path: release
+      - name: Download the paired Linux evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+          merge-multiple: true
+          path: upgrade-linux
+      - name: Download the paired macOS evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+          merge-multiple: true
+          path: upgrade-macos
       - name: Pin Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -1850,6 +1918,7 @@ jobs:
           test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
           test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
           node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
           import fs from "node:fs/promises";
           import { createHash } from "node:crypto";
           import { TIGHTBEAM, TIGHTBEAM_SKILL_ASSET, tightbeamComponentsForAssets } from "./tooling/scripts/release/tightbeam-release-config.mjs";
@@ -1876,6 +1945,27 @@ jobs:
                 digest !== asset.sha256 || manifest.checksums?.[asset.name] !== digest) {
               throw new Error(`release_candidate_asset_digest_or_size_mismatch:${asset.name}`);
             }
+          }
+          const manifestDigest = createHash("sha256").update(await fs.readFile(manifestPath)).digest("hex");
+          for (const platform of ["linux", "macos"]) {
+            const receipt = JSON.parse(await fs.readFile(`upgrade-${platform}/receipt.json`, "utf8"));
+            const { first, second, result } = receipt;
+            assert.equal(receipt.platform, platform);
+            assert.equal(receipt.run, process.env.GITHUB_RUN_ID);
+            assert.equal(first.run, process.env.UPGRADE_FIRST_RUN);
+            assert.equal(first.artifactId, process.env.UPGRADE_FIRST_ARTIFACT_ID);
+            assert.equal(first.commit, process.env.UPGRADE_FIRST_COMMIT);
+            assert.equal(second.run, process.env.GITHUB_RUN_ID);
+            assert.equal(second.artifactId, process.env.CANDIDATE_ARTIFACT_ID);
+            assert.equal(second.commit, manifest.source.commit);
+            assert.equal(second.version, manifest.version);
+            assert.equal(second.manifestSha256, manifestDigest);
+            assert.deepEqual(second.assets, manifest.assets);
+            assert.equal(result.status, "passed");
+            assert.equal(result.first, first.commit);
+            assert.equal(result.second, second.commit);
+            assert.equal(result.displays, 2);
+            if (platform === "linux") assert.equal(result.annotation, "observed");
           }
           await fs.appendFile(process.env.GITHUB_OUTPUT, [
             `operating_skill_asset=${TIGHTBEAM_SKILL_ASSET}`,

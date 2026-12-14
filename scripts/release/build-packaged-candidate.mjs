@@ -60,7 +60,7 @@ switch (args.component) {
 }
 await assertTrackedInputsUnchanged(sourceDir);
 assert.equal(await capture("git", ["-C", sourceDir, "rev-parse", "HEAD"]), expectedSource);
-const options = { sourceDir, outputDir, toolingCommit };
+const options = { sourceDir, outputDir, toolingCommit, qualification: true };
 if (args.component !== "complete") options.components = [args.component];
 const result = await writeTightbeamManifest(options);
 console.log(JSON.stringify({ ...result, sourceCommit: expectedSource, toolingCommit, qualificationOnly: true }));

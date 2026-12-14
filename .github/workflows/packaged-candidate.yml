@@ -49,8 +49,7 @@ jobs:
     needs: identity
     env:
       PRODUCT_COMMIT: ${{ needs.identity.outputs.commit }}
-      PRODUCT_TAG: surf-ace-v${{ needs.identity.outputs.version }}-r1
-      TOOLING_TAG: surf-ace-release-tooling-v${{ needs.identity.outputs.version }}-r1
+      SURF_ACE_QUALIFICATION_VERSION: ${{ needs.identity.outputs.version }}
     strategy:
       matrix:
         include:
@@ -104,8 +103,7 @@ jobs:
     needs: [identity, package]
     env:
       PRODUCT_COMMIT: ${{ needs.identity.outputs.commit }}
-      PRODUCT_TAG: surf-ace-v${{ needs.identity.outputs.version }}-r1
-      TOOLING_TAG: surf-ace-release-tooling-v${{ needs.identity.outputs.version }}-r1
+      SURF_ACE_QUALIFICATION_VERSION: ${{ needs.identity.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -130,8 +128,15 @@ jobs:
             --source-dir source --output-dir candidate --component complete \
             --linux-dir candidates/candidate-linux --macos-dir candidates/candidate-macos
       - name: Retain complete candidate
+        id: candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: surf-ace-qualification-candidate
           path: candidate/
           if-no-files-found: error
+      - name: Report retained candidate identity
+        env:
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+        run: |
+          printf 'Candidate %s, run %s attempt %s, artifact %s\n' \
+            "$PRODUCT_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"

@@ -1,10 +1,12 @@
-import { publicReleaseNamesFromTags } from "./public-release-names.mjs";
+import { publicReleaseNamesFromTags, qualificationPackageNames } from "./public-release-names.mjs";
 
 // v0.2.5's published identities remain immutable. New releases use Surf Ace names.
-const RELEASE_NAMES = publicReleaseNamesFromTags({
-  productTag: process.env.PRODUCT_TAG,
-  toolingTag: process.env.TOOLING_TAG,
-});
+const RELEASE_NAMES = process.env.SURF_ACE_QUALIFICATION_VERSION
+  ? qualificationPackageNames(process.env.SURF_ACE_QUALIFICATION_VERSION)
+  : publicReleaseNamesFromTags({
+    productTag: process.env.PRODUCT_TAG,
+    toolingTag: process.env.TOOLING_TAG,
+  });
 
 export const TIGHTBEAM_TOOLING_TAG = RELEASE_NAMES.toolingTag;
 

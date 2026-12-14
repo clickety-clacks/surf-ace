@@ -462,6 +462,7 @@ export async function writeTightbeamManifest({
   outputDir,
   toolingCommit,
   iosXCTest,
+  qualification = false,
   components = ["linux", "macos", "skill"],
 }) {
   const source = path.resolve(sourceDir);
@@ -516,7 +517,16 @@ export async function writeTightbeamManifest({
     channel: TIGHTBEAM.channel,
     checksums: Object.fromEntries(assetDetails.map(({ name, sha256: digest }) => [name, digest])),
     components: selectedComponents,
-    commands: {
+    commands: qualification ? {
+      build: [
+        ...(process.env.SURF_ACE_QUALIFICATION_VERSION ? ["pnpm --dir source install --frozen-lockfile"] : []),
+        ...selectedComponents.filter((component) => component !== "skill").map((component) =>
+          process.env.SURF_ACE_QUALIFICATION_VERSION
+            ? `node tooling/scripts/release/build-packaged-candidate.mjs --source-dir source --output-dir candidate-${component} --component ${component}`
+            : "node tooling/scripts/release/build-tightbeam-release.mjs --qualification-only linux"),
+      ],
+      tests: [],
+    } : {
       build: TIGHTBEAM_BUILD_COMMANDS,
       tests: iosXCTest
         ? [
@@ -535,15 +545,22 @@ export async function writeTightbeamManifest({
     operatingSkill: {
       asset: skillAsset.name,
       clientPlatforms: ["desktop", "cli"],
-      publication: "github-release-asset",
+      publication: qualification ? "qualification-artifact" : "github-release-asset",
       sha256: skillAsset.sha256,
       sourcePath: TIGHTBEAM_SKILL_SOURCE,
       version: TIGHTBEAM.version,
     },
-    source: { commit: TIGHTBEAM.candidateCommit, tag: TIGHTBEAM.sourceTag },
+    ...(qualification ? { qualificationOnly: true } : {}),
+    source: qualification ? { commit: TIGHTBEAM.candidateCommit } : { commit: TIGHTBEAM.candidateCommit, tag: TIGHTBEAM.sourceTag },
     ...(includesServer ? { serverPackage: { freshSchemas } } : {}),
-    toolchains: TOOLCHAINS,
-    tooling: { commit: toolingCommit, tag: TIGHTBEAM_TOOLING_TAG },
+    toolchains: qualification ? {
+      node: TOOLCHAINS.node,
+      pnpm: TOOLCHAINS.pnpm,
+      rust: TOOLCHAINS.rust,
+      ...(selectedComponents.includes("linux") ? { linuxRustTarget: TOOLCHAINS.linuxRustTarget } : {}),
+      ...(selectedComponents.includes("macos") ? { macosRustTarget: TOOLCHAINS.macosRustTarget } : {}),
+    } : TOOLCHAINS,
+    tooling: qualification ? { commit: toolingCommit } : { commit: toolingCommit, tag: TIGHTBEAM_TOOLING_TAG },
     version: TIGHTBEAM.version,
   });
   const checksumNames = [...assetNames, TIGHTBEAM.manifest].sort();
@@ -607,7 +624,7 @@ export async function buildTightbeamLinuxQualification(options, dependencies = {
   await ensureEmptyQualificationOutput(outputDir);
   await fs.mkdir(outputDir, { recursive: true });
   await buildLinuxPackages({ sourceDir, outputDir, target: options.target, includeSkillAsset: false });
-  const assets = await writeManifest({ sourceDir, outputDir, toolingCommit: toolingHead, components: ["linux"] });
+  const assets = await writeManifest({ sourceDir, outputDir, toolingCommit: toolingHead, qualification: true, components: ["linux"] });
   await cleanInputs(sourceDir);
   await cleanInputs(currentToolingRoot);
   const sourceHeadAfter = await captureCommand("git", ["-C", sourceDir, "rev-parse", "HEAD"]);

@@ -406,7 +406,7 @@ test("tagless Linux qualification verifies exact HEADs and emits a Linux manifes
       return { files: ["server.tar.gz", "cli.tar.gz", "electron.zip"], outputDir };
     },
     writeManifest: async (input) => {
-      assert.deepEqual(input, { sourceDir, outputDir, toolingCommit, components: ["linux"] });
+      assert.deepEqual(input, { sourceDir, outputDir, toolingCommit, qualification: true, components: ["linux"] });
       return { files: ["server.tar.gz", "cli.tar.gz", "electron.zip", "manifest.json"], manifestPath: path.join(outputDir, "manifest.json") };
     },
     capture: async (command, args) => {
@@ -963,7 +963,9 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
   assert.doesNotMatch(`${readme}\n${skill}`, environmentSpecificReference);
   assert.match(workflow, /^on:\n  workflow_dispatch:/m);
   for (const [, action] of workflow.matchAll(/^\s*uses:\s*([^\s]+)$/gm)) {
-    if (action !== "./tooling/.github/actions/linux-release-smoke") assert.match(action, /@[0-9a-f]{40}$/);
+    if (!["./tooling/.github/actions/linux-release-smoke", "./.github/workflows/packaged-upgrade.yml"].includes(action)) {
+      assert.match(action, /@[0-9a-f]{40}$/);
+    }
   }
   assert.match(workflow, /run_smoke:[\s\S]*?default: false/);
   assert.match(workflow, /publish_release:[\s\S]*?default: false/);
