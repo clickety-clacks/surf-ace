@@ -4,7 +4,7 @@ final class SurfAceResizeUITests: XCTestCase {
     @MainActor
     func testOutboundRotationBackgroundAndOfflineDone() throws {
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
-        app.activate()
+        app.launch()
         let sketch = app.buttons["hand.draw"].firstMatch
         XCTAssertTrue(sketch.waitForExistence(timeout: 15))
         XCUIDevice.shared.orientation = .landscapeLeft

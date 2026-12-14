@@ -198,6 +198,7 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
         }
         drawing.path = path.cgPath
     }
+    func captureStrokes() -> [SurfAceStroke] { strokes }
     var visibleText: String { text.isHidden ? "" : text.attributedText?.string ?? text.text ?? "" }
     private var viewport: SurfAceViewport {
         .init(scrollOffset: .init(x: scroll.contentOffset.x, y: scroll.contentOffset.y), visibleRect: .init(x: scroll.contentOffset.x, y: scroll.contentOffset.y, width: bounds.width, height: bounds.height), contentSize: .init(width: scroll.contentSize.width, height: scroll.contentSize.height), zoomLevel: Double(scale))

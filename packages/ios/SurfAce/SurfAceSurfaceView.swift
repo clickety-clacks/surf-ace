@@ -2513,6 +2513,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
             hostView?.captureDrawingData() ?? Data()
         }
 
+        func captureStrokes() -> [SurfAceStroke] {
+            hostView?.captureStrokes() ?? []
+        }
+
         func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {
             await hostView?.fetchSnapshot()
         }
@@ -3127,6 +3131,11 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 
     func captureDrawingData() -> Data {
         canvasView.drawing.dataRepresentation()
+    }
+
+    func captureStrokes() -> [SurfAceStroke] {
+        _ = syncTrackedStrokes(with: canvasView.drawing.strokes, emitChanges: false)
+        return trackedStrokes.map { serializeStroke($0.stroke, strokeId: $0.strokeId) }
     }
 
     func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {

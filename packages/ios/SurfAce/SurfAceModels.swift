@@ -1075,6 +1075,7 @@ protocol SurfAcePaneBridging: AnyObject {
     func restoreDrawing(from drawingData: Data, strokes: [SurfAceStroke]) -> Bool
     func restoreDrawingStrokes(_ strokes: [SurfAceStroke]) -> Bool
     func captureDrawingData() -> Data
+    func captureStrokes() -> [SurfAceStroke]
     func fetchSnapshot() async -> SurfAceSurfaceSnapshot?
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot?
     func fetchSnapshotMetadata() async -> SurfAceSurfaceSnapshot?
@@ -1087,6 +1088,7 @@ protocol SurfAcePaneBridging: AnyObject {
 }
 
 extension SurfAcePaneBridging {
+    func captureStrokes() -> [SurfAceStroke] { [] }
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot? { nil }
     func reloadBrowserURL() {}
     func setContentScale(_ scale: CGFloat) {}

@@ -2100,6 +2100,7 @@ final class SurfAceRuntime {
         guard pane(surfaceId: surfaceId, paneId: paneId)?.htmlDiagnostic == nil else { return }
         #endif
         if let adapter = locklessAdapter, !strokes.isEmpty {
+            runtimeFleetTrace(["type": .string("annotationStrokeReceived"), "strokeCount": .integer(Int64(strokes.count))])
             let key = "\(surfaceId):\(paneId)"
             let previous = annotationStrokeTasks[key]
             annotationStrokeTasks[key] = Task { @MainActor in
@@ -7343,6 +7344,16 @@ extension SurfAceRuntime {
         let entryId = pane.currentEntry.contentId
         let revision = pane.currentEntry.revision
         do {
+            if !enabled, let bridge = pane.bridge {
+                let savedIds = Set(pane.currentEntry.strokesById.keys)
+                let newStrokes = bridge.captureStrokes().filter { !savedIds.contains($0.strokeId) }
+                runtimeFleetTrace(["type": .string("annotationDoneCapture"), "savedStrokes": .integer(Int64(savedIds.count)),
+                                   "newStrokes": .integer(Int64(newStrokes.count))])
+                if !newStrokes.isEmpty {
+                    try await commitOutboundStrokes(adapter, surfaceId: surfaceId, pane: pane,
+                                                    strokes: newStrokes, drawingData: bridge.captureDrawingData())
+                }
+            }
             try await annotationModeMutationPreparation?(enabled)
             try await adapter.outboundEdit { state in
                 guard var outbound = state.outbound, var surface = state.liveSurfaces[surfaceId],
