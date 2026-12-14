@@ -216,6 +216,24 @@ struct AnnotationOutboxState: Codable, Sendable {
 
     private var windows: [SourceWindow] = []
 
+    /// Apply allocator replacements for creation refs that have never been submitted.
+    /// Call within the transaction that replaces those refs in the local inventory.
+    mutating func rebindUnsubmittedRefs(_ replacements: [String: String]) {
+        for index in windows.indices {
+            if windows[index].windowAttribution == nil,
+               let replacement = replacements[windows[index].windowRef] {
+                windows[index].windowRef = replacement
+            }
+            for pendingIndex in windows[index].pending.indices
+                where windows[index].pending[pendingIndex].paneAttribution == nil {
+                if let ref = windows[index].pending[pendingIndex].paneRef,
+                   let replacement = replacements[ref] {
+                    windows[index].pending[pendingIndex].paneRef = replacement
+                }
+            }
+        }
+    }
+
     mutating func bindFirstFleet(_ fleetId: String) {
         for index in windows.indices where windows[index].fleetId == nil {
             windows[index].fleetId = fleetId
