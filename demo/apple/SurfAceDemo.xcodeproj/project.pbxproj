@@ -17,9 +17,9 @@
         000000000000000000000019 /* PaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000005; };
         00000000000000000000001A /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000006; };
 
-        AA0000000000000000000001 = {isa = PBXGroup; children = (AA0000000000000000000002, AA0000000000000000000003, AA0000000000000000000004); sourceTree = "<group>"; };
+        AA0000000000000000000001 = {isa = PBXGroup; children = (AA0000000000000000000002, AA0000000000000000000003, AA0000000000000000000004, BB0000000000000000000001); sourceTree = "<group>"; };
         AA0000000000000000000002 = {isa = PBXGroup; path = Sources; sourceTree = "<group>"; children = (000000000000000000000001, 000000000000000000000002, 000000000000000000000003, 000000000000000000000004, 000000000000000000000005, 000000000000000000000006); };
-        AA0000000000000000000003 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (AA0000000000000000000005); };
+        AA0000000000000000000003 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (AA0000000000000000000005, BB0000000000000000000002); };
         AA0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
         AA0000000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SurfAceDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 
@@ -30,7 +30,7 @@
             developmentRegion = en;
             mainGroup = AA0000000000000000000001;
             productRefGroup = AA0000000000000000000003;
-            targets = (AA0000000000000000000008);
+            targets = (AA0000000000000000000008, BB0000000000000000000003);
         };
         AA0000000000000000000008 = {
             isa = PBXNativeTarget;
@@ -76,6 +76,55 @@
                 SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
                 SWIFT_VERSION = 5.0;
                 TARGETED_DEVICE_FAMILY = 2;
+            };
+        };
+        BB0000000000000000000001 = {isa = PBXGroup; path = UITests; sourceTree = "<group>"; children = (BB0000000000000000000004); };
+        BB0000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = SurfAceDemoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        BB0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayUITests.swift; sourceTree = "<group>"; };
+        BB0000000000000000000005 = {isa = PBXBuildFile; fileRef = BB0000000000000000000004; };
+        BB0000000000000000000003 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = BB0000000000000000000006;
+            buildPhases = (BB0000000000000000000007);
+            dependencies = (BB0000000000000000000008);
+            name = SurfAceDemoUITests;
+            productName = SurfAceDemoUITests;
+            productReference = BB0000000000000000000002;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        BB0000000000000000000006 = {isa = XCConfigurationList; buildConfigurations = (BB0000000000000000000009, BB000000000000000000000A); defaultConfigurationName = Debug; };
+        BB0000000000000000000007 = {isa = PBXSourcesBuildPhase; files = (BB0000000000000000000005); };
+        BB0000000000000000000008 = {isa = PBXTargetDependency; target = AA0000000000000000000008; };
+        BB0000000000000000000009 = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = com.clicketyclacks.surfacedemo.outbound.uitests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = iphonesimulator;
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = 2;
+                TEST_TARGET_NAME = SurfAceDemo;
+            };
+        };
+        BB000000000000000000000A = {
+            isa = XCBuildConfiguration;
+            name = Release;
+            buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = com.clicketyclacks.surfacedemo.outbound.uitests;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = iphonesimulator;
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = 2;
+                TEST_TARGET_NAME = SurfAceDemo;
             };
         };
     };

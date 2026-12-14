@@ -551,15 +551,30 @@ final class DisplayController: UIViewController {
     }
 
     private func editHint() {
-        prompt(title: "Fleet WebSocket URL", placeholder: "ws://service.example:8080/ws", value: state.hint?.absoluteString) { [weak self] input in
-            do { try self?.setHint(input, reconnect: true) } catch { self?.localError = error.localizedDescription }
+        let changeFleet: ((String) -> Void)?
+        if state.enrollment != nil {
+            changeFleet = { [weak self] input in self?.applyHint(input, changeFleet: true) }
+        } else {
+            changeFleet = nil
+        }
+        prompt(title: "Fleet WebSocket URL", placeholder: "ws://service.example:8080/ws",
+               value: state.hint?.absoluteString, changeFleet: changeFleet) { [weak self] input in
+            self?.applyHint(input, changeFleet: false)
         }
     }
 
-    private func setHint(_ input: String, reconnect: Bool) throws {
+    private func applyHint(_ input: String, changeFleet: Bool) {
+        do {
+            try setHint(input, reconnect: true, changeFleet: changeFleet)
+        } catch {
+            localError = error.localizedDescription
+        }
+    }
+
+    private func setHint(_ input: String, reconnect: Bool, changeFleet: Bool = false) throws {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         var next = state
-        if text.isEmpty {
+        if text.isEmpty && !changeFleet {
             next.hint = nil
         } else {
             guard let url = URL(string: text), ["ws", "wss"].contains(url.scheme ?? ""), url.host != nil else {
@@ -568,10 +583,10 @@ final class DisplayController: UIViewController {
             next.hint = url
         }
         try commit(next)
-        if reconnect { link.reconnect() }
+        if reconnect { link.changeFleet(at: changeFleet ? next.hint : nil) }
     }
 
-    private func prompt(title: String, placeholder: String, value: String?, save: @escaping (String) -> Void) {
+    private func prompt(title: String, placeholder: String, value: String?, changeFleet: ((String) -> Void)? = nil, save: @escaping (String) -> Void) {
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
         alert.addTextField {
             $0.text = value
@@ -584,6 +599,11 @@ final class DisplayController: UIViewController {
         alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak alert] _ in
             save(alert?.textFields?.first?.text ?? "")
         })
+        if let changeFleet {
+            alert.addAction(UIAlertAction(title: "Join Different Fleet", style: .default) { [weak alert] _ in
+                changeFleet(alert?.textFields?.first?.text ?? "")
+            })
+        }
         present(alert, animated: true)
     }
 }

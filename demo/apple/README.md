@@ -17,7 +17,7 @@ SIMCTL_CHILD_SURF_ACE_DEMO_URL="$SURF_ACE_DEMO_URL" \
   xcrun simctl launch "$SIMULATOR_ID" com.clicketyclacks.surfacedemo.outbound
 ```
 
-Allow Local Network access if prompted. Change the runtime hint in **Fleet Settings**. An empty hint uses the last successful address and Bonjour.
+Allow Local Network access if prompted. Use **Fleet Settings** and **Save** to change the runtime hint. An empty hint uses the last successful address and Bonjour. Once enrolled, the app keeps its fleet and saved badges when only a different fleet is reachable. To move the display, enter that fleet's WebSocket URL and tap **Join Different Fleet**. The app retains local content and withdraws the old badges before publishing to the chosen fleet.
 
 ## Select a window and capture
 
@@ -38,6 +38,21 @@ surf-ace list
 ```
 
 Use `surf-ace status REQUEST_ID` for pending capture and interrupted commands. A loaded URL records completed WebKit navigation. A successful capture returns PNG pixels, dimensions and the entry identity. Restart the service during a show, reconcile the original request with `status`, and verify one history entry and continued local viewing. Terminate and relaunch the app without deleting it. Repeat `list`, `inspect` and `capture` to verify that names, history and the PDF survive.
+
+## Select a window headlessly
+
+Within your approved Simulator run, build the unsigned XCUITest helper. Use the same disposable Simulator UUID and the window letters from the pane address. This invokes the existing Windows menu and waits for an assigned pane badge in the chosen window.
+
+```sh
+xcodebuild build-for-testing -project SurfAceDemo.xcodeproj -scheme SurfAceDemo \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath ./DerivedData \
+  CODE_SIGNING_ALLOWED=NO
+
+test_runs=("$PWD"/DerivedData/Build/Products/SurfAceDemo_iphonesimulator*.xctestrun)
+./UITests/run-ui-test.sh "${test_runs[0]}" "$SIMULATOR_ID" select a
+```
+
+After this command succeeds, capture the corresponding pane through the demo CLI.
 
 ## Export evidence
 

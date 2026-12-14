@@ -9,6 +9,7 @@ final class FleetLink {
     private let transport = URLSession(configuration: .ephemeral)
     private var pathSeen = false
     private var active = false
+    private var requestedFleetLocation: URL?
     private var runner: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
     private var outbound: Task<Void, Never>?
@@ -47,6 +48,11 @@ final class FleetLink {
             stop()
             discovery.stop()
         }
+    }
+
+    func changeFleet(at location: URL?) {
+        requestedFleetLocation = location
+        reconnect()
     }
 
     func reconnect() {
@@ -116,25 +122,23 @@ final class FleetLink {
     }
 
     private func locateFleet(in locations: [URL]) async throws -> (url: URL, fleet: String) {
+        if let location = requestedFleetLocation {
+            return (location, try await probe(at: location))
+        }
         let savedFleet = display?.state.enrollment?.fleetId
-        let savedLocation = display?.state.location
-        var fallback: (url: URL, fleet: String)?
-        var unavailable: JoinRejection?
+        var foundDifferentFleet = false
         var lastError: Error = DemoError("No reachable demonstration fleet")
         for location in locations {
             if Task.isCancelled { throw CancellationError() }
             do {
                 let fleet = try await probe(at: location)
                 if savedFleet == nil || fleet == savedFleet { return (location, fleet) }
-                if fallback == nil { fallback = (location, fleet) }
-            } catch let error as JoinRejection where location == savedLocation && error.code == "service_unavailable" {
-                unavailable = error
+                foundDifferentFleet = true
             } catch {
                 lastError = error
             }
         }
-        if let unavailable { throw unavailable }
-        if let fallback { return fallback }
+        if foundDifferentFleet { throw DemoError("Saved fleet is unavailable") }
         throw lastError
     }
 
@@ -174,10 +178,12 @@ final class FleetLink {
         }
         let incoming = Enrollment(fleetId: fleet, installationId: installation)
         if let enrollment, enrollment.fleetId != fleet {
+            guard requestedFleetLocation == location else { throw DemoError("A fleet change requires confirmation") }
             try display.move(to: incoming, at: location)
         } else {
             try display.saveEnrollment(incoming, at: location)
         }
+        if requestedFleetLocation == location { requestedFleetLocation = nil }
         joined = true
         publish()
         while !Task.isCancelled {
