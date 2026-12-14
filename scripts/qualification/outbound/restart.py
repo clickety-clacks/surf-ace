@@ -170,7 +170,7 @@ def main():
     if not args.site:
         parser.error("--site is required for the interrupted URL show")
     if not args.service_entry.is_file():
-        parser.error("build the demonstration service first")
+        parser.error("build the product service first")
     service = None
     try:
         run = Run(args)

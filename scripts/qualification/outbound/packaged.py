@@ -48,7 +48,7 @@ def guide(run, skill, displays):
         Thread(target=site.serve_forever, daemon=True).start()
         try:
             url = f"http://127.0.0.1:{site.server_port}/protected"
-            web = run.displayed("a", run.cli("a", "show", address, url, failure=True))
+            web = run.ready_to_capture("a", run.cli("a", "show", address, url, failure=True))
             observed = run.capture("a", address, "framing-protected", web["entryId"])
             proof = Path(__file__).with_name("check-fixture-pixels.mjs")
             check = subprocess.run(["node", proof, run.directory / observed["file"], *COLORS],
@@ -60,14 +60,14 @@ def guide(run, skill, displays):
 
     authored = run.directory / "authored.html"
     authored.write_bytes(CARD)
-    show = run.displayed("a", run.cli("a", "show", address, "--html", authored, failure=True))
+    show = run.ready_to_capture("a", run.cli("a", "show", address, "--html", authored, failure=True))
     history = run.cli("a", "history", address)
     require([entry["entryId"] for entry in history["history"]] == [web["entryId"], show["entryId"]]
             and history["entryId"] == show["entryId"], "packaged guide entries are absent or reordered")
     drawing = None
     for target in selected[1:]:
         target_address = target["address"]
-        entry = run.displayed("a", run.cli("a", "show", target_address, "--html", authored, failure=True))
+        entry = run.ready_to_capture("a", run.cli("a", "show", target_address, "--html", authored, failure=True))
         drawing = {"address": target_address, "windowId": target["windowId"], "paneId": target["paneId"],
                    "entryId": entry["entryId"]}
     return {address: {"entryId": show["entryId"], "colors": list(COLORS)}}, drawing

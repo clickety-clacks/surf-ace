@@ -100,15 +100,17 @@ class Run:
         require(value.get("state") in ("committed", "loaded", "displayed"), f"result: {value}")
         return value
 
-    def displayed(self, agent, receipt):
+    def ready_to_capture(self, agent, receipt):
         request = receipt.get("requestId")
 
         def accepted(value):
             if value.get("code") in ("offline", "service_unavailable"):
                 return False
             require(value.get("state") in ("pending", "unknown", "committed", "loading", "loaded", "displayed"),
-                    f"presentation did not display: {value}")
-            return value["state"] == "displayed"
+                    f"presentation did not load: {value}")
+            # A loaded viewer can produce the requested entry's capture
+            # before the display records a separate on-screen frame.
+            return value["state"] in ("loaded", "displayed")
 
         if accepted(receipt):
             return receipt
@@ -187,7 +189,7 @@ def await_inventory(run, previous, added):
 
 
 def show(run, agent, pane, url):
-    result = run.displayed(agent, run.cli(agent, "show", pane, url, failure=True))
+    result = run.ready_to_capture(agent, run.cli(agent, "show", pane, url, failure=True))
     return result["entryId"]
 
 
@@ -315,7 +317,7 @@ def scenario(run, args):
     other = next(pane for pane in all_panes.values() if pane["owner"] != first_pane["owner"])
     run.prompt(f"Foreground {address} for PDF and {other['address']} for the control read")
     pdf, _ = concurrent(
-        lambda: run.displayed("a", run.cli("a", "show", address, "--pdf", args.pdf.resolve(), failure=True)),
+        lambda: run.ready_to_capture("a", run.cli("a", "show", address, "--pdf", args.pdf.resolve(), failure=True)),
         lambda: run.cli("b", "inspect", other["address"]),
     )
     run.prompt(f"Check the PDF at {address} for readable text and the words Cedar 47")

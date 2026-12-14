@@ -153,7 +153,8 @@ context supplies `cli`, `cliState`, `skill`, `serviceUrl`, `evidenceDir`,
 profiles for drawing qualification. The driver fills both profiles and
 puts the authored pixel fixture and the drawing on separate panes. For
 the framing-protected page and the authored fixture it waits for the
-original show to report `displayed` before capturing. The authored
+original show to report `loaded` or `displayed`, then captures that
+exact entry and checks the actual pixels. The authored
 capture must show both expected colors and retain its PNG digest across
 the two builds. Other captures retain identity and geometry evidence.
 

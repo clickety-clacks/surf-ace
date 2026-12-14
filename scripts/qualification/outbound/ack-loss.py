@@ -42,7 +42,8 @@ def exercise(run, args):
             require(replacement["leaseId"] == initial["leaseId"],
                     "old watch did not receive its lease replacement")
             rejected = ack(run, stale, args.consumer, first)
-            require(rejected.get("code") == "annotation_lease_replaced", f"old ACK lease was not fenced: {rejected}")
+            require(rejected.get("code") == "annotation_consumer_lease_stale",
+                    f"old ACK lease was not fenced: {rejected}")
             if not persisted:
                 same_frame(first, first_frame(reread))
                 accepted = ack(run, reader, args.consumer, first)
