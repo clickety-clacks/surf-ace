@@ -138,6 +138,9 @@ export class ProductAppliance {
       bridge.subscribe((event) => this.report(window!, event));
     }
     window.snapshot = snapshot;
+    for (const token of window.detached) {
+      if (!snapshot.panes.some(({ nativeBinding }) => nativeBinding === token)) window.detached.delete(token);
+    }
     const source = materialization(snapshot);
     const selected = snapshot.popOut;
     const bridge = window.bridge;

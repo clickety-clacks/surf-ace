@@ -81,12 +81,28 @@ function historyIndex(pane: Pane, delta: number) {
   return index >= 0 && index < pane.history.length ? index : pane.index;
 }
 
+function activeNativeTarget(pane: Pane) {
+  const entry = current(pane);
+  return entry && "targetId" in entry ? pane.targets?.[entry.targetId] : undefined;
+}
+
+function clearDetachedTargets(before: State, after: State, windowRef: string) {
+  const previous = before.windows.find(({ ref }) => ref === windowRef);
+  if (!previous) return;
+  for (const pane of panes(previous.tree)) {
+    const active = activeNativeTarget(pane);
+    const remaining = locate(after, windowRef, pane.ref)?.pane;
+    if (!active?.launchToken || !remaining || activeNativeTarget(remaining)?.launchToken === active.launchToken) continue;
+    const detached = remaining.targets?.[active.targetId];
+    if (detached) delete detached.launchToken;
+  }
+}
+
 async function detachNative(windowRef: string, candidates: readonly Pane[]) {
   const bridge = appliance.bridge;
   if (!bridge) return;
   const bindings = candidates.flatMap((pane) => {
-    const entry = current(pane);
-    const token = entry && "targetId" in entry ? pane.targets?.[entry.targetId]?.launchToken : undefined;
+    const token = activeNativeTarget(pane)?.launchToken;
     return token ? [{ ref: pane.ref, token }] : [];
   });
   if (!bindings.length) return;
@@ -217,6 +233,7 @@ async function localEdit(edit: LocalEdit) {
           editHistory(state, pane, entry, edit.action === "back" ? -1 : 1);
         }
       }
+      if (appliance.bridge) clearDetachedTargets(store.state, state, edit.windowRef);
       await store.save(state);
       views.setError("");
       refresh();
@@ -657,6 +674,7 @@ async function commitCommand(message: Command, key: string, signature: string, s
       else receipt.stage = receipt.code === "capture_unavailable" ? "capture" : "save";
     }
   }
+  if (found && receipt.state !== "failed" && appliance.bridge) clearDetachedTargets(store.state, state, found.window.ref);
   state.receipts[key] = receipt;
   await store.save(state);
   refresh();
