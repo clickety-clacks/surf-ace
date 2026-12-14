@@ -41,10 +41,20 @@ def main():
                              shlex.quote(str(native_events)) + "\nexec " +
                              shlex.quote(str(options.window.resolve())) + ' "$@"\n')
     native_client.chmod(0o700)
+    shell_events = scratch / "shell.events"
+    shell_color = scratch / "shell.color"
+    shell_color.write_text("cf481c\n")
+    shell_client = scratch / "foot"
+    shell_client.write_text("#!/bin/sh\nexport SURF_ACE_PROOF_EVENTS=" +
+                            shlex.quote(str(shell_events)) +
+                            "\nexport SURF_ACE_PROOF_COLOR_FILE=" +
+                            shlex.quote(str(shell_color)) + "\nexec " +
+                            shlex.quote(str(options.window.resolve())) + ' "$2"\n')
+    shell_client.chmod(0o700)
     script = Path(__file__).with_suffix(".mjs").with_name("bridge.mjs")
     bridge = script.parents[2] / "electron/src/appliance/index.ts"
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(scratch / "config"),
-               WINIT_UNIX_BACKEND="x11")
+               WINIT_UNIX_BACKEND="x11", PATH=str(scratch) + os.pathsep + os.environ["PATH"])
     env.pop("WAYLAND_DISPLAY", None)
     intent = dict(process=dict(command=str(options.window.resolve()), args=["proof-main"],
                                env={"SURF_ACE_PROOF_FIRST_TITLE": "Surf Ace · fixture-incarnation-a",
@@ -105,6 +115,19 @@ def main():
             return next((group for group in groups if group.get("launchToken") == "proof-native-launch"), None)
 
         try:
+            until("first popped-out window did not present", lambda: (scratch / "activate-shell-overlay").is_file())
+            assert not ready.exists() and window_incarnation() == "fixture-incarnation-a"
+            assert rpc("toggle_shell_overlay")["ok"]
+            until("shell overlay did not map", lambda: rpc("get_status")["status"]["runtime"].get("overlay_surface_id"))
+            output = scratch / "shell-over-popout.png"
+            until("shell overlay pixels did not appear over the popped-out renderer", lambda:
+                  rpc("capture_screen", output_path=str(output))["ok"] and ORANGE in palette(output))
+            click(380, 160, shell_events, "primary")
+            assert window_incarnation() == "fixture-incarnation-a"
+            assert rpc("toggle_shell_overlay")["ok"]
+            until("shell overlay was not cleared", lambda:
+                  rpc("get_status")["status"]["runtime"].get("overlay_surface_id") is None)
+            (scratch / "shell-clicked").touch()
             activate("b", "second")
             activate("a", "primary")
             activate("b-again", "second")

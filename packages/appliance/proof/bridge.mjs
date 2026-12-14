@@ -25,8 +25,17 @@ const activate = async (window) => {
   await writeFile(join(output, "activate-" + window), "");
 };
 
-function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut) {
-  const bgra = Buffer.alloc(200 * 200 * 4, Buffer.from([...color, 0xff]));
+async function fixtureCheckpoint(name) {
+  for (;;) {
+    if (await access(join(output, name)).then(() => true, () => false)) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut, content = viewport) {
+  const width = content.width * 2;
+  const height = content.height * 2;
+  const bgra = Buffer.alloc(width * height * 4, Buffer.from([...color, 0xff]));
   const pixelSha256 = createHash("sha256").update(bgra).digest("hex");
   return {
     windowRef, windowIncarnation, windowTitle: title(windowIncarnation), revision: 1,
@@ -38,10 +47,10 @@ function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut) {
       },
     },
     panes: [{
-      paneRef: "8", entryId, viewport,
-      rendererFrame: { frameId: entryId + "-frame", pixelSha256, width: 200, height: 200 },
+      paneRef: "8", entryId, viewport: content,
+      rendererFrame: { frameId: entryId + "-frame", pixelSha256, width, height },
     }],
-    selected: poppedOut ? { paneId: 8, paneLineageId: "8", content: viewport, overlay: viewport } : null,
+    selected: poppedOut ? { paneId: 8, paneLineageId: "8", content, overlay: content } : null,
     overlays: [],
   };
 }
@@ -74,12 +83,15 @@ async function capture(bridge, windowRef, entryId, file, revision = 1, nativeTok
 const alive = setInterval(() => {}, 1000);
 process.on("SIGTERM", () => { clearInterval(alive); first.dispose(); replacement.dispose(); });
 
-const a = snapshot("window-a", "fixture-incarnation-a", "fixture-entry-a", [0x90, 0x3c, 0x18], false);
+const a = snapshot("window-a", "fixture-incarnation-a", "fixture-entry-a", [0x90, 0x3c, 0x18], true,
+  { x: 0, y: 0, width: 640, height: 400 });
 const b = snapshot("window-b", "fixture-incarnation-b", "fixture-entry-b", [0x63, 0xa5, 0x28], true);
 await first.applyPresentation(a);
 await observe(first, state => state.phase === "applied");
 const original = await capture(first, a.windowRef, a.panes[0].entryId, "route-a.png");
 
+await activate("shell-overlay");
+await fixtureCheckpoint("shell-clicked");
 await replacement.applyPresentation(b);
 const enteringB = observe(replacement, state => state.phase === "applied");
 await activate("b");
@@ -146,10 +158,7 @@ await observe(replacement, state => state.phase === "applied" && state.nativeGro
   group => group.launchToken === token && group.primaryWindowId != null && group.acceptedSecondaryCount > 0,
 ));
 await activate("native-focus");
-for (;;) {
-  if (await access(join(output, "accessory-clicked")).then(() => true, () => false)) break;
-  await new Promise(resolve => setTimeout(resolve, 50));
-}
+await fixtureCheckpoint("accessory-clicked");
 await capture(replacement, native.windowRef, native.panes[0].entryId, "native-composed.png", 2, token);
 await activate("a-under-native");
 await observe(replacement, state => state.phase === "pending");
