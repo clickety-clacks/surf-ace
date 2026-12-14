@@ -212,8 +212,9 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
                     retire(window.ref)
                     let windowRef = createRef()
                     for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) {
-                        retire(previous)
-                        let next = createRef()
+                        if retired.contains(previous) { retire(previous) }
+                        let preservesAssignment = !retired.contains(previous) && member.names[previous] != nil
+                        let next = preservesAssignment ? previous : createRef()
                         panes[lineage] = next
                         moveDraft(from: previous, to: next, in: windowRef)
                     }
