@@ -7,7 +7,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from compositor import BLUE, palette, until
+from compositor import BLUE, GREEN, palette, until
 
 
 def stop(process):
@@ -27,14 +27,16 @@ def main():
     runtime = scratch / "runtime"
     runtime.mkdir(mode=0o700)
     socket = scratch / "control"
-    title = scratch / "title"
+    events = scratch / "pointer.events"
     script = Path(__file__).with_suffix(".mjs").with_name("bridge.mjs")
     bridge = script.parents[2] / "electron/src/appliance/index.ts"
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(scratch / "config"),
                WINIT_UNIX_BACKEND="x11")
     env.pop("WAYLAND_DISPLAY", None)
     intent = dict(process=dict(command=str(options.window.resolve()), args=["proof-main"],
-                               env={"SURF_ACE_PROOF_TITLE_FILE": str(title)}),
+                               env={"SURF_ACE_PROOF_FIRST_TITLE": "Surf Ace · fixture-incarnation-a",
+                                    "SURF_ACE_PROOF_SECOND_TITLE": "Surf Ace · fixture-incarnation-b",
+                                    "SURF_ACE_PROOF_EVENTS": str(events)}),
                   binding=dict(kind="app_id", app_id="proof-main"))
 
     def compositor(log):
@@ -46,9 +48,24 @@ def main():
     with (scratch / "compositor.log").open("wb") as log:
         process = compositor(log)
         node = subprocess.Popen(["node", "--experimental-transform-types", str(script), str(bridge),
-                                 str(socket), str(scratch), str(title)],
+                                 str(socket), str(scratch)],
                                 env=env, stdout=log, stderr=log, start_new_session=True)
+        def activate(label, window):
+            until(f"bridge never requested {label}", lambda: (scratch / f"activate-{label}").is_file())
+            prior = events.read_text().splitlines() if events.exists() else []
+            windows = until("nested X window was not mapped", lambda:
+                            subprocess.run(["xdotool", "search", "--pid", str(process.pid)],
+                                           capture_output=True, text=True).stdout.split())
+            subprocess.run(["xdotool", "mousemove", "--window", windows[0], "145", "145", "click", "1"],
+                           check=True)
+            until(f"{label} did not receive the pointer press and release", lambda:
+                  events.read_text().splitlines()[len(prior):] ==
+                  [f"{window} pressed 272", f"{window} released 272"])
+
         try:
+            activate("b", "second")
+            activate("a", "primary")
+            activate("b-again", "second")
             until("replacement window did not accept capture after disposal",
                   lambda: (scratch / "restart-ready").is_file() or node.poll() is not None)
             assert node.poll() is None, "bridge fixture failed before restart"
@@ -56,9 +73,12 @@ def main():
             socket.unlink(missing_ok=True)
             until("bridge did not observe compositor loss", lambda: (scratch / "disconnected").is_file())
             process = compositor(log)
+            activate("b-after-restart", "second")
             assert node.wait(timeout=25) == 0
-            for file in ("route-a.png", "route-b.png", "route-b-after-dispose.png", "route-b-after-restart.png"):
+            for file in ("route-a.png", "route-a-return.png"):
                 assert BLUE in palette(scratch / file)
+            for file in ("route-b.png", "route-b-after-dispose.png", "route-b-after-restart.png"):
+                assert GREEN in palette(scratch / file)
         finally:
             stop(node)
             stop(process)

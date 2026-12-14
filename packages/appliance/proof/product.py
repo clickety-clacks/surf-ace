@@ -55,6 +55,15 @@ def main():
         return any(target.get("appId") == app_id and "new_instance" in target.get("launchModes", [])
                    for target in result.get("targets", []))
 
+    spec = evidence / "native-fixture.json"
+    spec.write_text(json.dumps({"kind": "native_app", "appId": app_id, "args": ["proof-product"],
+                                "launchMode": "new_instance", "confirmed": True}))
+    registration = cli("native", "register", address, "--spec", str(spec))
+    if registration.get("state") == "pending":
+        registration = until("native fixture registration was not committed", lambda: (
+            receipt if (receipt := cli("status", registration["requestId"])).get("targetId") else None
+        ))
+    assert registration.get("targetId"), registration
     until("selected pane did not advertise the native fixture app", advertised)
     launch = cli("native", "launch", address, "--app", app_id, "--confirm", "--", "proof-product")
     request_id = launch["requestId"]
@@ -64,10 +73,10 @@ def main():
         observation = cli("native", "status", address)
         if receipt.get("state") in ("failed", "superseded", "not_committed"):
             raise AssertionError(f"native launch did not materialize: {receipt.get('code')}")
-        host = observation.get("nativeHost") or {}
-        overlay = observation.get("overlayRegions") or {}
+        host = observation.get("nativeHost")
+        overlay = observation.get("overlayRegions")
         if (receipt.get("entryId") and receipt["entryId"] == observation.get("entryId") and
-                host.get("state") == "applied" and overlay.get("state") == "applied"):
+                host == "applied" and overlay == "applied"):
             return observation
         return None
 

@@ -111,7 +111,8 @@ def main():
     env.pop("WAYLAND_DISPLAY", None)
     intent = {
         "process": {"command": client, "args": ["proof-main"], "env": {"SURF_ACE_PROOF_EVENTS": str(main_log),
-                                                                 "SURF_ACE_PROOF_COLOR_FILE": str(renderer_color)}},
+                                                                 "SURF_ACE_PROOF_COLOR_FILE": str(renderer_color),
+                                                                 "SURF_ACE_PROOF_FIXED_SIBLING": "1"}},
         "binding": {"kind": "app_id", "app_id": "proof-main"},
     }
 
@@ -166,7 +167,7 @@ def main():
                 assert reply["geometry"]["outputId"]
                 if entry is not None:
                     assert reply["geometry"]["presentedEntry"]["entry_id"] == entry
-                    if pane == "renderer":
+                    if pane in ("renderer", "sibling"):
                         assert reply["geometry"]["rendererFrameId"] == entry + "-frame"
                         assert reply["geometry"]["rendererBufferSerial"] > 0
                     else:
@@ -188,7 +189,8 @@ def main():
             # overlap the other tile without obscuring all underlying pixels.
             left["width"] = root["width"] / 4
             right["x"] = left["width"]
-            right["width"] = root["width"] - left["width"]
+            sibling = rect(root["width"] * 7 / 8, 0, root["width"] / 8, root["height"])
+            right["width"] = sibling["x"] - left["width"]
             generation = dict(surface_id="proof-surface", surface_epoch="proof-instance", topology_epoch=1,
                               geometry_revision=1, focus_revision=0, pane_instances={"native": "lineage"})
             applied(request("native_pane.host", presentation_generation=generation, panes=[dict(
@@ -202,15 +204,17 @@ def main():
                                              constrainToPane=False, denyForeignToplevels=True,
                                              primaryVisibility="always", sameLaunchSecondaryToplevels="accept"))
             )]))
-            tiles = dict(native=left, renderer=right)
+            tiles = dict(native=left, renderer=right, sibling=sibling)
             overlays = [dict(regionId="top", paneId="native", paneInstanceId="binding",
                              kind="native_pane", rect=rect(0, 0, 20, 20), zIndex=1, captures=["pointer_button"])]
             control = layout_for(observed, 1, generation, tiles, overlays)
             scale = status()["displayScale"]["factor"]
+            sibling_witness = renderer_witness("sibling-entry", BLUE, sibling, scale)
             native_witness = dict(entry_id="native-entry", native_launch_token="fixture-launch")
             control["layout"]["entry_witnesses"] = {
                 "renderer": renderer_witness("entry-a", BLUE, right, scale),
                 "native": native_witness,
+                "sibling": sibling_witness,
             }
             reply = applied(request("pane_presentation.set", request=control))
             assert reply["pane_presentation"] == control
@@ -243,6 +247,7 @@ def main():
             desired["layout"]["entry_witnesses"] = {
                 "renderer": renderer_witness("entry-b", GREEN, right, scale),
                 "native": native_witness,
+                "sibling": sibling_witness,
             }
             applied(request("pane_presentation.set", request=desired))
             late = scratch / "early-entry-b.png"
@@ -252,21 +257,23 @@ def main():
             pending = request("capture_presentation_pane", pane_id="renderer", output_path=str(late),
                               presentation=identity, expected_entry={"entry_id": "entry-b"})
             assert not pending["ok"] and not late.is_file(), "capture accepted an entry before its pixels arrived"
+            _, unchanged = capture("unchanged-sibling", 2, observed, identity["focus"], "sibling", "sibling-entry")
+            assert BLUE in palette(unchanged)
             renderer_color.write_text("28a563\n")
             _, visible_entry = capture("entry-b", 2, observed, identity["focus"], "renderer", "entry-b")
             assert GREEN in palette(visible_entry), "entry B did not arrive from its renderer"
-            renderer_color.write_text("183c90\n")
             click(left["width"] / 2, left["height"] / 2, "click", "1")
             focus = {"native_pane": {"pane_id": "native"}}
             until("click did not focus native pane", lambda: status()["runtime"].get("active_focus_target") == focus)
             def focused_colors():
-                _, image = capture("focused", 2, observed, focus, "renderer")
+                _, image = capture("focused", 2, observed, focus, "renderer", "entry-b")
                 colors = palette(image)
-                return BLUE in colors and ORANGE in colors
+                return GREEN in colors and ORANGE in colors
 
             until("focused accessory must overlap visible underlying pixels", focused_colors)
             _, native_frame = capture("native-entry", 2, observed, focus, "native", "native-entry")
             assert ORANGE in palette(native_frame), "native capture omitted the visible accessory"
+            renderer_color.write_text("183c90\n")
 
             group = group_ready()
             accessory = next(member for member in group["members"] if member["role"] != "primary")
@@ -279,7 +286,7 @@ def main():
             resized_left = rect(left["x"], left["y"], left["width"] - 20, left["height"])
             resized_right = rect(resized_left["width"], right["y"], right["width"] + 20, right["height"])
             resized = layout_for(observed, 3, dict(generation, geometry_revision=2),
-                                 dict(native=resized_left, renderer=resized_right), overlays)
+                                 dict(native=resized_left, renderer=resized_right, sibling=sibling), overlays)
             reply = applied(request("pane_presentation.set", request=resized))
             assert reply["pane_presentation"] == resized
             assert reply["status"]["overlay_regions"]["activeRevision"] == 3

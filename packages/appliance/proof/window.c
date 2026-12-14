@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <poll.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,7 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
 static struct wl_surface *pointer_surface;
-static struct window primary, accessory;
+static struct window primary, accessory, second;
 
 static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
                           struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
@@ -45,7 +46,8 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
         const char *path = getenv("SURF_ACE_PROOF_EVENTS");
         FILE *events = path ? fopen(path, "a") : stdout;
         if (!events) return;
-        fprintf(events, "%s %s %u\n", pointer_surface == accessory.surface ? "accessory" : "primary",
+        fprintf(events, "%s %s %u\n", pointer_surface == accessory.surface ? "accessory" :
+                pointer_surface == second.surface ? "second" : "primary",
                 state == WL_POINTER_BUTTON_STATE_PRESSED ? "pressed" : "released", button);
         if (path) fclose(events);
         else fflush(events);
@@ -112,8 +114,13 @@ static void paint_window(struct window *window) {
         perror("map proof buffer");
         exit(1);
     }
-    for (size_t i = 0; i < pixel_count; ++i)
-        pixels[i] = window->color;
+    const bool keep_sibling = window == &primary && getenv("SURF_ACE_PROOF_FIXED_SIBLING");
+    for (int32_t y = 0; y < window->height; ++y) {
+        for (int32_t x = 0; x < window->width; ++x) {
+            pixels[(size_t)y * (size_t)window->width + (size_t)x] =
+                keep_sibling && x >= window->width * 7 / 8 ? 0x183c90 : window->color;
+        }
+    }
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fileno(file), bytes);
     struct wl_buffer *buffer = wl_shm_pool_create_buffer(
         pool, 0, window->width, window->height, window->width * 4, WL_SHM_FORMAT_XRGB8888);
@@ -144,14 +151,14 @@ static const struct xdg_toplevel_listener toplevel_events = {
     .configure = toplevel_configure, .close = toplevel_close,
 };
 
-static void create_window(struct window *window, const char *app_id, struct xdg_toplevel *parent) {
+static void create_window(struct window *window, const char *app_id, const char *title, struct xdg_toplevel *parent) {
     window->surface = wl_compositor_create_surface(compositor);
     window->xdg_surface = xdg_wm_base_get_xdg_surface(shell, window->surface);
     xdg_surface_add_listener(window->xdg_surface, &surface_events, window);
     window->toplevel = xdg_surface_get_toplevel(window->xdg_surface);
     xdg_toplevel_add_listener(window->toplevel, &toplevel_events, window);
     xdg_toplevel_set_app_id(window->toplevel, app_id);
-    xdg_toplevel_set_title(window->toplevel, window->name);
+    xdg_toplevel_set_title(window->toplevel, title);
     if (parent) xdg_toplevel_set_parent(window->toplevel, parent);
     wl_surface_commit(window->surface);
 }
@@ -168,10 +175,16 @@ int main(int argc, char **argv) {
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !shell)
         return 1;
     primary = (struct window){ .name = "primary", .color = 0x183c90, .width = 320, .height = 240 };
-    create_window(&primary, argv[1], NULL);
+    const char *first_title = getenv("SURF_ACE_PROOF_FIRST_TITLE");
+    create_window(&primary, argv[1], first_title ? first_title : primary.name, NULL);
+    const char *second_title = getenv("SURF_ACE_PROOF_SECOND_TITLE");
+    if (second_title) {
+        second = (struct window){ .name = "second", .color = 0x28a563, .width = 320, .height = 240 };
+        create_window(&second, argv[1], second_title, NULL);
+    }
     if (argc > 2) {
         accessory = (struct window){ .name = "accessory", .color = 0xcf481c, .width = 180, .height = 120 };
-        create_window(&accessory, argv[1], primary.toplevel);
+        create_window(&accessory, argv[1], accessory.name, primary.toplevel);
     }
     const char *color_file = getenv("SURF_ACE_PROOF_COLOR_FILE");
     const char *title_file = getenv("SURF_ACE_PROOF_TITLE_FILE");

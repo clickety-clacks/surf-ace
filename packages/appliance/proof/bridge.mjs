@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [sourcePath, socketPath, output, titlePath] = process.argv.slice(2);
+const [sourcePath, socketPath, output] = process.argv.slice(2);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL?.includes("/packages/electron/src/") &&
@@ -20,25 +20,29 @@ const { ApplianceBridge } = await import(pathToFileURL(sourcePath));
 const first = new ApplianceBridge(socketPath);
 const replacement = new ApplianceBridge(socketPath);
 const title = (incarnation) => "Surf Ace · " + incarnation;
-const activate = (incarnation) => writeFile(titlePath, title(incarnation) + "\n");
-const bgra = Buffer.alloc(200 * 200 * 4, Buffer.from([0x90, 0x3c, 0x18, 0xff]));
-const pixelSha256 = createHash("sha256").update(bgra).digest("hex");
+const viewport = { x: 0, y: 0, width: 100, height: 100 };
+const activate = async (window) => {
+  await writeFile(join(output, "activate-" + window), "");
+};
 
-function snapshot(windowRef, windowIncarnation, entryId) {
+function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut) {
+  const bgra = Buffer.alloc(200 * 200 * 4, Buffer.from([...color, 0xff]));
+  const pixelSha256 = createHash("sha256").update(bgra).digest("hex");
   return {
     windowRef, windowIncarnation, windowTitle: title(windowIncarnation), revision: 1,
     materialization: {
       panes: [], op: "native_pane.update",
       focus: {
-        surfaceId: "fixture-surface", surfaceEpoch: windowIncarnation,
+        surfaceId: windowRef + "/" + windowIncarnation, surfaceEpoch: windowIncarnation,
         geometryRevision: 1, topologyEpoch: 1, focusedPaneId: null, focusedPaneInstanceId: null,
       },
     },
     panes: [{
-      paneRef: "8", entryId, viewport: { x: 0, y: 0, width: 100, height: 100 },
+      paneRef: "8", entryId, viewport,
       rendererFrame: { frameId: entryId + "-frame", pixelSha256, width: 200, height: 200 },
     }],
-    selected: null, overlays: [],
+    selected: poppedOut ? { paneId: 8, paneLineageId: "8", content: viewport, overlay: viewport } : null,
+    overlays: [],
   };
 }
 
@@ -69,26 +73,37 @@ async function capture(bridge, windowRef, entryId, file) {
 const alive = setInterval(() => {}, 1000);
 process.on("SIGTERM", () => { clearInterval(alive); first.dispose(); replacement.dispose(); });
 
-await activate("fixture-incarnation-a");
-await first.applyPresentation(snapshot("fixture-window", "fixture-incarnation-a", "fixture-entry-a"));
+const a = snapshot("window-a", "fixture-incarnation-a", "fixture-entry-a", [0x90, 0x3c, 0x18], false);
+const b = snapshot("window-b", "fixture-incarnation-b", "fixture-entry-b", [0x63, 0xa5, 0x28], true);
+await first.applyPresentation(a);
 await observe(first, state => state.phase === "applied");
-const original = await capture(first, "fixture-window", "fixture-entry-a", "route-a.png");
+const original = await capture(first, a.windowRef, a.panes[0].entryId, "route-a.png");
 
-await activate("fixture-incarnation-b");
-await replacement.applyPresentation(snapshot("fixture-window", "fixture-incarnation-b", "fixture-entry-b"));
-await observe(replacement, state => state.phase === "applied");
-const next = await capture(replacement, "fixture-window", "fixture-entry-b", "route-b.png");
-assert.equal(next.host_incarnation, original.host_incarnation);
+await replacement.applyPresentation(b);
+const enteringB = observe(replacement, state => state.phase === "applied");
+await activate("b");
+const bHost = (await enteringB).host;
+const next = await capture(replacement, b.windowRef, b.panes[0].entryId, "route-b.png");
 assert.notEqual(next.window_incarnation, original.window_incarnation);
 
+const enteringA = observe(first, state => state.phase === "applied" && state.host.host_surface_id !== bHost.host_surface_id);
+await activate("a");
+await enteringA;
+await capture(first, a.windowRef, a.panes[0].entryId, "route-a-return.png");
+
+const returningB = observe(replacement, state => state.phase === "applied" && state.host.host_surface_id === bHost.host_surface_id);
+await activate("b-again");
+await returningB;
 await first.dispose();
-await capture(replacement, "fixture-window", "fixture-entry-b", "route-b-after-dispose.png");
+await capture(replacement, b.windowRef, b.panes[0].entryId, "route-b-after-dispose.png");
 const disconnected = observe(replacement, state => state.phase === "unavailable");
 await writeFile(join(output, "restart-ready"), "");
 await disconnected;
 await writeFile(join(output, "disconnected"), "");
+await observe(replacement, state => state.phase === "pending");
+await activate("b-after-restart");
 await observe(replacement, state => state.phase === "applied");
-const recovered = await capture(replacement, "fixture-window", "fixture-entry-b", "route-b-after-restart.png");
+const recovered = await capture(replacement, b.windowRef, b.panes[0].entryId, "route-b-after-restart.png");
 assert.notEqual(recovered.host_incarnation, next.host_incarnation);
 assert.equal(recovered.window_incarnation, next.window_incarnation);
 clearInterval(alive);
