@@ -121,6 +121,30 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
+    func testOutboundBackAndPDFWhileLinkIsLoading() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let first = app.links["Open streaming card"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        first.tap()
+        let streaming = app.links["Still streaming"].firstMatch
+        XCTAssertTrue(streaming.waitForExistence(timeout: 15))
+        let toolbar = app.buttons["Restore toolbar"].firstMatch
+        if toolbar.exists { toolbar.tap() }
+        let back = app.buttons["Browser Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Browser Back while the response was still streaming")
+
+        first.tap()
+        XCTAssertTrue(streaming.waitForExistence(timeout: 15))
+        let replaced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: streaming)
+        XCTAssertEqual(XCTWaiter.wait(for: [replaced], timeout: 30), .completed)
+        attachRecoveryScreenshot("PDF replaced the still-loading browser visit")
+    }
+
+    @MainActor
     private func closeOutboundWindow(_ app: XCUIApplication) {
         let statusBarAppName = app.coordinate(withNormalizedOffset: CGVector(dx: 0.236, dy: 0.013))
         statusBarAppName.tap()
