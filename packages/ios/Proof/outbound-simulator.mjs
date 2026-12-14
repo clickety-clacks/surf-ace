@@ -83,7 +83,8 @@ sockets.on("connection", client => {
                 incoming.delete(id);
                 transfer.resolve(data);
             } else {
-                send(client, { type: "transfer.ready", transferId: id, nextOffset: String(transfer.offset), bytes: "65536" });
+                send(client, { type: "transfer.ready", transferId: id, nextOffset: String(transfer.offset),
+                    bytes: String(Math.min(65_536, Number(transfer.blob.byteLength) - transfer.offset)) });
             }
             return;
         }
@@ -95,7 +96,7 @@ sockets.on("connection", client => {
                 active = client;
                 assert.equal(message.installationId, welcomeCount ? installationId : null);
                 assert.equal(message.fleetId, welcomeCount ? fleetId : null);
-                assert.match(message.build.commit, /^[a-f0-9]{40}$/);
+                assert.equal(message.build.commit, process.env.PROOF_SOURCE_COMMIT);
                 assert.equal(message.build.platform, "ipados");
                 welcomeCount++;
                 event("display.hello", { welcomeCount, build: message.build, installationId: message.installationId });
@@ -213,8 +214,15 @@ async function capture(requestId, entryId, destination) {
     assert.equal(result.entryId, entryId);
     assert(result.viewport.width > 0 && result.viewport.height > 0);
     const blob = result.png;
-    const complete = new Promise(resolve => incoming.set(blob.transferId, { blob, resolve, offset: 0, parts: [] }));
-    send(active, { type: "transfer.ready", transferId: blob.transferId, nextOffset: "0", bytes: "65536" });
+    const complete = new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(Error("No PNG for " + requestId)), 15_000);
+        incoming.set(blob.transferId, { blob, offset: 0, parts: [], resolve: data => {
+            clearTimeout(timeout);
+            resolve(data);
+        } });
+    });
+    send(active, { type: "transfer.ready", transferId: blob.transferId, nextOffset: "0",
+        bytes: String(Math.min(65_536, Number(blob.byteLength))) });
     const png = await complete;
     assert.equal(png.readUInt32BE(16), result.width);
     assert.equal(png.readUInt32BE(20), result.height);

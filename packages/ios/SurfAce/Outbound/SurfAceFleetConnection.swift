@@ -253,13 +253,12 @@ actor SurfAceFleetConnection {
             guard var transfer = outgoing[id], transfer.credit == 0,
                   message.fields["nextOffset"]?.fleetString == String(transfer.position),
                   let creditText = message.fields["bytes"]?.fleetString,
-                  let credit = UInt64(creditText), String(credit) == creditText,
-                  credit <= transfer.length - transfer.position else {
+                  let credit = UInt64(creditText), String(credit) == creditText else {
                 throw SurfAceFleetError("invalid_transfer", "Unexpected transfer byte credit")
             }
-            transfer.credit = credit
+            transfer.credit = min(credit, transfer.length - transfer.position)
             outgoing[id] = transfer
-            if credit > 0 { sendOrder.append(id) }
+            if transfer.credit > 0 { sendOrder.append(id) }
             if sender == nil { sender = Task { await drainParts() } }
         default:
             throw SurfAceFleetError("invalid_transfer", "Unknown transfer operation")
