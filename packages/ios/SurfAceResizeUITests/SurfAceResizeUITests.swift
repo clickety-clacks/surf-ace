@@ -16,6 +16,11 @@ final class SurfAceResizeUITests: XCTestCase {
         rotated.name = "Rotated production pane"
         rotated.lifetime = .keepAlways
         add(rotated)
+        XCUIDevice.shared.orientation = .portrait
+        let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.frame.height > app.windows.firstMatch.frame.width
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [portrait], timeout: 10), .completed)
 
         sketch.tap()
         let done = app.buttons["Done"].firstMatch
@@ -25,8 +30,11 @@ final class SurfAceResizeUITests: XCTestCase {
         start.press(forDuration: 0.15, thenDragTo: end)
         done.tap()
         let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 15))
-        XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
+        if saved.waitForExistence(timeout: 15) {
+            XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
+        } else {
+            XCTFail("Offline Done status did not appear")
+        }
         let committed = XCTAttachment(screenshot: app.screenshot())
         committed.name = "Offline Done"
         committed.lifetime = .keepAlways

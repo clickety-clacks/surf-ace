@@ -2267,7 +2267,8 @@ final class SurfAceRuntime {
             scheduleDrawingFlush(surfaceId: surfaceId, paneId: paneId)
             await drainControllerRetentionReclamations(adapter: adapter)
         } catch {
-            endpointError = "Lockless annotation stroke mutation failed: \(error.localizedDescription)"
+            runtimeFleetTrace(["type": .string("annotationStrokeError"), "message": .string(error.localizedDescription)])
+            endpointError = "Annotation stroke save failed: \(error.localizedDescription)"
         }
     }
 

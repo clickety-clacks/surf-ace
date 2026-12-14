@@ -29,6 +29,7 @@ struct SurfAceTVSurface: View {
     @State private var arrangement: SurfAceTVArrangement?
     @State private var arrangementError: String?
     @State private var expandedPaneId: Int?
+    @Environment(\.displayScale) private var displayScale
     var body: some View {
       VStack {
         if arrangement != nil {
@@ -84,8 +85,13 @@ struct SurfAceTVSurface: View {
                     }
                 }
             }
-            .onAppear { runtime.updateViewport(surfaceId: surface.surfaceId, size: geometry.size, scale: 1) }
-            .onChange(of: geometry.size) { _, size in runtime.updateViewport(surfaceId: surface.surfaceId, size: size, scale: 1) }
+            .onChange(of: frames, initial: true) { _, current in
+                runtime.updateViewport(surfaceId: surface.surfaceId, size: geometry.size, scale: displayScale)
+                for (paneId, frame) in current {
+                    runtime.updatePaneGeometrySnapshot(surfaceId: surface.surfaceId, paneId: paneId,
+                        paneFrame: frame, contentViewport: frame, splitSpacing: 0)
+                }
+            }
         }
       }.onChange(of: surface.topologyEpoch) { _, _ in arrangement = nil }
     }
@@ -279,6 +285,10 @@ struct SurfAceTVNativePane: UIViewRepresentable {
         let view = SurfAceTVPaneView()
         pane.retainedHostView = view
         view.onWarning = { [weak pane] in pane?.toast = $0 }
+        view.onPresentation = { contentId, phase, message in
+            runtime.noteOutboundPresentation(surfaceId: surface.surfaceId, paneId: pane.paneId,
+                                             contentId: contentId, phase: phase, message: message)
+        }
         view.onPage = { page, count in
             runtime.handlePDFPageChanged(surfaceId: surface.surfaceId, paneId: pane.paneId, page: page, totalPages: count, pageText: nil)
         }

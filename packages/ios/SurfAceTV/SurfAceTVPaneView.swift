@@ -15,6 +15,7 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
     private var renderedEntry: SurfAcePaneEntry?
     var onPage: ((Int, Int) -> Void)?
     var onWarning: ((String) -> Void)?
+    var onPresentation: ((String, String, String?) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -142,7 +143,12 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
             if let restoreViewport {
                 scroll.contentOffset = CGPoint(x: restoreViewport.scrollOffset.x, y: restoreViewport.scrollOffset.y)
             } else { scroll.contentOffset = .zero }
-        } catch { onWarning?("Content could not be rendered: \(error)") }
+            if let contentId = entry?.contentId { onPresentation?(contentId, "loaded", nil) }
+        } catch {
+            let message = "Content could not be rendered: \(error)"
+            if let contentId = entry?.contentId { onPresentation?(contentId, "failed", message) }
+            onWarning?(message)
+        }
     }
 
     private func renderPage() {
@@ -197,7 +203,8 @@ final class SurfAceTVPaneView: UIView, SurfAcePaneBridging {
         .init(scrollOffset: .init(x: scroll.contentOffset.x, y: scroll.contentOffset.y), visibleRect: .init(x: scroll.contentOffset.x, y: scroll.contentOffset.y, width: bounds.width, height: bounds.height), contentSize: .init(width: scroll.contentSize.width, height: scroll.contentSize.height), zoomLevel: Double(scale))
     }
     func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        guard bounds.width > 0, bounds.height > 0, let window,
+              window.windowScene?.activationState == .foregroundActive else { return nil }
         let snapshot = UIGraphicsImageRenderer(bounds: bounds).image { layer.render(in: $0.cgContext) }
         return .init(viewport: viewport, selection: nil, imageBase64: snapshot.pngData()?.base64EncodedString())
     }
