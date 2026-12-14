@@ -454,6 +454,7 @@ productExercise: try {
         const fifo = profileStore + ".new";
         const releasedFifo = join(out, "flush-failure-pipe");
         await exec("mkfifo", [fifo]);
+        let movedPipe = false;
         try {
           await drawStroke(stroke);
           const taskDir = `/proc/${desktop.pid}/task`;
@@ -464,12 +465,12 @@ productExercise: try {
           await evaluate(`${drawingButton}.click()`);
           await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
           await rename(fifo, releasedFifo);
+          movedPipe = true;
           const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
           const [status] = await once(drain, "exit");
           assert.equal(status, 0);
         } finally {
-          await unlink(fifo).catch(() => {});
-          await unlink(releasedFifo).catch(() => {});
+          await unlink(movedPipe ? releasedFifo : fifo).catch(() => {});
         }
         const staged = await until(() => journal.find(({ record }) => record?.kind === "frame_commit"), Boolean);
         const deliveredRecords = journal.map(({ record }) => record).filter(Boolean);
