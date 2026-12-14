@@ -245,7 +245,10 @@ export function closeWindow(state: State, window: LocalWindow) {
 }
 
 function clearLaunchBindings(pane: Pane) {
-  for (const target of Object.values(pane.targets ?? {})) delete target.launchToken;
+  for (const target of Object.values(pane.targets ?? {})) {
+    delete target.launchToken;
+    delete target.detachPending;
+  }
 }
 
 export function reserveRefs(state: State, highestRef: string) {
@@ -383,7 +386,7 @@ function document({ nextRef, windows }: State): Document {
     if (!("ref" in tree)) return { ...tree, children: tree.children.map(portable) };
     const { drawings: _drawings, ...pane } = tree;
     if (pane.targets) pane.targets = Object.fromEntries(Object.entries(pane.targets).map(([id, target]) => {
-      const { launchToken: _launchToken, ...descriptor } = target;
+      const { launchToken: _launchToken, detachPending: _detachPending, ...descriptor } = target;
       return [id, descriptor];
     }));
     return pane;

@@ -392,8 +392,12 @@ export class Views {
       layout(local.tree, content, leaves, dividers);
       if (frame.popOut && !leaves.some(({ ref }) => ref === frame.popOut)) frame.popOut = undefined;
       const displayScale = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
-      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), currentPanes.map((pane) =>
-        [current(pane)?.entryId, pane.scale])]);
+      const presented = currentPanes.map((pane) => {
+        const entry = current(pane);
+        const native = entry && "targetId" in entry ? pane.targets?.[entry.targetId]?.launchToken : undefined;
+        return [entry?.entryId, pane.scale, native];
+      });
+      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), presented]);
       if (geometryKey !== frame.geometryKey) {
         frame.geometryKey = geometryKey;
         frame.presentationRevision++;
@@ -868,10 +872,22 @@ export class Views {
       if (!this.visible(frame) || (frame.popOut && frame.popOut !== paneRef) || (!drawing && !pane.view.getVisible())) {
         throw new Error("The pane has no visible viewport");
       }
+      if (drawing && !this.appliance.configured) {
+        const drawn = includeDrawings ?
+          await frame.window.webContents.executeJavaScript(`drawingPng(${JSON.stringify(pane.id)})`) as string | undefined : undefined;
+        const image = Buffer.from(drawn ?? drawing.frame.image, "base64");
+        requireReservedPresentation();
+        const native = nativeImage.createFromBuffer(image);
+        return {
+          bytes: image, ...native.getSize(), viewport: drawing.frame.viewport,
+          presentationRevision: drawing.frame.presentationRevision,
+        };
+      }
       const presentationRevision = frame.presentationRevision;
       const viewport = reservation.viewport;
-      const pdf = pane.entry?.kind === "pdf" ? pane.pdfPaint : undefined;
-      if (pane.entry?.kind === "pdf") {
+      const livePdf = !drawing && pane.entry?.kind === "pdf";
+      const pdf = livePdf ? pane.pdfPaint : undefined;
+      if (livePdf) {
         if (!pdf) throw new Error("The PDF page has no visible presentation");
         await pdf.ready;
         requireReservedPresentation();
@@ -907,17 +923,6 @@ export class Views {
         };
       }
       let image: NativeImage;
-      if (drawing) {
-        const drawn = includeDrawings ?
-          await frame.window.webContents.executeJavaScript(`drawingPng(${JSON.stringify(pane.id)})`) as string | undefined : undefined;
-        const image = Buffer.from(drawn ?? drawing.frame.image, "base64");
-        requireReservedPresentation();
-        const native = nativeImage.createFromBuffer(image);
-        return {
-          bytes: image, ...native.getSize(), viewport: drawing.frame.viewport,
-          presentationRevision: drawing.frame.presentationRevision,
-        };
-      }
       if (pdf?.image) {
         image = pdf.image;
       } else {

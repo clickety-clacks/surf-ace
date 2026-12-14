@@ -290,15 +290,17 @@ productExercise: try {
         ?.querySelector('button[aria-label="${label}"]')?.click()`);
     };
     async function drawStroke() {
-      const [left, top] = await until(() => evaluate(chrome.socket, `(() => {
-        const canvas = document.querySelector("canvas.drawing");
-        if (!canvas) return;
-        const bounds = canvas.getBoundingClientRect();
-        return [Math.round(bounds.left + 36), Math.round(bounds.top + 46)];
+      const [left, top, count] = await until(() => evaluate(chrome.socket, `(() => {
+        const drawing = [...drawings.values()][0];
+        if (!drawing) return;
+        const bounds = drawing.canvas.getBoundingClientRect();
+        return [Math.round(bounds.left + 36), Math.round(bounds.top + 46), drawing.strokes.length];
       })()`), Boolean);
       await x("windowraise", liveWindow, "windowfocus", "--sync", liveWindow,
-        "mousemove", "--window", liveWindow, String(left), String(top), "mousedown", "1",
-        "mousemove", "--window", liveWindow, String(left + 40), String(top + 25), "mouseup", "1");
+        "mousemove", "--sync", "--window", liveWindow, String(left), String(top), "mousedown", "1",
+        "mousemove", "--sync", "--window", liveWindow, String(left + 40), String(top + 25), "mouseup", "1");
+      await until(() => evaluate(chrome.socket, "[...drawings.values()][0]?.strokes.length"),
+        (strokes) => strokes === count + 1);
     }
 
     await x("windowraise", liveWindow, "windowfocus", "--sync", liveWindow,
@@ -412,8 +414,9 @@ productExercise: try {
       })()`), Boolean);
     }
     async function drawStroke([left, top]) {
-      await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
-        "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
+      await x("windowraise", id, "windowfocus", "--sync", id,
+        "mousemove", "--sync", "--window", id, String(left), String(top), "mousedown", "1",
+        "mousemove", "--sync", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
     }
     try {
       const profileStore = join(profile, "outbound", "installation.json");
@@ -449,7 +452,17 @@ productExercise: try {
 
         const drawingButton = `document.querySelector('.pane:not([hidden]) button[aria-label="Draw or save annotation"]')`;
         await evaluate(`${drawingButton}.click()`);
-        console.log("Opened the drawing tool for the held-write proof.");
+        await drawStroke(await strokePosition());
+        await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
+        const draftBase = await screenshot("open-pdf-draft-base.png", ["b54f1f"]);
+        const draftPaint = await screenshot("open-pdf-draft-drawing.png", ["b54f1f", "f2654c"], label, "--include-drawings");
+        assert.equal(draftBase.entryId, zoomed.entryId);
+        assert.equal(draftPaint.entryId, zoomed.entryId);
+        assert.deepEqual([draftPaint.width, draftPaint.height], [draftBase.width, draftBase.height]);
+        await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))');
+        await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+        await evaluate(`${drawingButton}.click()`);
+        console.log("An open PDF draft captured its frozen page with and without live strokes. Opened a fresh draft for the held-write proof.");
         const stroke = await strokePosition();
         const fifo = profileStore + ".new";
         const releasedFifo = join(out, "flush-failure-pipe");
