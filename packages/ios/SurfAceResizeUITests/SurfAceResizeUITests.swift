@@ -2,6 +2,50 @@ import XCTest
 
 final class SurfAceResizeUITests: XCTestCase {
     @MainActor
+    func testOutboundRotationBackgroundAndOfflineDone() throws {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.activate()
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.frame.width > app.windows.firstMatch.frame.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 10), .completed)
+        let rotated = XCTAttachment(screenshot: app.screenshot())
+        rotated.name = "Rotated production pane"
+        rotated.lifetime = .keepAlways
+        add(rotated)
+
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        done.tap()
+        let saved = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Saved on device")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        let committed = XCTAttachment(screenshot: app.screenshot())
+        committed.name = "Offline Done"
+        committed.lifetime = .keepAlways
+        add(committed)
+
+        XCUIDevice.shared.press(.home)
+        let background = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [background], timeout: 10), .completed)
+        app.activate()
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        let restored = XCTAttachment(screenshot: app.screenshot())
+        restored.name = "Foreground restored local annotation"
+        restored.lifetime = .keepAlways
+        add(restored)
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    @MainActor
     func testSupported240PaneKeepsChromeHitRegionsInsideItsTile() throws {
         try preparePopoutWithoutVoiceOver()
         let app = XCUIApplication()
