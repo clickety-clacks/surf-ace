@@ -6,6 +6,9 @@
     "test:release": "node --test scripts/release/*.test.mjs"
   },
   "workspaces": [
-    "packages/*"
+    "packages/allocator",
+    "packages/electron",
+    "packages/ios",
+    "packages/protocol"
   ]
 }

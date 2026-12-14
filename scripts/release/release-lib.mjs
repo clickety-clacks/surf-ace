@@ -326,3 +326,12 @@ export async function removeIfExists(target) {
   if (absolute === path.parse(absolute).root) throw new Error(`refusing_broad_removal:${absolute}`);
   await fs.rm(absolute, { force: true, recursive: true });
 }
+
+export async function unpackElectronArchive(archive, directory, mac) {
+  await fs.mkdir(directory, { recursive: true });
+  if (mac) await run("ditto", ["-x", "-k", archive, directory]);
+  else await run("unzip", ["-q", archive, "-d", directory]);
+  const app = path.join(directory, mac ? "Surf Ace.app" : "Surf Ace");
+  await fs.access(path.join(app, mac ? "Contents/MacOS/Surf Ace" : "surf-ace"));
+  return app;
+}

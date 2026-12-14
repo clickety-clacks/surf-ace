@@ -1,0 +1,143 @@
+name: Build Surf Ace packages for qualification
+
+on:
+  push:
+    branches: ["qualification/surf-ace/v*"]
+  workflow_dispatch:
+    inputs:
+      product_commit:
+        description: Exact assembled product commit
+        required: true
+        type: string
+      version:
+        description: Candidate version for the archive filenames
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.identity.outputs.commit }}
+      version: ${{ steps.identity.outputs.version }}
+    steps:
+      - name: Select the exact candidate commit and version
+        id: identity
+        env:
+          DISPATCH_COMMIT: ${{ inputs.product_commit }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            commit="$GITHUB_SHA"
+            version="${GITHUB_REF_NAME#qualification/surf-ace/v}"
+          else
+            commit="$DISPATCH_COMMIT"
+            version="$DISPATCH_VERSION"
+          fi
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]
+          printf 'commit=%s\nversion=%s\n' "$commit" "$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: identity
+    env:
+      PRODUCT_COMMIT: ${{ needs.identity.outputs.commit }}
+      SURF_ACE_QUALIFICATION_VERSION: ${{ needs.identity.outputs.version }}
+    strategy:
+      matrix:
+        include:
+          - component: linux
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - component: macos
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          ref: ${{ env.PRODUCT_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.3.0
+      - name: Install appliance build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config jq
+      - name: Build exact candidate packages
+        env:
+          COMPONENT: ${{ matrix.component }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.15.1 --activate
+          rustup toolchain install 1.89.0 --profile minimal --target "$RUST_TARGET"
+          pnpm --dir source install --frozen-lockfile
+          node tooling/scripts/release/build-packaged-candidate.mjs \
+            --source-dir source --output-dir "candidate-$COMPONENT" --component "$COMPONENT"
+      - name: Retain candidate packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ matrix.component }}
+          path: candidate-${{ matrix.component }}/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  assemble:
+    needs: [identity, package]
+    env:
+      PRODUCT_COMMIT: ${{ needs.identity.outputs.commit }}
+      SURF_ACE_QUALIFICATION_VERSION: ${{ needs.identity.outputs.version }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          ref: ${{ env.PRODUCT_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.3.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: candidate-*
+          path: candidates
+      - name: Assemble candidate manifest and checksums
+        run: |
+          node tooling/scripts/release/build-packaged-candidate.mjs \
+            --source-dir source --output-dir candidate --component complete \
+            --linux-dir candidates/candidate-linux --macos-dir candidates/candidate-macos
+      - name: Retain complete candidate
+        id: candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: surf-ace-qualification-candidate
+          path: candidate/
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Report retained candidate identity
+        env:
+          ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}
+        run: |
+          printf 'Candidate %s, run %s attempt %s, artifact %s\n' \
+            "$PRODUCT_COMMIT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
