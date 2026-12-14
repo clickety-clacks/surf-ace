@@ -232,6 +232,8 @@ final class SurfAceResizeUITests: XCTestCase {
         let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_DELTA_GATE"].flatMap(URL.init(string:)))
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
         app.launch()
+        let sourcePage = app.staticTexts["Restored fleet content"].firstMatch
+        XCTAssertTrue(sourcePage.waitForExistence(timeout: 15))
         let sketch = app.buttons["hand.draw"].firstMatch
         XCTAssertTrue(sketch.waitForExistence(timeout: 15))
         sketch.tap()
