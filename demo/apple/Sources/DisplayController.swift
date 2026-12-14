@@ -61,6 +61,9 @@ final class DisplayController: UIViewController {
     }
 
     private func commit(_ next: DisplayState) throws {
+        if let enrollment = next.enrollment, enrollment != state.enrollment {
+            try store.recordEnrollment(enrollment, revision: next.revision, replacing: state.enrollment)
+        }
         try store.save(next)
         state = next
         localError = nil
@@ -69,14 +72,14 @@ final class DisplayController: UIViewController {
     private func restore() throws {
         var restored = try store.restore()
         if let enrollment = restored.enrollment {
-            if let ownership = try store.ownership(), ownership.enrollment == enrollment {
-                if restored.revision < ownership.revision {
+            if let ownedRevision = try store.ownershipRevision(for: enrollment) {
+                if restored.revision < ownedRevision {
                     restored.ownershipHeld = true
                     restored.clearAssignments()
                     try store.save(restored)
                     localError = "Local inventory was rolled back. Names are pending."
                 }
-            } else if restored.windows.contains(where: { $0.name != nil }) {
+            } else {
                 let location = restored.location
                 restored.move(to: nil, at: location)
                 try store.save(restored)
@@ -88,7 +91,7 @@ final class DisplayController: UIViewController {
 
     func preparePublication() throws {
         guard let enrollment = state.enrollment else { throw DemoError("Display is not enrolled") }
-        try store.reservePublication(.init(enrollment: enrollment, revision: state.revision))
+        try store.reservePublication(enrollment, revision: state.revision)
     }
 
     func saveEnrollment(_ enrollment: Enrollment, at location: URL) throws {
