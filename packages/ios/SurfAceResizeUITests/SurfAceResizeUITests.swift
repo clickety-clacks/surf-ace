@@ -121,7 +121,8 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
-    func testOutboundBackAndPDFWhileLinkIsLoading() {
+    func testOutboundBackAndPDFWhileLinkIsLoading() async throws {
+        let streamingGate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_STREAM_GATE"].flatMap(URL.init(string:)))
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
         app.launch()
         let first = app.links["Open streaming card"].firstMatch
@@ -139,6 +140,8 @@ final class SurfAceResizeUITests: XCTestCase {
 
         first.tap()
         XCTAssertTrue(streaming.waitForExistence(timeout: 15))
+        let (_, response) = try await URLSession.shared.data(from: streamingGate)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         let replaced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: streaming)
         XCTAssertEqual(XCTWaiter.wait(for: [replaced], timeout: 30), .completed)
         attachRecoveryScreenshot("PDF replaced the still-loading browser visit")
