@@ -22,6 +22,8 @@ let inventory;
 let confirmed;
 let windows;
 let nextId = 0;
+let heldUpload;
+let rollback;
 const transport = createServer((_, res) => {
     res.writeHead(200, { "content-type": "text/html", "x-frame-options": "DENY",
         "content-security-policy": "frame-ancestors 'none'" });
@@ -111,6 +113,13 @@ sockets.on("connection", client => {
             break;
         }
         case "announce":
+            if (rollback?.pending) {
+                rollback.pending = false;
+                send(client, { type: "error", id: message.id, code: "stale_inventory", message: "A newer revision was recorded",
+                    details: { acceptedRevision: rollback.revision, highestRef: rollback.highestRef,
+                        retiredRefs: [rollback.ref] } });
+                break;
+            }
             inventory = message;
             for (const release of message.releases) entries.delete(release.ref);
             windows = message.windows.map(window => ({ ...assign(window.ref, "window"),
@@ -137,7 +146,11 @@ sockets.on("connection", client => {
             assert(bytes);
             const offset = Number(message.nextOffset);
             const end = Math.min(bytes.length, offset + Number(message.bytes));
-            if (end > offset) client.send(part(message.transferId, offset, bytes.subarray(offset, end)));
+            const write = () => {
+                if (end > offset) client.send(part(message.transferId, offset, bytes.subarray(offset, end)));
+            };
+            if (heldUpload?.id === message.transferId) heldUpload.release = write;
+            else write();
             break;
         }
         case "transfer.complete":
@@ -312,6 +325,42 @@ try {
     assert.equal((await request("invoke", "stale", { action: "read", args: {} }, retired)).code, "stale_target");
     sim(["io", device, "screenshot", "proof/reuse-screen.png"]);
     event("reuse.verified", { retired, replacement: target(1), releaseRevision: closer.inventoryRevision });
+
+    const stalledId = randomUUID();
+    heldUpload = { id: stalledId };
+    outgoing.set(stalledId, pdf);
+    const firstWrite = invoke("show", { kind: "pdf", file: { transferId: stalledId, byteLength: String(pdf.length),
+        mediaType: "application/pdf", sha256: sha(pdf), name: "held.pdf" } }, "held-upload");
+    await until(() => heldUpload.release, "credit for the held upload");
+    const laterWrite = invoke("show", { kind: "url", url: http + "/ordered" }, "after-held-upload");
+    assert.equal((await status("after-held-upload")).state, "pending");
+    assert.equal((await invoke("read", {})).entryId, uploaded.entryId);
+    heldUpload.release();
+    heldUpload = null;
+    const firstReceipt = await firstWrite;
+    const laterReceipt = await laterWrite;
+    assert.equal(firstReceipt.state, "committed", JSON.stringify(firstReceipt));
+    assert.equal(laterReceipt.state, "committed", JSON.stringify(laterReceipt));
+    const afterWrites = await invoke("history", {});
+    assert.equal(afterWrites.entryId, laterReceipt.entryId);
+    assert.deepEqual(afterWrites.history.slice(-2).map(entry => entry.entryId), [firstReceipt.entryId, laterReceipt.entryId]);
+    event("fifo.verified", { first: firstReceipt.entryId, second: laterReceipt.entryId });
+
+    const previous = target(1);
+    const replacedRef = windows[0].panes[1].ref;
+    rollback = { pending: true, revision: confirmed + 5, highestRef: String(Math.max(...[...entries.keys()].map(Number))), ref: replacedRef };
+    entries.delete(replacedRef);
+    const beforeRollback = welcomeCount;
+    sim(["terminate", device, bundle]);
+    await until(() => active.readyState !== active.OPEN, "restored process socket closure");
+    launch();
+    await until(() => confirmed > rollback.revision && welcomeCount > beforeRollback, "new authoritative inventory");
+    assert.deepEqual(target(), originalTarget);
+    assert.notEqual(target(1).paneId, previous.paneId);
+    assert(Number(windows[0].panes[1].ref) > Number(rollback.highestRef));
+    assert.equal((await invoke("read", {})).entryId, laterReceipt.entryId);
+    event("rollback.verified", { refusedRef: replacedRef, newRef: windows[0].panes[1].ref,
+        acceptedRevision: rollback.revision, repairedRevision: confirmed });
 } finally {
     for (const client of sockets.clients) client.terminate();
     await stopObserver(recorder, "SIGINT");

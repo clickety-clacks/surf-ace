@@ -132,6 +132,61 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         }
     }
 
+    mutating func recoverInventory(refusal: SurfAceFleetError, binding: SurfAceFleetBinding) -> Bool {
+        guard var member = current, member.binding == binding else { return false }
+        let details = refusal.details ?? [:]
+        let authoritativeRevision = details["acceptedRevision"]?.fleetInteger
+        if let highest = details["highestRef"]?.fleetString.flatMap(UInt64.init), highest >= nextRef {
+            nextRef = highest + 1
+        }
+        if refusal.code == "stale_assignment", let ref = details["ref"]?.fleetString {
+            member.names.removeValue(forKey: ref)
+            member.releases = member.releases.map { release in
+                release.ref == ref ? SurfAceFleetRelease(ref: ref, assignment: nil) : release
+            }
+            current = member
+        } else if refusal.code == "retired_ref" || refusal.code == "stale_inventory" ||
+                    (refusal.code == "invalid_inventory" && authoritativeRevision != nil) {
+            var retired = Set(details["retiredRefs"]?.fleetArray?.compactMap(\.fleetString) ?? [])
+            if refusal.code == "retired_ref", let ref = details["ref"]?.fleetString { retired.insert(ref) }
+            for key in windows.keys.sorted() {
+                guard var window = windows[key] else { continue }
+                if retired.contains(window.ref) {
+                    var panes: [String: String] = [:]
+                    retire(window.ref)
+                    for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) {
+                        retire(previous)
+                        let next = createRef()
+                        panes[lineage] = next
+                        moveDraft(from: previous, to: next)
+                    }
+                    window = SurfAceOutboundWindow(ref: createRef(), panes: panes)
+                } else {
+                    for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) where retired.contains(previous) {
+                        retire(previous)
+                        let next = createRef()
+                        window.panes[lineage] = next
+                        moveDraft(from: previous, to: next)
+                    }
+                }
+                windows[key] = window
+            }
+            if let updated = current { member = updated }
+        } else {
+            return false
+        }
+        inventoryRevision = max(inventoryRevision, authoritativeRevision ?? inventoryRevision) + 1
+        member.ownershipPending = true
+        member.announcement = nil
+        current = member
+        return true
+    }
+
+    private mutating func moveDraft(from previous: String, to next: String) {
+        guard let draft = drawingDrafts?.removeValue(forKey: previous) else { return }
+        drawingDrafts?[next] = draft
+    }
+
     mutating func reconcileWindows(_ live: [String: SurfAceLocklessSurfaceMaterial]) {
         let before = windows
         for id in windows.keys.sorted() where live[id] == nil {
@@ -148,6 +203,13 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
                 if let ref = window.panes.removeValue(forKey: lineage) { retire(ref) }
             }
             for pane in surface.panes.values.sorted(by: { $0.paneId < $1.paneId }) {
+                let lineage = pane.paneLineageId
+                var entries = history[lineage] ?? []
+                var known = Set(entries.compactMap { $0["entryId"]?.fleetString })
+                for entry in SurfAceOutboundCommands.historyEntries(pane) {
+                    if let id = entry["entryId"]?.fleetString, known.insert(id).inserted { entries.append(entry) }
+                }
+                if !entries.isEmpty { history[lineage] = entries }
                 if window.panes[pane.paneLineageId] == nil {
                     window.panes[pane.paneLineageId] = createRef()
                 }
@@ -369,6 +431,7 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
 struct SurfAceOutboundAnnotationReference: Codable, Equatable, Sendable {
     let eventId: String
     let frameId: String
+    var delivery: String?
 }
 
 extension SurfAceFleetAssignment {

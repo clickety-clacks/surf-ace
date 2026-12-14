@@ -11,9 +11,7 @@ enum SurfAceOutboundCommands {
         var result = contentResult(pane)
         switch request.action {
         case "inspect", "history":
-            let ref = outbound.windows[surface.surfaceId]?.panes[pane.paneLineageId]
-            let entries = ref.flatMap { outbound.history[$0] } ??
-                (pane.history.back + [pane.history.visible] + pane.history.forward.reversed()).compactMap(entry)
+            let entries = outbound.history[pane.paneLineageId] ?? Self.historyEntries(pane)
             result["history"] = .array(entries.map(SurfAceLocklessJSON.object))
             if request.action == "inspect" {
                 result["inventoryRevision"] = .integer(outbound.inventoryRevision)
@@ -53,10 +51,6 @@ enum SurfAceOutboundCommands {
             let material = try content(args, file: file)
             let saved = try push(material, request: request, surface: surface, pane: pane, state: &state)
             result = contentResult(saved)
-            if let ref = outbound.windows[surface.surfaceId]?.panes[pane.paneLineageId],
-               let value = entry(saved.history.visible) {
-                outbound.history[ref, default: []].append(value)
-            }
         case "open":
             guard args["expectedInventoryRevision"]?.fleetInteger == outbound.inventoryRevision else {
                 throw try staleTopology(surface, outbound: outbound)
@@ -166,6 +160,10 @@ enum SurfAceOutboundCommands {
     static func contentResult(_ pane: SurfAceLocklessPaneMaterial) -> SurfAceFleetFields {
         ["entryId": pane.history.visible.contentId == nil ? .null : .string(pane.history.visible.historyEntryId),
          "contentRevision": .integer(contentRevision(pane))]
+    }
+
+    static func historyEntries(_ pane: SurfAceLocklessPaneMaterial) -> [SurfAceFleetFields] {
+        (pane.history.back + [pane.history.visible] + pane.history.forward.reversed()).compactMap(entry)
     }
 
     static func entry(_ value: SurfAceLocklessHistoryEntry) -> SurfAceFleetFields? {

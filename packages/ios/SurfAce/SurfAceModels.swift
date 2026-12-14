@@ -1213,6 +1213,7 @@ final class SurfAcePaneModel {
     var lastPage: (page: Int, totalPages: Int, pageText: String?)?
     var lastMeasuredSize = CGSize(width: 1, height: 1)
     var geometrySnapshot: SurfAcePaneGeometrySnapshot?
+    var coveredForPresentation = false
     var pendingFlushStrokes: [SurfAceStroke] = []
     var deliveredClosedFrameCount = 0
     var firstPendingStrokeAt: Int64?

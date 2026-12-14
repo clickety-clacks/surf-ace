@@ -114,7 +114,9 @@ final class SurfAceFleetSession {
         guard let cursor = reply.fields["cursor"] else {
             throw SurfAceFleetError("invalid_message", "Annotation acceptance has no journal cursor")
         }
-        return try cursor.fleetDecode(OutboundAnnotationCursor.self)
+        let accepted = try cursor.fleetDecode(OutboundAnnotationCursor.self)
+        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind)
+        return accepted
     }
 
     private func run() async {
@@ -241,6 +243,18 @@ final class SurfAceFleetSession {
                 }
                 if runtime.outboundInventoryRevision == confirmed { return }
                 ceiling = 1
+            } catch let refusal as SurfAceFleetError where ["stale_inventory", "retired_ref", "invalid_inventory", "stale_assignment"].contains(refusal.code) {
+                if socket === connection, !Task.isCancelled, await runtime.recoverOutboundInventory(refusal, binding: joined) {
+                    do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }
+                    ceiling = min(30, ceiling * 2)
+                    continue
+                }
+                if socket === connection, !Task.isCancelled {
+                    await runtime.holdOutboundNames()
+                    runtime.reportOutboundConnection(.disconnected, error: refusal.message)
+                    await socket.close()
+                }
+                return
             } catch where (error as? SurfAceFleetError)?.code == "service_unavailable" || error is CocoaError {
                 runtime.reportOutboundConnection(confirmed == nil ? .connecting : .connected, error: error.localizedDescription)
                 do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }

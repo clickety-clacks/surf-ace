@@ -691,6 +691,9 @@ private struct SurfAcePaneTreeView: View {
                                 y: expanded ? displayed.minY - tile.minY : 0)
                         .allowsHitTesting(poppedPaneId == nil || expanded)
                         .accessibilityHidden(poppedPaneId != nil && !expanded)
+                        .onChange(of: poppedPaneId, initial: true) { _, popout in
+                            pane.coveredForPresentation = popout != nil && popout != paneId
+                        }
                 }
             } else {
                 Color.clear
@@ -4038,10 +4041,11 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private func captureFullScreenshotBase64() -> String? {
         guard bounds.width > 1, bounds.height > 1 else { return nil }
         let renderer = UIGraphicsImageRenderer(bounds: bounds)
+        var drewHierarchy = false
         let image = renderer.image { _ in
-            drawHierarchy(in: bounds, afterScreenUpdates: true)
+            drewHierarchy = drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
-        return image.pngData()?.base64EncodedString()
+        return drewHierarchy ? image.pngData()?.base64EncodedString() : nil
     }
 
     private func standbyHTML() -> String {
