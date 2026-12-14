@@ -20,7 +20,7 @@ SIMCTL_CHILD_SURF_ACE_URL="$SERVICE_URL" xcrun simctl launch "$SIMULATOR" co.cli
 xcrun simctl terminate "$SIMULATOR" co.clicketyclacks.SurfAce
 ```
 
-Keep the requested pane's window in the foreground for capture. Use the ordinary Simulator window controls or the iPad app switcher to bring a different native scene forward. Capture describes the pane's logical viewport and the decoded PNG dimensions. For a manual run, start the unified log stream and video before changing the topology.
+Keep the requested pane's window in the foreground for capture. On iPad Simulator, swipe from the bottom edge to the middle and hold to open the app switcher, then tap the Surf Ace preview for the window you want. When the **Show All Windows** control appears, you can also tap it and choose the window there. Capture describes the pane's logical viewport and the decoded PNG dimensions. For a manual run, start the unified log stream and video before changing the topology.
 
 ```sh
 xcrun simctl spawn "$SIMULATOR" log stream --style ndjson --level info \

@@ -61,6 +61,38 @@ final class SurfAceResizeUITests: XCTestCase {
 
     @MainActor
     func testOutboundOfflineNewWindowAndDone() {
+        _ = createAndDrawInOfflineWindow()
+    }
+
+    @MainActor
+    func testOutboundOfflineNewWindowDoneAndClose() {
+        let app = createAndDrawInOfflineWindow()
+        let homeEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.998))
+        let switcherCenter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        homeEdge.press(forDuration: 0.05, thenDragTo: switcherCenter, withVelocity: .slow, thenHoldForDuration: 0.65)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let cards = springboard.otherElements.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "card:co.clicketyclacks.SurfAce:")
+        )
+        XCTAssertTrue(cards.element(boundBy: 1).waitForExistence(timeout: 10))
+        attachRecoveryScreenshot("Both SurfAce windows in the iPad app switcher")
+        let ordered = cards.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
+        guard let openingCard = ordered.first else {
+            XCTFail("The newly created SurfAce window is absent from the app switcher")
+            return
+        }
+        let newest = cards.matching(identifier: openingCard.identifier).firstMatch
+        newest.swipeUp(velocity: .fast)
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 10))
+        let previous = cards.firstMatch
+        XCTAssertTrue(previous.waitForExistence(timeout: 10))
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["Restored fleet content"].firstMatch.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Original window after discarding the offline window")
+    }
+
+    @MainActor
+    private func createAndDrawInOfflineWindow() -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
         app.launch()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15))
@@ -80,6 +112,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
         XCTAssertTrue(saved.label.contains("Saved on device"))
         attachRecoveryScreenshot("Offline Done on the newly created window")
+        return app
     }
 
     @MainActor
