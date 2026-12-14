@@ -2279,7 +2279,7 @@
           "then": {
             "properties": {
               "details": {
-                "$ref": "#/$defs/RetiredInventoryDetails"
+                "$ref": "#/$defs/RetiredRefDetails"
               }
             },
             "required": [
@@ -4101,6 +4101,30 @@
         "ref"
       ],
       "additionalProperties": false
+    },
+    "TransactionRetiredRefDetails": {
+      "description": "The announce attempted to claim a ref that its own transaction retired before rollback.",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "RetiredRefDetails": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RetiredInventoryDetails"
+        },
+        {
+          "$ref": "#/$defs/TransactionRetiredRefDetails"
+        }
+      ]
     },
     "RejectedAssignmentDetails": {
       "type": "object",

@@ -204,7 +204,9 @@ online Done and `pending` in each offline phase. Record `frameId`,
 for both offline phases. Keep the source observation and recording.
 In checkpoints mode, an executable set by `SURF_ACE_QUALIFICATION_UI` or
 context `uiDriver` can drive the ordinary UI. It receives the phase and
-context file and prints that phase's observation JSON. The unattended
+context file and prints that phase's observation JSON. Driver diagnostics
+are saved as `ui-driver.stderr.log` in the phase evidence directory,
+including when the driver exits unsuccessfully. The unattended
 release run checks content without the annotation stages.
 
 For an interactive source-build run, the same observations can be

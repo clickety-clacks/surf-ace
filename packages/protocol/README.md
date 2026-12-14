@@ -51,6 +51,13 @@ announcing it. An exact replay at the accepted revision still
 recovers the original assignment. An inventory `stale_assignment`
 identifies the rejected `ref`.
 
+For a claim of a previously retired ref, `retired_ref` carries
+`acceptedRevision`, `highestRef`, `retiredRefs` and the first rejected
+`ref`. If an announce releases a window and claims its child pane
+under a different window in the same transaction, `retired_ref`
+carries only that child `ref`. The transaction rolls back,
+so retain the last accepted inventory and its assignments.
+
 Keep the creation provenance from the restored snapshot until the
 saved fleet first reconciles it. The welcome's `highestRef` is the
 greatest reference already accepted, so advance the next reference

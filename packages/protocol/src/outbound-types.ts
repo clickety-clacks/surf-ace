@@ -886,6 +886,12 @@ export type RetiredInventoryDetails = {
   ref: string;
 };
 
+export type TransactionRetiredRefDetails = {
+  ref: string;
+};
+
+export type RetiredRefDetails = RetiredInventoryDetails | TransactionRetiredRefDetails;
+
 export type RejectedAssignmentDetails = {
   ref: string;
 };

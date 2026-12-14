@@ -77,7 +77,12 @@ def observe_ui(run, phase, context_file, context, target):
     executable = context.get("uiDriver") or os.environ.get("SURF_ACE_QUALIFICATION_UI")
     (run.directory / "drawing-target.json").write_text(json.dumps(target, indent=2) + "\n")
     if executable:
-        result = subprocess.run([executable, phase, context_file], check=True, capture_output=True, text=True)
+        stderr_path = run.directory / "ui-driver.stderr.log"
+        with stderr_path.open("wb") as stderr:
+            result = subprocess.run(
+                [executable, phase, context_file], stdout=subprocess.PIPE, stderr=stderr, text=True,
+            )
+        require(result.returncode == 0, f"{phase}: UI driver exited with status {result.returncode}. See {stderr_path}.")
         observation = json.loads(result.stdout)
     else:
         checkpoints = context.get("annotationCheckpoints")
@@ -161,7 +166,7 @@ def main():
     args = parser.parse_args()
     try:
         run_phase(args.phase, args.context.resolve())
-    except (ProofError, OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+    except (ProofError, OSError, KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
 

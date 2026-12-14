@@ -897,5 +897,57 @@
         "ref": "12"
       }
     }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "announce",
+      "id": "release-parent-claim-child",
+      "revision": 2,
+      "windows": [
+        {
+          "ref": "3",
+          "assignment": {
+            "id": "w3",
+            "generation": 3
+          },
+          "panes": [
+            {
+              "ref": "4",
+              "assignment": {
+                "id": "p4",
+                "generation": 4
+              }
+            },
+            {
+              "ref": "2",
+              "assignment": {
+                "id": "p2",
+                "generation": 2
+              }
+            }
+          ]
+        }
+      ],
+      "releases": [
+        {
+          "ref": "1",
+          "assignment": {
+            "id": "w1",
+            "generation": 1
+          }
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "release-parent-claim-child",
+      "code": "retired_ref",
+      "message": "This creation reference has been retired",
+      "details": {
+        "ref": "2"
+      }
+    }
   ]
 ]
