@@ -19,6 +19,7 @@ export type Entry = { entryId: string; provenance?: { controllerId: string; requ
 );
 export type Pane = {
   ref: string;
+  fleetRefs?: Record<string, string>;
   history: Entry[];
   index: number;
   contentRevision: number;
@@ -36,6 +37,7 @@ export type LocalWindow = {
   ref: string;
   viewId?: string;
   historicalRefs?: string[];
+  fleetRefs?: Record<string, string>;
   localNativeClose?: { paneId?: string };
   tree: Tree; topologyRevision: number; name?: string | null;
   bounds?: { x: number; y: number; width: number; height: number };
@@ -84,8 +86,7 @@ export type PresentingSession = Pick<Binding, "fleetId" | "installationId"> & { 
 export type ParkedFleet = { binding: Binding; names: WindowName[]; releases: Release[] };
 type FleetOwnership = {
   names: WindowName[];
-  offeredPanes: Record<string, string[]>;
-  lastOffer?: Inventory;
+  offeredWindows: string[];
 };
 export type State = {
   annotations: AnnotationOutboxState;
@@ -211,21 +212,18 @@ export function recordPublication(state: State, announce: Inventory) {
   if (state.binding) {
     const { fleetId } = state.binding;
     next.fleetOwnership = { ...state.fleetOwnership };
-    const ownership: FleetOwnership = structuredClone(next.fleetOwnership[fleetId] ?? { names: [], offeredPanes: {} });
-    for (const window of announce.windows) {
-      for (const pane of window.panes) {
-        const parents = ownership.offeredPanes[pane.ref] ??= [];
-        if (!parents.includes(window.ref)) parents.push(window.ref);
-      }
-    }
-    ownership.lastOffer = announce;
+    const previous = next.fleetOwnership[fleetId];
+    const ownership: FleetOwnership = {
+      names: previous?.names ?? [],
+      offeredWindows: [...new Set([...(previous?.offeredWindows ?? []), ...announce.windows.map(({ ref }) => ref)])],
+    };
     next.fleetOwnership[fleetId] = ownership;
   }
   return next;
 }
 
 export function rememberFleetAssignments(state: State, fleetId: string, windows: WindowName[]) {
-  const ownership = (state.fleetOwnership ??= {})[fleetId] ??= { names: [], offeredPanes: {} };
+  const ownership = (state.fleetOwnership ??= {})[fleetId] ??= { names: [], offeredWindows: [] };
   for (const assigned of windows) {
     const known = ownership.names.find(({ ref }) => ref === assigned.ref);
     if (!known) {
@@ -243,43 +241,42 @@ export function forgetReleasedOwnership(state: State, fleetId: string, released:
   if (!owned || !released.size) return;
   owned.names = owned.names.filter(({ ref }) => !released.has(ref));
   for (const window of owned.names) window.panes = window.panes.filter(({ ref }) => !released.has(ref));
-  for (const [ref, parents] of Object.entries(owned.offeredPanes)) {
-    const remaining = parents.filter(parent => !released.has(parent));
-    if (released.has(ref) || !remaining.length) delete owned.offeredPanes[ref];
-    else owned.offeredPanes[ref] = remaining;
-  }
+  owned.offeredWindows = owned.offeredWindows?.filter((ref) => !released.has(ref)) ?? [];
 }
 
-export function reactivationOffer(state: State, fleetId: string) {
-  const offer = state.fleetOwnership?.[fleetId]?.lastOffer;
-  if (!offer) return;
-  const history = new Set(state.windows.flatMap(({ historicalRefs }) => historicalRefs ?? []));
-  const resolvesOldSource = state.annotations.windows.some((source) =>
-    source.fleetId === fleetId && history.has(source.windowRef) &&
-    source.pending.some((record) => record.kind !== "source_gap" && record.paneAssignment === undefined &&
-      offer.windows.some((window) => window.ref === source.windowRef && window.panes.some(({ ref }) => ref === record.paneRef))));
-  if (resolvesOldSource) return offer;
-}
-
-export function reparentReturningAnnotations(state: State, fleetId: string) {
-  const offeredPanes = state.fleetOwnership?.[fleetId]?.offeredPanes ?? {};
+export function rememberFleetRefs(state: State, fleetId: string) {
   for (const window of state.windows) {
-    for (const previous of window.historicalRefs ?? []) {
-      // An offer on another fleet does not claim a pane under this fleet's old parent.
-      const freshPanes = new Set(panes(window.tree).filter(({ ref }) =>
-        !offeredPanes[ref]?.includes(previous)).map(({ ref }) => ref));
-      reparentUnsubmittedAnnotations(state.annotations, fleetId, previous, window.ref, freshPanes);
-    }
+    (window.fleetRefs ??= {})[fleetId] = window.ref;
+    for (const pane of panes(window.tree)) (pane.fleetRefs ??= {})[fleetId] = pane.ref;
   }
+}
+
+export function restoreFleetRefs(state: State, fleetId: string) {
+  for (const window of state.windows) {
+    const ref = window.fleetRefs?.[fleetId];
+    if (ref && ref !== window.ref) {
+      window.viewId ??= window.ref;
+      window.ref = ref;
+    }
+    for (const pane of panes(window.tree)) pane.ref = pane.fleetRefs?.[fleetId] ?? pane.ref;
+  }
+}
+
+export function localWindowRefs(window: LocalWindow) {
+  return new Set([window.ref, ...Object.values(window.fleetRefs ?? {}), ...(window.historicalRefs ?? [])]);
+}
+
+function queueRelease(releases: Release[], ref: string, assignment: AssignmentKey | null) {
+  if (!releases.some((item) => item.ref === ref)) releases.push({ ref, assignment });
 }
 
 function retire(names: WindowName[], releases: Release[], windowRef: string, paneRef?: string) {
   const window = names.find((entry) => entry.ref === windowRef);
   if (!paneRef) {
-    releases.push({ ref: windowRef, assignment: claim(window) });
+    queueRelease(releases, windowRef, claim(window));
     return names.filter(({ ref }) => ref !== windowRef);
   }
-  releases.push({ ref: paneRef, assignment: claim(window?.panes.find(({ ref }) => ref === paneRef)) });
+  queueRelease(releases, paneRef, claim(window?.panes.find(({ ref }) => ref === paneRef)));
   if (window) window.panes = window.panes.filter(({ ref }) => ref !== paneRef);
   return names;
 }
@@ -294,46 +291,49 @@ export function closePane(state: State, window: LocalWindow, pane: Pane) {
   window.tree = tree;
   window.topologyRevision++;
   state.names = retire(state.names, state.releases, window.ref, pane.ref);
-  for (const fleet of Object.values(state.parkedFleets)) {
-    fleet.names = retire(fleet.names, fleet.releases, window.ref, pane.ref);
+  for (const [fleetId, fleet] of Object.entries(state.parkedFleets)) {
+    const windowRef = window.fleetRefs?.[fleetId];
+    const paneRef = pane.fleetRefs?.[fleetId];
+    if (windowRef && paneRef) fleet.names = retire(fleet.names, fleet.releases, windowRef, paneRef);
   }
 }
 
 export function closeWindow(state: State, window: LocalWindow) {
   changeInventory(state);
-  finalizeWindow(state.annotations, window.ref);
-  const retireTree = (names: WindowName[], releases: Release[]) => {
-    const named = names.find(({ ref }) => ref === window.ref);
-    for (const pane of panes(window.tree)) {
-      if (!named?.panes.some(({ ref }) => ref === pane.ref) && !releases.some(({ ref }) => ref === pane.ref)) {
-        releases.push({ ref: pane.ref, assignment: null });
-      }
+  const retireTree = (names: WindowName[], releases: Release[], windowRef: string, paneRefs: string[]) => {
+    const named = names.find(({ ref }) => ref === windowRef);
+    for (const ref of paneRefs) {
+      if (!named?.panes.some((pane) => pane.ref === ref)) queueRelease(releases, ref, null);
     }
-    return retire(names, releases, window.ref);
+    return retire(names, releases, windowRef);
   };
-  const retireHistory = (fleetId: string, names: WindowName[], releases: Release[]) => {
+  const retireHistory = (fleetId: string, names: WindowName[], releases: Release[], currentRef?: string) => {
     const ownership = state.fleetOwnership?.[fleetId];
     for (const previous of window.historicalRefs ?? []) {
+      if (previous === currentRef) continue;
       const journal = state.annotations.windows.find(({ windowRef, fleetId: owner }) => windowRef === previous && owner === fleetId);
       const known = ownership?.names.find(({ ref }) => ref === previous) ?? names.find(({ ref }) => ref === previous);
-      if (!known && !journal?.pending.length && !journal?.trailingGap) continue;
+      if (!known && !ownership?.offeredWindows?.includes(previous) && !journal?.pending.length && !journal?.trailingGap) continue;
       const queued = journal?.pending.flatMap((event) => event.kind !== "source_gap" && event.paneAssignment === undefined ?
         [event.paneRef] : []) ?? [];
-      for (const ref of new Set(queued)) {
-        if (!known?.panes.some((pane) => pane.ref === ref) && !releases.some((item) => item.ref === ref)) {
-          releases.push({ ref, assignment: null });
-        }
+      for (const ref of queued) {
+        if (!known?.panes.some((pane) => pane.ref === ref)) queueRelease(releases, ref, null);
       }
-      if (!releases.some(({ ref }) => ref === previous)) releases.push({ ref: previous, assignment: claim(known) });
+      queueRelease(releases, previous, claim(known));
     }
   };
-  if (state.binding) retireHistory(state.binding.fleetId, state.names, state.releases);
-  state.names = retireTree(state.names, state.releases);
+  const leaves = panes(window.tree);
+  if (state.binding) retireHistory(state.binding.fleetId, state.names, state.releases, window.ref);
+  state.names = retireTree(state.names, state.releases, window.ref, leaves.map(({ ref }) => ref));
   for (const [fleetId, fleet] of Object.entries(state.parkedFleets)) {
-    retireHistory(fleetId, fleet.names, fleet.releases);
-    fleet.names = retireTree(fleet.names, fleet.releases);
+    const ref = window.fleetRefs?.[fleetId];
+    retireHistory(fleetId, fleet.names, fleet.releases, ref);
+    if (ref) {
+      const paneRefs = leaves.flatMap((pane) => pane.fleetRefs?.[fleetId] ? [pane.fleetRefs[fleetId]] : []);
+      fleet.names = retireTree(fleet.names, fleet.releases, ref, paneRefs);
+    }
   }
-  for (const previous of window.historicalRefs ?? []) finalizeWindow(state.annotations, previous);
+  for (const ref of localWindowRefs(window)) finalizeWindow(state.annotations, ref);
   state.windows = state.windows.filter(({ ref }) => ref !== window.ref);
 }
 
@@ -353,8 +353,12 @@ export function reserveRefs(state: State, highestRef: string) {
   const rewrite = (ref: string) => replacements.get(ref) ?? ref;
   for (const window of state.windows) {
     if (replacements.has(window.ref)) window.viewId ??= window.ref;
-    window.ref = rewrite(window.ref);
-    for (const pane of panes(window.tree)) pane.ref = rewrite(pane.ref);
+    for (const item of [window, ...panes(window.tree)]) {
+      item.ref = rewrite(item.ref);
+      if (item.fleetRefs) {
+        for (const [fleetId, ref] of Object.entries(item.fleetRefs)) item.fleetRefs[fleetId] = rewrite(ref);
+      }
+    }
   }
   for (const partition of [state, ...Object.values(state.parkedFleets)]) {
     for (const release of partition.releases) release.ref = rewrite(release.ref);
@@ -476,14 +480,14 @@ type Installation = { root: string; inode: string; state: State };
 function document({ nextRef, windows }: State): Document {
   const portable = (tree: Tree): Tree => {
     if (!("ref" in tree)) return { ...tree, children: tree.children.map(portable) };
-    const { drawings: _drawings, ...pane } = tree;
+    const { drawings: _drawings, fleetRefs: _fleetRefs, ...pane } = tree;
     if (pane.targets) pane.targets = Object.fromEntries(Object.entries(pane.targets).map(([id, target]) => {
       const { launchToken: _launchToken, detachPending: _detachPending, ...descriptor } = target;
       return [id, descriptor];
     }));
     return pane;
   };
-  return { nextRef, windows: windows.map(({ viewId: _viewId, historicalRefs: _historicalRefs, localNativeClose: _localNativeClose, tree, ...window }) => ({ ...window, tree: portable(tree) })) };
+  return { nextRef, windows: windows.map(({ viewId: _viewId, historicalRefs: _historicalRefs, fleetRefs: _fleetRefs, localNativeClose: _localNativeClose, tree, ...window }) => ({ ...window, tree: portable(tree) })) };
 }
 
 async function readJSON<T>(file: string): Promise<T | undefined> {

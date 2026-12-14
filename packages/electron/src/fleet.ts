@@ -4,8 +4,8 @@ import { setTimeout as pause } from "node:timers/promises";
 import { Bonjour, type Service } from "bonjour-service";
 import WebSocket, { type RawData } from "ws";
 import {
-  changeInventory, forgetClaims, forgetReleasedOwnership, inventory, reactivationOffer, recordPublication,
-  rememberFleetAssignments, reparentReturningAnnotations, replaceRetiredRefs, reserveRefs,
+  changeInventory, forgetClaims, forgetReleasedOwnership, inventory, localWindowRefs, recordPublication,
+  rememberFleetAssignments, rememberFleetRefs, replaceRetiredRefs, reserveRefs, restoreFleetRefs,
   type PresentingSession, type Store, type Target, type WindowName,
 } from "./model.js";
 import { Transfers } from "./transfers.js";
@@ -314,10 +314,12 @@ export class Fleet {
       if (current.binding?.fleetId === fleetId || current.selectedFleet === fleetId) return;
       const state = structuredClone(current);
       if (state.binding) {
+        rememberFleetRefs(state, state.binding.fleetId);
         state.parkedFleets[state.binding.fleetId] = {
           binding: state.binding, names: state.names, releases: state.releases,
         };
       }
+      restoreFleetRefs(state, fleetId);
       state.binding = undefined;
       state.selectedFleet = fleetId;
       state.selectedUrl = url;
@@ -344,20 +346,6 @@ export class Fleet {
     if (wantedFleet && wantedFleet !== welcome.fleetId) throw new Error("Fleet changed after discovery");
     if (prior && prior.installationId !== welcome.installationId) throw new Error("Fleet returned a different installation ID");
     connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
-    let replayed: WindowName[] | undefined;
-    const offer = parked && reactivationOffer(this.store.state, welcome.fleetId);
-    if (offer) {
-      // Resolve a possible lost allocation reply with its exact previous offer.
-      // Only today's inventory can be confirmed and presented.
-      try {
-        const assignment = await connection.ask("announce", offer);
-        if (assignment.type !== "assign" || assignment.revision !== offer.revision) throw new Error("Unexpected fleet assignment");
-        replayed = assignment.windows;
-      } catch (error) {
-        if (!(error instanceof FleetReplyError) ||
-            !["stale_inventory", "invalid_inventory", "retired_ref", "stale_assignment"].includes(error.code)) throw error;
-      }
-    }
     await this.store.order(async () => {
       if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
       const state = structuredClone(this.store.state);
@@ -368,13 +356,10 @@ export class Fleet {
       }
       const returning = state.parkedFleets[welcome.fleetId];
       if (returning && !state.binding) {
-        state.releases = returning.releases;
-        rememberFleetAssignments(state, welcome.fleetId, returning.names);
-        if (replayed) {
-          rememberFleetAssignments(state, welcome.fleetId, replayed);
-          reconcileAssignments(state.annotations, annotationAssignments(welcome.fleetId, replayed));
-        }
-        reparentReturningAnnotations(state, welcome.fleetId);
+        const releases = new Map(state.releases.map((release) => [release.ref, release]));
+        for (const release of returning.releases) releases.set(release.ref, release);
+        state.releases = [...releases.values()];
+        state.names = returning.names;
         delete state.parkedFleets[welcome.fleetId];
       }
       if (changed) {
@@ -460,7 +445,7 @@ export class Fleet {
       const state = structuredClone(current);
       const released = new Set(assignment.released?.map(({ ref }) => ref));
       state.releases = state.releases.filter(({ ref }) => !released.has(ref));
-      const historicalRefs = new Set(state.windows.flatMap((window) => window.historicalRefs ?? []));
+      const historicalRefs = new Set(state.windows.flatMap((window) => [...localWindowRefs(window)]));
       reconcileReleases(state.annotations, connection.binding!.fleetId, [...released], historicalRefs);
       forgetReleasedOwnership(state, connection.binding!.fleetId, released);
       state.confirmed = revision;
