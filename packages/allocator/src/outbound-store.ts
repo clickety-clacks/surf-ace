@@ -72,11 +72,12 @@ function publicId(kind: 'window' | 'pane', id: string): string {
   return (kind === 'window' ? 'w' : 'p') + id;
 }
 
-function matchingAssignment(row: ObjectRow | undefined, assignment: StoredAssignment | null): void {
+function matchingAssignment(row: ObjectRow | undefined, assignment: StoredAssignment | null, ref?: string): void {
   if (assignment === null) return;
   if (!row?.kind || row.object_id === null || publicId(row.kind, row.object_id) !== assignment.id ||
       Number(row.object_id) !== assignment.generation) {
-    throw new FleetError('stale_assignment', 'The saved assignment does not match this creation reference');
+    throw new FleetError('stale_assignment', 'The saved assignment does not match this creation reference',
+      ref === undefined ? undefined : { ref });
   }
 }
 
@@ -335,17 +336,33 @@ export class FleetStore {
 
   async announce(installation: string, announced: Inventory) {
     return this.ordered(async () => {
-      const saved = this.snapshot.installations.get(installation)?.inventory;
+      const state = this.snapshot.installations.get(installation)!;
+      const saved = state.inventory;
+      const recovery = () => {
+        const owned = this.snapshot.objects.get(installation);
+        const claims = announced.windows.flatMap(window => [window.ref, ...window.panes.map(pane => pane.ref)]);
+        return {
+          acceptedRevision: saved?.revision ?? null,
+          highestRef: state.highest_ref,
+          retiredRefs: claims.filter(ref => owned?.get(ref)?.retired),
+        };
+      };
       if (saved && announced.revision < saved.revision) {
-        throw new FleetError('stale_inventory', 'A newer inventory has already been accepted');
+        throw new FleetError('stale_inventory', 'A newer inventory has already been accepted', recovery());
       }
       if (saved?.revision === announced.revision) {
         if (!isDeepStrictEqual(saved, announced)) {
-          throw new FleetError('invalid_inventory', 'An accepted revision must be replayed unchanged');
+          throw new FleetError('invalid_inventory', 'An accepted revision must be replayed unchanged', recovery());
         }
         return { snapshot: this.snapshot, assignment: this.assignment(installation, announced), changed: false };
       }
       const db = this.requirePrimary();
+      const details = recovery();
+      if (details.retiredRefs.length > 0) {
+        throw new FleetError('retired_ref', 'This creation reference has been retired', {
+          ...details, ref: details.retiredRefs[0],
+        });
+      }
       const snapshot = await this.transaction(db, async client => {
         await this.applyInventory(client, installation, announced);
         return this.readSnapshot(client);
@@ -358,7 +375,7 @@ export class FleetStore {
   private async applyInventory(db: Client, installation: string, inventory: Inventory): Promise<void> {
     const prior = this.snapshot.objects.get(installation) ?? new Map<string, ObjectRow>();
     for (const release of inventory.releases) {
-      matchingAssignment(prior.get(release.ref), release.assignment);
+      matchingAssignment(prior.get(release.ref), release.assignment, release.ref);
       await db.query(
         `UPDATE outbound_objects SET retired = true, published = false
          WHERE installation_id = $1 AND NOT retired AND
@@ -385,7 +402,7 @@ export class FleetStore {
     async function claim(ref: string, kind: 'window' | 'pane', parent: string | null, expected: StoredAssignment | null) {
       const previous = byRef.get(ref);
       if (previous?.retired) throw new FleetError('retired_ref', 'This creation reference has been retired', { ref });
-      matchingAssignment(previous, expected);
+      matchingAssignment(previous, expected, ref);
       if (previous) {
         if (previous.kind !== kind) throw new FleetError('invalid_inventory', 'Creation reference changed object kind');
         if (previous.parent_id !== parent) {
