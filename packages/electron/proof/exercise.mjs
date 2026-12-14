@@ -6,10 +6,10 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
-import { createConnection, createServer as createProxy } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import electron from "electron";
+import WS, { WebSocketServer } from "ws";
 import pixelEvidence from "../../../scripts/release/png-pixel-evidence.cjs";
 
 const exec = promisify(execFile);
@@ -22,6 +22,7 @@ await mkdir(out);
 const children = new Set();
 const desktopSockets = new Set();
 let desktopProxy;
+let proxyHTTP;
 let typed = "";
 let siteLoads = 0;
 let gatedPage;
@@ -112,20 +113,38 @@ try {
   if (xdotool) electronArgs.push("--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0");
   electronArgs.push(`--user-data-dir=${profile}`);
   let partitioned = false;
-  desktopProxy = createProxy((client) => {
+  let dropAssignment;
+  proxyHTTP = createServer();
+  desktopProxy = new WebSocketServer({ server: proxyHTTP });
+  desktopProxy.on("connection", (client) => {
     desktopSockets.add(client);
-    client.on("error", () => client.destroy());
+    client.on("error", () => client.terminate());
     client.once("close", () => desktopSockets.delete(client));
     if (partitioned) return;
-    const upstream = createConnection({ host: "127.0.0.1", port: servicePort });
-    upstream.on("error", () => client.destroy());
-    client.once("close", () => upstream.destroy());
-    upstream.once("close", () => client.destroy());
-    client.pipe(upstream).pipe(client);
+    const upstream = new WS(address);
+    upstream.on("error", () => client.terminate());
+    client.once("close", () => upstream.terminate());
+    upstream.once("close", () => client.terminate());
+    const queued = [];
+    client.on("message", (data, binary) => {
+      if (upstream.readyState === WS.OPEN) upstream.send(data, { binary });
+      else queued.push([data, binary]);
+    });
+    upstream.once("open", () => {
+      for (const [data, binary] of queued) upstream.send(data, { binary });
+      queued.length = 0;
+    });
+    upstream.on("message", (data, binary) => {
+      if (!binary && dropAssignment && dropAssignment(JSON.parse(data.toString()))) {
+        client.terminate();
+      } else if (client.readyState === WS.OPEN) {
+        client.send(data, { binary });
+      }
+    });
   });
-  desktopProxy.listen(0, "127.0.0.1");
-  await once(desktopProxy, "listening");
-  const env = { ...process.env, SURF_ACE_URL: `ws://127.0.0.1:${desktopProxy.address().port}/ws` };
+  proxyHTTP.listen(0, "127.0.0.1");
+  await once(proxyHTTP, "listening");
+  const env = { ...process.env, SURF_ACE_URL: `ws://127.0.0.1:${proxyHTTP.address().port}/ws` };
   function launch(build, log) {
     return start(build ?? electron, build ? electronArgs : [...electronArgs, "."], env, log);
   }
@@ -282,7 +301,7 @@ try {
       await clickControl("Draw or save annotation", secondLabel);
       const stroke = await strokePosition();
       partitioned = true;
-      for (const socket of desktopSockets) socket.destroy();
+      for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
       await drawStroke(stroke);
       await clickControl("Draw or save annotation", secondLabel);
@@ -316,7 +335,7 @@ try {
       createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
       await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
       partitioned = false;
-      for (const socket of desktopSockets) socket.destroy();
+      for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online);
       const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
       assert.equal(delivered.entryId, loaded.entryId);
@@ -355,6 +374,42 @@ try {
         await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
         console.log("An annotation committed during primary storage loss reached the reader after recovery through the same joined socket.");
       }
+
+      const beforeClose = await localState();
+      const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      chrome.close();
+      chrome = existingChrome.socket;
+      id = await windowId();
+      const [newX, newY] = await evaluate(`(() => {const r = document.querySelector('#open').getBoundingClientRect();
+        return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()`);
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
+      await x("mousemove", "--window", id, String(newX), String(newY), "click", "1");
+      const newChrome = await debugTarget(({ id, url }) => id !== existingChrome.target.id && url.endsWith("/chrome.html"));
+      chrome.close();
+      chrome = newChrome.socket;
+      id = await until(() => x("search", "--name", "^Surf Ace$").then(({ stdout }) => stdout.trim().split("\n").at(-1)).catch(() => null), Boolean);
+      await clickControl("Draw or save annotation", "Pending name");
+      await drawStroke(await strokePosition());
+      await clickControl("Draw or save annotation", "Pending name");
+      const closedSource = await until(async () => {
+        const state = await localState();
+        const window = state.windows.find(({ ref }) => ref === beforeClose.nextRef);
+        const source = state.annotations.windows.find(({ windowRef }) => windowRef === window?.ref);
+        const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
+        return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
+      }, Boolean);
+      await clickControl("Close pane", "Pending name");
+      await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
+        [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const closed = await until(() => journal.find(({ record }) => record?.sourceEventId === closedSource.eventId), Boolean);
+      assert.equal(closed.record.source.windowId, null);
+      assert.equal(closed.record.source.paneId, null);
+      await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+      console.log("Done in a never-claimed window survived final close. Its null window and pane releases qualified the preserved frame for the public journal.");
       await stop(observer);
     } finally {
       chrome.close();
@@ -419,9 +474,20 @@ try {
     await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
     let newerReservation, newEntry;
     if (rollback === "1") {
+      let lost;
+      dropAssignment = (message) => {
+        if (message.type !== "assign" || message.windows.length !== 2) return false;
+        lost = message;
+        dropAssignment = undefined;
+        return true;
+      };
       await call("open", label);
       const current = await until(() => call("list"), (value) => value.windows?.length === 2 && value.windows.every((window) => window.online));
       newerReservation = current.windows.find((window) => window.windowId !== first.windowId);
+      const replayed = lost.windows.find((window) => window.windowId !== first.windowId);
+      assert.equal(newerReservation.windowId, replayed.windowId);
+      assert.equal(newerReservation.panes[0].paneId, replayed.panes[0].paneId);
+      await writeFile(join(out, "lost-assignment.json"), JSON.stringify({ lost, replayed: newerReservation }) + "\n");
     }
     await stop(desktop);
     await writeFile(statePath, snapshot);
@@ -434,6 +500,7 @@ try {
       .split("\n").filter((line) => line.startsWith("{") && line.endsWith("}")).map((line) => JSON.parse(line));
     if (rollback === "1") {
       const x = (...args) => exec(xdotool, args);
+      await until(async () => (await rollbackTrace()).find(({ type }) => type === "badgeTrace"), Boolean);
       const windowIds = async () => (await x("search", "--name", "^Surf Ace$").catch(() => ({ stdout: "" })))
         .stdout.trim().split("\n").filter(Boolean);
       const [restoredId] = await until(windowIds, (ids) => ids.length === 1);
@@ -452,7 +519,7 @@ try {
         return next?.tree.history.find(({ url }) => url === offlineUrl);
       }, Boolean);
       partitioned = false;
-      for (const socket of desktopSockets) socket.destroy();
+      for (const socket of desktopSockets) socket.terminate();
       const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
       assert.equal(recovered.windows[0].windowId, first.windowId);
       const replacement = recovered.windows[0].panes.find((item) => item.paneId !== pane.paneId);
@@ -482,8 +549,9 @@ try {
   if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
 } finally {
   await Promise.all([...children].map(stop));
-  for (const socket of desktopSockets) socket.destroy();
+  for (const socket of desktopSockets) socket.terminate();
   desktopProxy?.close();
+  proxyHTTP?.close();
   site.closeAllConnections();
   site.close();
 }

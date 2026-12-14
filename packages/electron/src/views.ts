@@ -184,6 +184,7 @@ export class Views {
         if (input.action === "stroke") {
           draft.pending.push(...input.strokes ?? []);
           draft.lastStroke = Date.now();
+          draft.lastFlush ||= draft.lastStroke;
           this.armDrawingFlush(input.paneRef, draft);
           return true;
         }
@@ -696,7 +697,7 @@ export class Views {
       openedAt: at, updatedAt: at, strokes: [],
       image: image.bytes.toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
     };
-    this.drawings.set(ref, { windowRef: frame.ref, frame: draft, pending: [], lastFlush: at, lastStroke: at, closing: false });
+    this.drawings.set(ref, { windowRef: frame.ref, frame: draft, pending: [], lastFlush: 0, lastStroke: at, closing: false });
     this.redraw();
     return { frameId, image: draft.image, strokes: pane.drawings?.[draft.entryId]?.frame.strokes ?? [] };
   }
