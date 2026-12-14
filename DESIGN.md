@@ -3,16 +3,18 @@
 Status: Design draft
 Depends on: `<spec-root>/clawline/specs/clawline-invariants.md`
 
-## Outbound display demonstration
+## Outbound display product · governing ruling
 
-Mike’s green-field ruling (i7097) and demonstration approval and fleet-wide
-identity ruling (i7100), 14 December 2026, establish a separate demonstration
-under [the outbound display specification](specs/outbound-display-demo.md).
-For that demonstration only, the linked specification takes precedence over
-all conflicting legacy requirements. It replaces the direct client
-listener, pairing, endpoint publication, client-local public IDs, CLI routing
-and compatibility requirements below. Existing releases retain their contract.
-Expansion beyond the demonstration requires Mike’s review.
+On 14 December 2026, after reviewing the outbound demonstration, Mike approved
+building the full product on that design (“Yeah, do it.” via Claude Duet).
+This extends his green-field ruling (i7097) and fleet-wide identity ruling
+(i7100). The [outbound product contract](specs/outbound-display-product.md)
+is normative and governs the new release. It supersedes the demonstration-only
+boundary and conflicting requirements below for discovery, admission, control,
+identity, naming, durability, annotation transport, compatibility and migration.
+The [demo specification](specs/outbound-display-demo.md) records the earlier
+milestone. Retain all nonconflicting product behavior, supported platforms,
+presentation, input, content, history, diagnostics and conformance requirements.
 
 ## 1. Purpose and Goals
 
