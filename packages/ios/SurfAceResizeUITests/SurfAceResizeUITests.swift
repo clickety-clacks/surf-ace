@@ -164,6 +164,7 @@ final class SurfAceResizeUITests: XCTestCase {
         field.tap()
         field.typeText(destination)
         XCTAssertEqual(field.value as? String, destination)
+        field.typeKey(.return, modifierFlags: [])
         app.buttons["Switch fleet…"].tap()
         let confirm = app.buttons["Switch fleet"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 15))
