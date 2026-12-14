@@ -107,13 +107,26 @@ type Status = {
 const STATUS_INTERVAL_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 10_000;
 
+class CompositorConnectionError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+  }
+}
+
+export class NativeDetachRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NativeDetachRefused";
+  }
+}
+
 function send(socketPath: string, request: object, signal: AbortSignal): Promise<CompositorControlResponse> {
   return new Promise((resolve, reject) => {
     const socket = createConnection({ path: socketPath, signal });
     socket.setEncoding("utf8");
     let buffer = "";
-    socket.once("error", reject);
-    socket.once("close", () => reject(new Error("compositor closed before sending a reply")));
+    socket.once("error", (error) => reject(new CompositorConnectionError(error.message, error)));
+    socket.once("close", () => reject(new CompositorConnectionError("compositor closed before sending a reply")));
     socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (chunk: string) => {
       buffer += chunk;
@@ -210,10 +223,16 @@ export class ApplianceBridge {
       launch_token: launchToken,
     };
     for (;;) {
-      const reply = await this.serial(() => this.request(request));
-      if (reply.ok === true) return;
-      if (reply.pending !== true) throw new Error(String(reply.error));
-      await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
+      const reply = await this.serial(() => this.request(request)).catch((error: unknown) => {
+        if (!(error instanceof CompositorConnectionError) || this.lifetime.signal.aborted) throw error;
+        return undefined;
+      });
+      if (reply?.ok === true) return;
+      if (reply?.ok === false && reply.pending !== true) {
+        throw new NativeDetachRefused(String(reply.error));
+      }
+      if (reply && reply.pending !== true) throw new Error("compositor returned no detach disposition");
+      await pause(this.retryDelay, undefined, { signal: this.lifetime.signal });
     }
   }
 

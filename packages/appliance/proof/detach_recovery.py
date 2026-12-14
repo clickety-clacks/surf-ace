@@ -97,27 +97,36 @@ def main():
     arm = fault / "arm.json"
     arm.write_text(json.dumps(second))
 
-    failed = result(cli("close", args.address, "--window"))
-    assert failed.get("state") == "failed" and failed.get("code") == "native_detach_failed", failed
-    first_try = detach_trace()
-    acknowledged = [item for item in first_try if item["acknowledged"]]
-    assert [item["binding"] for item in acknowledged] == [first, second], first_try
-    assert [item for item in first_try if item["reply_dropped"]] == [acknowledged[1]], first_try
+    original = cli("close", args.address, "--window")
+    assert original.get("state") == "pending", original
+
+    def held_retry():
+        trace = detach_trace()
+        return trace if any(item["reply_held"] for item in trace) else None
+
+    trace = until("relay did not observe successful retry after the lost acknowledgement", held_retry)
+    acknowledged = [item for item in trace if item["acknowledged"]]
+    assert [item["binding"] for item in acknowledged] == [first, second, second], trace
+    assert [item for item in trace if item["reply_dropped"]] == [acknowledged[1]], trace
+    assert acknowledged[2]["reply_held"], trace
+    lost_reply_index = trace.index(acknowledged[1])
+    assert all(item["binding"] == second for item in trace[lost_reply_index + 1:]), trace
     active_tokens = {group.get("launchToken") for group in groups() if group.get("primaryWindowId")}
     assert not active_tokens.intersection({first["launch_token"], second["launch_token"]})
     assert set(addresses(same_window())) == {args.address, second_address}
     assert not cli("native", "status", args.address).get("launchToken")
     assert cli("native", "status", second_address).get("launchToken") == second["launch_token"]
+    held = cli("status", original["requestId"])
+    assert held["requestId"] == original["requestId"] and held.get("state") == "pending", held
+    (evidence / "held-close.json").write_text(json.dumps({"original": original, "held": held, "trace": trace}, indent=2))
+    (fault / "release-retry").touch()
 
-    recovered = result(cli("close", args.address, "--window"))
-    assert recovered.get("state") == "committed", recovered
-    assert recovered["requestId"] != failed["requestId"]
-    retry = detach_trace()[len(first_try):]
-    assert retry and all(item["binding"] == second and not item["reply_dropped"] for item in retry), retry
-    assert retry[-1]["acknowledged"], retry
+    recovered = result(original)
+    assert recovered["requestId"] == original["requestId"] and recovered.get("state") == "committed", recovered
+    assert all(item["binding"] == second and not item["reply_dropped"]
+               for item in detach_trace()[lost_reply_index + 1:])
     until("the original window remained after recovery", lambda: not same_window())
-    print(json.dumps({"failedRequest": failed["requestId"], "recoveryRequest": recovered["requestId"],
-                      "reconciledBinding": second}))
+    print(json.dumps({"requestId": recovered["requestId"], "reconciledBinding": second}))
 
 
 if __name__ == "__main__":

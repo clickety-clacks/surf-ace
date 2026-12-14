@@ -15,7 +15,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { ApplianceBridge } = await import(pathToFileURL(sourcePath));
+const { ApplianceBridge, NativeDetachRefused } = await import(pathToFileURL(sourcePath));
 
 const first = new ApplianceBridge(socketPath);
 const replacement = new ApplianceBridge(socketPath);
@@ -154,7 +154,7 @@ const requested = await replacement.setNativeTarget({
   },
 });
 assert.equal(requested.phase, "pending", requested.message);
-await observe(replacement, state => state.phase === "applied" && state.nativeGroups.some(
+const attached = await observe(replacement, state => state.phase === "applied" && state.nativeGroups.some(
   group => group.launchToken === token && group.primaryWindowId != null && group.acceptedSecondaryCount > 0,
 ));
 await activate("native-focus");
@@ -164,7 +164,10 @@ await activate("a-under-native");
 await observe(replacement, state => state.phase === "pending");
 await activate("b-after-native");
 await observe(replacement, state => state.phase === "applied");
-await assert.rejects(replacement.releaseNativeTarget(surfaceId, "8", "future-token"), /superseded/);
+await assert.rejects(replacement.releaseNativeTarget(surfaceId, "8", "future-token"),
+  (error) => error instanceof NativeDetachRefused && /superseded/.test(error.message));
+const nativePaneId = attached.nativeGroups.find((group) => group.launchToken === token).paneId;
+await writeFile(join(output, "arm.json"), JSON.stringify({ pane_id: nativePaneId, launch_token: token }));
 await replacement.releaseNativeTarget(surfaceId, "8", token);
 await replacement.releaseNativeTarget(surfaceId, "8", token);
 await replacement.applyPresentation({

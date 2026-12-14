@@ -5,6 +5,7 @@ import json
 import socket
 import socketserver
 import threading
+import time
 from pathlib import Path
 
 
@@ -46,7 +47,9 @@ class CaptureRelay(socketserver.ThreadingUnixStreamServer):
             except FileNotFoundError:
                 armed = {}
             binding = {"pane_id": request["pane_id"], "launch_token": request["launch_token"]}
-            drop = not self.dropped_detach and binding == armed and response.get("ok") is True
+            matches = binding == armed and response.get("ok") is True
+            drop = matches and not self.dropped_detach
+            held = matches and self.dropped_detach and not (self.detach_fault / "release-retry").exists()
             with (self.detach_fault / "detach.jsonl").open("a") as trace:
                 trace.write(json.dumps({
                     "binding": binding,
@@ -54,10 +57,14 @@ class CaptureRelay(socketserver.ThreadingUnixStreamServer):
                     "pending": response.get("pending") is True,
                     "error": response.get("error"),
                     "reply_dropped": drop,
+                    "reply_held": held,
                 }) + "\n")
             if drop:
                 self.dropped_detach = True
-            return drop
+        if held:
+            while not (self.detach_fault / "release-retry").exists():
+                time.sleep(0.05)
+        return drop
 
 
 class CaptureRequest(socketserver.StreamRequestHandler):
