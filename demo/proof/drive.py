@@ -166,6 +166,40 @@ def show(run, agent, pane, url):
     return result["entryId"]
 
 
+def concurrent_shows(run, address):
+    def push(agent, url):
+        receipt = run.cli(agent, "show", address, url, failure=True)
+        if receipt.get("state") in ("pending", "unknown"):
+            receipt = run.reconcile(agent, receipt["requestId"])
+        return receipt
+
+    urls = [run.marker(f"{address} agent {agent}") for agent in ("a", "b")]
+    receipts = concurrent(
+        lambda: push("a", urls[0]),
+        lambda: push("b", urls[1]),
+    )
+    ids = [receipt.get("entryId") for receipt in receipts]
+    require(all(ids) and ids[0] != ids[1], "concurrent shows must return distinct entry IDs")
+    writes = {(receipt["entryId"], url): receipt for receipt, url in zip(receipts, urls)}
+
+    current = run.cli("a", "inspect", address)
+    history = current["history"]
+    tail = [(entry["entryId"], entry.get("url")) for entry in history[-2:]]
+    require(set(tail) == writes.keys() and current["entryId"] == tail[-1][0],
+            "concurrent shows must end history in commit order with the last entry current")
+    for entry_id, url in tail:
+        require(sum(entry["entryId"] == entry_id for entry in history) == 1
+                and sum(entry.get("url") == url for entry in history) == 1,
+                "concurrent show IDs and URLs must occur exactly once in history")
+
+    earlier, latest = (writes[entry] for entry in tail)
+    completed = ("committed", "loaded", "displayed")
+    require(earlier.get("state") in (*completed, "superseded")
+            and latest.get("state") in completed,
+            f"unexpected concurrent show presentation states: {earlier}, {latest}")
+    return tail
+
+
 def scenario(run, args):
     baseline = wait_for(run.list, lambda value: len(online_by_owner(value)) >= args.displays)
     owners = online_by_owner(baseline)
@@ -218,19 +252,7 @@ def scenario(run, args):
 
     first_pane = next(iter(all_panes.values()))
     address = first_pane["address"]
-    urls = [run.marker(f"{address} agent {agent}") for agent in ("a", "b")]
-    entries = concurrent(
-        lambda: show(run, "a", address, urls[0]),
-        lambda: show(run, "b", address, urls[1]),
-    )
-    current = run.cli("a", "inspect", address)
-    tail = current["history"][-2:]
-    require({entry["entryId"] for entry in tail} == set(entries)
-            and current["entryId"] == tail[-1]["entryId"],
-            "simultaneous agent writes were lost or reordered against the current entry")
-    expected[first_pane["paneId"]].extend(
-        (entry["entryId"], urls[entries.index(entry["entryId"])]) for entry in tail
-    )
+    expected[first_pane["paneId"]].extend(concurrent_shows(run, address))
 
     for identity, pane in all_panes.items():
         actual = run.cli("a", "inspect", pane["address"])
