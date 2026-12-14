@@ -164,10 +164,15 @@ pub fn run(
             } else {
                 json!({"type":"annotation.gap.ack","consumerId":input.consumer,"leaseId":lease,"gapId":input.gap})
             };
-            output(expect_type(
-                connection.exchange(request)?,
-                "annotation.acked",
-            )?)?;
+            let reply = expect_type(connection.exchange(request)?, "annotation.acked")?;
+            matching_consumer(&reply, input.consumer)?;
+            if reply.get("gapId") != input.gap.map(Value::from).as_ref() {
+                return Err(protocol("Acknowledgement does not match the requested gap"));
+            }
+            if printable_cursor(&reply["ackCursor"]).is_none() {
+                return Err(protocol("Acknowledgement omitted its cursor"));
+            }
+            output(reply)?;
             Ok(None)
         }
         "retire" => {
@@ -177,13 +182,15 @@ pub fn run(
             } else {
                 cursor(expected, true)?
             };
-            output(expect_type(
+            let reply = expect_type(
                 connection.exchange(json!({
                     "type":"annotation.retire","consumerId":input.consumer,
                     "expectedAckCursor":expected,"discardUnacknowledged":true,
                 }))?,
                 "annotation.retired",
-            )?)?;
+            )?;
+            matching_consumer(&reply, input.consumer)?;
+            output(reply)?;
             Ok(None)
         }
         _ => {
@@ -194,12 +201,11 @@ pub fn run(
             }
             let mut reply = expect_type(connection.exchange(request)?, "annotation.watching")?;
             loop {
-                let lease = reply["leaseId"]
-                    .as_str()
-                    .ok_or_else(|| protocol("Subscription omitted leaseId"))?;
+                matching_consumer(&reply, input.consumer)?;
+                let lease = required_id(&reply, "leaseId")?.to_owned();
                 state::save_json(&path, &lease).map_err(local)?;
                 output(reply)?;
-                match stream(state, &mut connection) {
+                match stream(state, &mut connection, input.consumer, &lease) {
                     Ok(()) => return Ok(None),
                     Err(error) if interrupted(&error) => {}
                     Err(error) => return Err(error),
@@ -253,9 +259,34 @@ fn interrupted(error: &Value) -> bool {
     )
 }
 
-fn stream(state: &State, connection: &mut Connection) -> Result<()> {
+fn required_id<'a>(event: &'a Value, key: &str) -> Result<&'a str> {
+    event[key]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| protocol(format!("Annotation message omitted {key}")))
+}
+
+fn matching_consumer(event: &Value, consumer: &str) -> Result<()> {
+    if event["consumerId"] == consumer {
+        Ok(())
+    } else {
+        Err(protocol(
+            "Annotation response belongs to a different consumer",
+        ))
+    }
+}
+
+fn stream(state: &State, connection: &mut Connection, consumer: &str, lease: &str) -> Result<()> {
     loop {
         let mut event = connection.event()?;
+        if event["type"] == "error" {
+            return Err(event);
+        }
+        matching_consumer(&event, consumer)?;
+        required_id(&event, "eventId")?;
+        if required_id(&event, "leaseId")? != lease {
+            return Err(protocol("Annotation event belongs to a different lease"));
+        }
         match event["type"].as_str() {
             Some("annotation.record") => {
                 if let Some(image) = event["record"]["frame"]
@@ -269,12 +300,14 @@ fn stream(state: &State, connection: &mut Connection) -> Result<()> {
                 }
                 output(event)?;
             }
-            Some("annotation.history_gap") => output(event)?,
+            Some("annotation.history_gap") => {
+                required_id(&event, "gapId")?;
+                output(event)?;
+            }
             Some("annotation.lease_replaced" | "annotation.consumer_retired") => {
                 output(event)?;
                 return Ok(());
             }
-            Some("error") => return Err(event),
             _ => return Err(protocol("Unexpected annotation message")),
         }
     }

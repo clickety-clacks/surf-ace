@@ -30,7 +30,12 @@ Read the returned `state`. `pending` means the action is still in progress.
 entry, and `displayed` confirms presentation was observed. An `unknown`
 operation may have committed. Use its `requestId` with `status` before
 taking another action. Run `surf-ace requests` to find saved request IDs
-if the caller stopped before printing a result. After an explicit
+if the caller stopped before printing a result. Match the original pane
+and the show input before checking status. A URL show reports its origin
+and the SHA-256 of the exact submitted URL, with credential-bearing URL
+parts omitted from the output. For example, compare `printf '%s' "$URL" |
+sha256sum` on Linux or `printf '%s' "$URL" | shasum -a 256` on macOS. A file
+show reports its saved content SHA-256 and byte length. After an explicit
 `not_committed` result, `surf-ace retry REQUEST_ID` rechecks the original
 request before replay. It retains the original target and ID.
 
@@ -51,7 +56,9 @@ Watch establishes a durable consumer. Resume uses its acknowledged position
 and replaces its lease. Both stream newline-delimited JSON. Keep the emitted
 `cursor`, its command-ready `cursorText`, and the original source key when processing an event. Save your work
 before acknowledging its exact cursor. Receiving a record does not
-acknowledge it. A reported history gap has its own `gapId`; use
+acknowledge it. If an acknowledgement loses its reply, resume the same
+consumer and check `ackCursor` before sending another acknowledgement.
+A reported history gap has its own `gapId`; use
 `annotations ack --consumer-id NAME --gap-id ID` only after accounting for
 the missing range. A received drawing image is saved to its reported
 `imagePath` after verifying it. A source-gap record is a journal event and uses its

@@ -7,7 +7,7 @@ use std::{
     collections::{HashSet, VecDeque},
     env,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufReader, Read, Write},
     net::TcpStream,
     path::Path,
 };
@@ -248,27 +248,34 @@ impl Connection {
         Ok(())
     }
 
-    pub fn upload(&mut self, exchange: &str, blob: &Blob, path: &Path) -> Result<()> {
+    pub fn upload(
+        &mut self,
+        exchange: &str,
+        request: &state::Request,
+        blob: &Blob,
+        path: &Path,
+    ) -> Result<Option<Value>> {
         let length = decimal(&blob.byte_length)?;
         let transfer = blob.transfer_id.to_string();
         let mut file = File::open(path).map_err(local)?;
         let mut offset = 0;
         let mut part = vec![0; PART_SIZE + 24];
         part[..16].copy_from_slice(blob.transfer_id.as_bytes());
+        let request_id = request.id.to_string();
+        let upload_control = |message: &Value| {
+            message["transferId"] == transfer
+                || (message["id"] == exchange
+                    && (message["type"] != "result"
+                        || message["state"] != "pending"
+                        || message["controllerId"] != request.controller_id
+                        || message["requestId"] != request_id))
+        };
         loop {
-            let index = self.inbox.iter().position(|message| {
-                message["transferId"] == transfer
-                    || (message["id"] == exchange && message["type"] == "error")
-            });
+            let index = self.inbox.iter().position(&upload_control);
             let flow = match index.and_then(|index| self.inbox.remove(index)) {
                 Some(message) => message,
                 None => match self.receive()? {
-                    Input::Text(message)
-                        if message["transferId"] == transfer
-                            || (message["id"] == exchange && message["type"] == "error") =>
-                    {
-                        message
-                    }
+                    Input::Text(message) if upload_control(&message) => message,
                     Input::Text(message) => {
                         self.inbox.push_back(message);
                         continue;
@@ -278,10 +285,18 @@ impl Connection {
             };
             match flow["type"].as_str() {
                 Some("error" | "transfer.abort") => return Err(flow),
+                Some("result")
+                    if matches!(
+                        flow["state"].as_str(),
+                        Some("failed" | "superseded" | "not_committed")
+                    ) =>
+                {
+                    return Ok(Some(flow));
+                }
                 Some("transfer.complete")
                     if offset == length && decimal_field(&flow, "byteLength")? == length =>
                 {
-                    return Ok(())
+                    return Ok(None);
                 }
                 Some("transfer.ready") if decimal_field(&flow, "nextOffset")? == offset => {
                     let credit = decimal_field(&flow, "bytes")?.min(length - offset);
@@ -296,9 +311,11 @@ impl Connection {
                         offset += count as u64;
                         self.yield_to_control()?;
                         if self.inbox.iter().any(|message| {
-                            (message["transferId"] == transfer
-                                && message["type"] == "transfer.abort")
-                                || (message["id"] == exchange && message["type"] == "error")
+                            upload_control(message)
+                                && matches!(
+                                    message["type"].as_str(),
+                                    Some("error" | "result" | "transfer.abort")
+                                )
                         }) {
                             break;
                         }
@@ -318,7 +335,6 @@ impl Connection {
         let length = decimal(&blob.byte_length)?;
         let mut file = state::temporary(path).map_err(local)?;
         let mut digest = Sha256::new();
-        let mut png_header = Vec::new();
         let mut offset = 0;
         loop {
             let credit = (length - offset).min(PART_SIZE as u64);
@@ -337,10 +353,6 @@ impl Connection {
                         {
                             return Err(protocol("Invalid binary transfer part"));
                         }
-                        if geometry.is_some() && png_header.len() < 24 {
-                            let count = (24 - png_header.len()).min(part.len() - 24);
-                            png_header.extend_from_slice(&part[24..24 + count]);
-                        }
                         file.write_all(&part[24..]).map_err(local)?;
                         digest.update(&part[24..]);
                         offset += (part.len() - 24) as u64;
@@ -358,21 +370,14 @@ impl Connection {
                 break;
             }
         }
-        let integrity_error = if format!("{:x}", digest.finalize()) != blob.sha256 {
-            Some("Transfer SHA-256 mismatch")
-        } else if geometry.is_some_and(|(width, height)| {
-            let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-            let width = u32::try_from(width).unwrap_or(0);
-            let height = u32::try_from(height).unwrap_or(0);
-            header.extend_from_slice(&width.to_be_bytes());
-            header.extend_from_slice(&height.to_be_bytes());
-            width == 0 || height == 0 || png_header != header
-        }) {
-            Some("PNG geometry does not match the capture receipt")
+        let integrity = if format!("{:x}", digest.finalize()) != blob.sha256 {
+            Err("Transfer SHA-256 mismatch".to_owned())
+        } else if let Some(geometry) = geometry {
+            verify_png(file.path(), geometry)
         } else {
-            None
+            Ok(())
         };
-        if let Some(message) = integrity_error {
+        if let Err(message) = integrity {
             let _ = self.send_json(json!({
                 "type":"transfer.abort","transferId":blob.transfer_id,
                 "code":"transfer_integrity","message":message,
@@ -384,6 +389,23 @@ impl Connection {
         let _ = self.send_json(json!({"type":"transfer.complete","transferId":blob.transfer_id,"byteLength":blob.byte_length}));
         Ok(())
     }
+}
+
+fn verify_png(path: &Path, (width, height): (u64, u64)) -> std::result::Result<(), String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let mut decoder = png::Decoder::new(BufReader::new(file));
+    decoder.set_limits(png::Limits { bytes: usize::MAX });
+    let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
+    let info = reader.info();
+    if (u64::from(info.width), u64::from(info.height)) != (width, height) {
+        return Err("PNG geometry does not match the capture receipt".into());
+    }
+    while reader
+        .next_row()
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {}
+    reader.finish().map_err(|error| error.to_string())
 }
 
 impl Drop for Connection {

@@ -35,7 +35,12 @@ fn request_message(request: &Request, action: Option<&Value>) -> Value {
 }
 
 fn receipt(connection: &mut Connection, request: &Request, exchange: &str) -> Result<Value> {
-    let mut result = expect_type(connection.reply(exchange)?, "result")?;
+    let result = connection.reply(exchange)?;
+    finish_receipt(connection, request, result)
+}
+
+fn finish_receipt(connection: &mut Connection, request: &Request, result: Value) -> Result<Value> {
+    let mut result = expect_type(result, "result")?;
     if result["controllerId"] != request.controller_id
         || result["requestId"] != request.id.to_string()
         || result["state"].as_str().is_none()
@@ -44,6 +49,15 @@ fn receipt(connection: &mut Connection, request: &Request, exchange: &str) -> Re
     }
     if let Some(path) = &request.capture_path {
         if let Some(descriptor) = result.get("png") {
+            if result["state"] != "displayed"
+                || result.get("entryId").is_none()
+                || result.get("entryId") != request.args.get("entryId")
+                || result["presentationRevision"].as_u64().unwrap_or(0) == 0
+            {
+                return Err(protocol(
+                    "Capture receipt does not identify the requested completed presentation",
+                ));
+            }
             let blob = Blob::read(descriptor)?;
             let geometry = result["width"]
                 .as_u64()
@@ -97,7 +111,11 @@ fn dispatch(
         let exchange =
             connection.send_request(request_message(request, (!status_only).then_some(&args)))?;
         if let Some(blob) = upload {
-            connection.upload(&exchange, &blob, &state.spool_path(request.id))?;
+            if let Some(terminal) =
+                connection.upload(&exchange, request, &blob, &state.spool_path(request.id))?
+            {
+                return finish_receipt(connection, request, terminal);
+            }
         }
         receipt(connection, request, &exchange)
     })();
@@ -249,9 +267,8 @@ fn run(options: Options, command: Command) -> Result<Option<Value>> {
             .map(|id| state.request(id).map_err(local))
             .collect::<Result<Vec<_>>>()?;
         return Ok(Some(
-            json!({"v":1,"type":"requests","requests":requests.iter().flatten().map(|request| json!({
-            "requestId":request.id,"target":request.target,"action":request.action,"out":request.capture_path,
-        })).collect::<Vec<_>>()}),
+            json!({"v":1,"type":"requests","requests":requests.iter().flatten()
+                    .map(Request::summary).collect::<Vec<_>>()}),
         ));
     }
     let controller = state.controller().map_err(local)?;

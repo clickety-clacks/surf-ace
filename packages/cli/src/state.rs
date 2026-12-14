@@ -1,7 +1,7 @@
 use crate::wire::Blob;
 use fs2::FileExt;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
@@ -31,6 +31,44 @@ pub struct Request {
     pub action: String,
     pub args: Value,
     pub capture_path: Option<PathBuf>,
+}
+
+impl Request {
+    pub fn summary(&self) -> Value {
+        let mut summary = json!({
+            "requestId":self.id,"target":self.target,"action":self.action,"out":self.capture_path,
+        });
+        if self.action == "show" {
+            let kind = self.args["kind"].clone();
+            if let Some(url) = self.args["url"].as_str() {
+                summary["input"] = json!({
+                    "kind":kind,"origin":url_origin(url),
+                    "urlSha256":format!("{:x}", Sha256::digest(url.as_bytes())),
+                });
+            } else if let Some(file) = self.args.get("file") {
+                summary["input"] = json!({
+                    "kind":kind,"sha256":file["sha256"],"byteLength":file["byteLength"],
+                    "mediaType":file["mediaType"],
+                });
+            }
+        }
+        summary
+    }
+}
+
+fn url_origin(url: &str) -> Option<String> {
+    let (scheme, location) = url.split_once("://")?;
+    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    let authority = location
+        .split(['/', '?', '#'])
+        .next()?
+        .rsplit('@')
+        .next()?
+        .parse::<tungstenite::http::uri::Authority>()
+        .ok()?;
+    Some(format!("{scheme}://{authority}"))
 }
 
 #[derive(Deserialize, Serialize)]
