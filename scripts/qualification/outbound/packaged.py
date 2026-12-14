@@ -101,8 +101,9 @@ def run_phase(phase, file):
     context = json.loads(file.read_text())
     evidence = Path(context["evidenceDir"]).resolve()
     baseline = Path(context.get("baseline", evidence / "outbound-baseline.json")).resolve()
-    with_annotations = (context.get("annotationMode") == "checkpoints" or context.get("uiDriver")
-                        or os.environ.get("SURF_ACE_QUALIFICATION_UI"))
+    mode = context.get("annotationMode", "unattended")
+    require(mode in ("unattended", "checkpoints"), f"unknown annotationMode: {mode}")
+    with_annotations = mode == "checkpoints"
     args = SimpleNamespace(
         cli=Path(context["cli"]), state_root=Path(context["cliState"]), service=context["serviceUrl"],
         evidence=evidence / f"outbound-{phase}", site=None, review_screens=bool(with_annotations),
@@ -135,9 +136,11 @@ def run_phase(phase, file):
         run.manual = False
         if not with_annotations:
             args.stage = "observe"
-        qualify(run, args)
+        observation = context.get("observation")
+        qualify(run, args, Path(observation).resolve() if observation else None)
         return
 
+    require(with_annotations, f"{phase} requires annotationMode checkpoints")
     prior = json.loads(baseline.read_text())
     observed = observe_ui(run, phase, file, context, prior["drawingTarget"])
     frozen = {key: observed[key] for key in

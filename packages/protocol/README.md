@@ -48,8 +48,8 @@ assignments. Withdraw uncertain badges, retain local content and use
 new private references above `highestRef` for the terminal claims.
 Persist the corrected snapshot above `acceptedRevision` before
 announcing it. An exact replay at the accepted revision still
-recovers the original assignment. `stale_assignment` identifies the
-rejected `ref`.
+recovers the original assignment. An inventory `stale_assignment`
+identifies the rejected `ref`.
 
 The existing TypeScript package exposes the generated definitions and the
 binary codec at `@surf-ace/protocol/outbound`. After editing the schema run

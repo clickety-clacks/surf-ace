@@ -478,7 +478,7 @@ def resume_journal(run, baseline):
         check_frame(new_a, baseline["offline"])
 
 
-def qualify(run, args):
+def qualify(run, args, observation_path=None):
     if args.stage == "seed":
         scenario(run, args)
         baseline = read_display_state(run)
@@ -498,7 +498,9 @@ def qualify(run, args):
         observed = read_display_state(run, baseline.get("deterministic"))
         require(all(baseline[key] == observed[key] for key in ("fleetId", "windows", "views")),
                 "the upgraded display differs in fleet, layout, history, content or capture geometry")
-        (run.directory / "observation.json").write_text(json.dumps(observed, indent=2) + "\n")
+        path = observation_path or run.directory / "observation.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(observed, indent=2) + "\n")
         print("Verified fleet, assignments, layout, content, history and capture before new writes.")
     if args.stage in ("resume", "verify-upgrade"):
         require("annotation" in baseline, "seed must include observed annotation checkpoints")
