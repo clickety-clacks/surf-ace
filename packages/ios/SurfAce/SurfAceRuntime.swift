@@ -1392,6 +1392,7 @@ final class SurfAceRuntime {
             // Publish a new visible revision, but never reload for receipt/label updates.
             if visibleEntryChanged {
                 pane.bridge?.render(entry: renderableEntry(nextEntry), restoreViewport: nil)
+                if committedOutboundState?.outbound != nil { restorePaneDrawing(surfaceId: surface.surfaceId, pane: pane) }
             }
         }
         surface.panesById = surface.panesById.filter { projectedPaneIds.contains($0.key) }
@@ -6764,7 +6765,7 @@ extension SurfAceRuntime {
         }
     }
 
-    func selectOutboundFleet(_ fleet: String) async throws {
+    func selectOutboundFleet(_ fleet: String, deliberately: Bool) async throws {
         if outboundOwnershipReadFailed {
             try await restoreOutboundOwnership()
             outboundOwnershipReadFailed = false
@@ -6775,7 +6776,12 @@ extension SurfAceRuntime {
         outboundForceUnname = true
         await updateOutboundPresentation()
         do {
-            try await adapter.outboundEdit { state in state.outbound?.select(fleet) }
+            try await adapter.outboundEdit { state in
+                if let saved = state.outbound?.selectedFleet, saved != fleet, !deliberately {
+                    throw SurfAceFleetError("fleet_mismatch", "The saved fleet is still selected")
+                }
+                state.outbound?.select(fleet)
+            }
         } catch {
             outboundForceUnname = false
             await updateOutboundPresentation()
@@ -6787,7 +6793,9 @@ extension SurfAceRuntime {
         let adapter = try ensureLocklessAdapter()
         let ownership = outboundOwnership
         try await adapter.outboundEdit { state in
-            var outbound = state.outbound ?? SurfAceOutboundState()
+            guard var outbound = state.outbound, outbound.selectedFleet == binding.fleetId else {
+                throw SurfAceFleetError("fleet_mismatch", "The fleet selection changed during enrollment")
+            }
             outbound.enroll(binding, at: location, highestRef: highestRef)
             try outbound.editAnnotations { $0.bindFirstFleet(binding.fleetId) }
             if let member = outbound.current {
@@ -6799,12 +6807,14 @@ extension SurfAceRuntime {
         await updateOutboundPresentation()
     }
 
-    func outboundAnnouncement() async throws -> SurfAceFleetInventory {
+    func outboundAnnouncement(for binding: SurfAceFleetBinding) async throws -> SurfAceFleetInventory {
         let adapter = try ensureLocklessAdapter()
         let ownership = outboundOwnership
         await updateOutboundPresentation()
         return try await adapter.outboundEdit { state in
-            guard var outbound = state.outbound else { throw SurfAceFleetError("offline", "Display is restoring") }
+            guard var outbound = state.outbound, outbound.current?.binding == binding else {
+                throw SurfAceFleetError("fleet_mismatch", "The inventory belongs to another enrollment")
+            }
             let inventory = try outbound.announcement()
             if let member = outbound.current {
                 try ownership.write(SurfAceOutboundOwnership(member: member, state: outbound))
@@ -6814,9 +6824,14 @@ extension SurfAceRuntime {
         }
     }
 
-    func applyOutboundAssignment(_ reply: SurfAceFleetAssignmentReply) async throws {
+    func applyOutboundAssignment(_ reply: SurfAceFleetAssignmentReply, binding: SurfAceFleetBinding) async throws {
         let adapter = try ensureLocklessAdapter()
-        try await adapter.outboundEdit { state in try state.outbound?.apply(reply) }
+        try await adapter.outboundEdit { state in
+            guard state.outbound?.current?.binding == binding else {
+                throw SurfAceFleetError("fleet_mismatch", "The assignment belongs to another enrollment")
+            }
+            try state.outbound?.apply(reply)
+        }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
         await updateOutboundPresentation()
     }
@@ -6834,10 +6849,12 @@ extension SurfAceRuntime {
         await updateOutboundPresentation()
     }
 
-    func confirmOutboundInventory(_ revision: Int64) async throws {
+    func confirmOutboundInventory(_ revision: Int64, binding: SurfAceFleetBinding) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in
-            guard var outbound = state.outbound, var member = outbound.current else { return }
+            guard var outbound = state.outbound, var member = outbound.current, member.binding == binding else {
+                throw SurfAceFleetError("fleet_mismatch", "The confirmation belongs to another enrollment")
+            }
             member.confirmedRevision = max(member.confirmedRevision ?? revision, revision)
             outbound.current = member
             try outbound.reconcileAnnotationAssignments(revision)

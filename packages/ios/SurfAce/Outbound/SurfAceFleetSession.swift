@@ -167,7 +167,7 @@ final class SurfAceFleetSession {
 
     private func join(_ location: URL, fleet: String) async throws {
         guard let runtime else { throw CancellationError() }
-        try await runtime.selectOutboundFleet(fleet)
+        try await runtime.selectOutboundFleet(fleet, deliberately: requestedFleet?.1 == fleet)
         try Task.checkCancellation()
         let saved = runtime.outboundBinding
         let socket = SurfAceFleetConnection(location: location)
@@ -202,10 +202,11 @@ final class SurfAceFleetSession {
         defer {
             if socket === connection { publisher = nil }
         }
+        guard let joined = binding else { return }
         var ceiling: Double = 1
         while socket === connection, !Task.isCancelled, let runtime {
             do {
-                let inventory = try await runtime.outboundAnnouncement()
+                let inventory = try await runtime.outboundAnnouncement(for: joined)
                 let fields = try SurfAceLocklessJSON.fleetEncode(inventory).fleetObject ?? [:]
                 // Use the exact exchange ID at the socket send and for the received assignment trace.
                 let reply = try await socket.exchange("announce", fields: fields) { [binding, sessionId] message in
@@ -217,7 +218,8 @@ final class SurfAceFleetSession {
                 guard result.revision == inventory.revision else {
                     throw SurfAceFleetError("invalid_message", "Fleet assigned a different inventory revision")
                 }
-                try await runtime.applyOutboundAssignment(result)
+                guard socket === connection, !Task.isCancelled else { return }
+                try await runtime.applyOutboundAssignment(result, binding: joined)
                 guard socket === connection, !Task.isCancelled else { return }
                 if runtime.outboundInventoryRevision != result.revision { continue }
                 let acknowledgement = try await socket.exchange("confirm", fields: ["revision": .integer(result.revision)])
@@ -225,7 +227,9 @@ final class SurfAceFleetSession {
                 guard acknowledgement.fields["revision"]?.fleetInteger == result.revision else {
                     throw SurfAceFleetError("invalid_message", "Fleet confirmed a different inventory revision")
                 }
-                try await runtime.confirmOutboundInventory(result.revision)
+                guard socket === connection, !Task.isCancelled else { return }
+                try await runtime.confirmOutboundInventory(result.revision, binding: joined)
+                guard socket === connection, !Task.isCancelled else { return }
                 confirmed = result.revision
                 runtime.reportOutboundConnection(.connected, error: nil)
                 if let sessionId, let binding {
@@ -242,7 +246,7 @@ final class SurfAceFleetSession {
                 do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }
                 ceiling = min(30, ceiling * 2)
             } catch {
-                if !Task.isCancelled {
+                if socket === connection, !Task.isCancelled {
                     if let refusal = error as? SurfAceFleetError,
                        ["stale_inventory", "retired_ref", "unknown_installation"].contains(refusal.code) {
                         await runtime.holdOutboundNames()
