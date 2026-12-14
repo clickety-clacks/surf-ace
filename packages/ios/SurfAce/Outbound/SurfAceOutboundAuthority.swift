@@ -261,13 +261,16 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         drawingDrafts?[next] = draft
     }
 
-    mutating func reconcileWindows(_ live: [String: SurfAceLocklessSurfaceMaterial]) {
+    mutating func reconcileWindows(_ live: [String: SurfAceLocklessSurfaceMaterial]) throws {
         let before = windows
         for id in windows.keys.sorted() where live[id] == nil {
             guard let removed = windows.removeValue(forKey: id) else { continue }
             // Explicit terminal refs also cover sources that closed before their first claim.
             for pane in removed.panes.values.sorted() { retire(pane) }
             retire(removed.ref)
+            if annotationMaterial != nil {
+                try editAnnotations { $0.finalizeWindow(windowRef: removed.ref) }
+            }
         }
         for id in live.keys.sorted() {
             guard let surface = live[id] else { continue }

@@ -58,7 +58,7 @@ enum SurfAceOutboundCommands {
             let operation = try SurfAceLocklessTopologyOperations.surfaceWindowOpen(
                 state: &state, expectedSurfaceSetRevision: state.surfaceSetRevision
             )
-            outbound.reconcileWindows(state.liveSurfaces)
+            try outbound.reconcileWindows(state.liveSurfaces)
             result = topologyResult(operation.surface, outbound: outbound)
         case "split":
             try expectTopology(args, surface: surface, outbound: outbound)
@@ -69,7 +69,7 @@ enum SurfAceOutboundCommands {
                 state: &state, surfaceId: surface.surfaceId, paneId: pane.paneId,
                 count: count, direction: direction, expectedTopologyRevision: surface.topologyRevision
             )
-            outbound.reconcileWindows(state.liveSurfaces)
+            try outbound.reconcileWindows(state.liveSurfaces)
             guard let updated = state.liveSurfaces[surface.surfaceId] else { throw missingPane() }
             result = topologyResult(updated, outbound: outbound)
         case "resize":
@@ -361,7 +361,7 @@ enum SurfAceOutboundCommands {
         updated.topologyRevision += 1
         updated.surfaceRevision += 1
         state.liveSurfaces[surface.surfaceId] = updated
-        outbound.reconcileWindows(state.liveSurfaces)
+        try outbound.reconcileWindows(state.liveSurfaces)
         return ["topologyRevision": .integer(topologyRevision(updated)), "layout": try layout(updated, outbound: outbound)]
     }
 
@@ -388,7 +388,7 @@ enum SurfAceOutboundCommands {
                 expectedTopologyRevision: surface.topologyRevision
             )
         }
-        outbound.reconcileWindows(state.liveSurfaces)
+        try outbound.reconcileWindows(state.liveSurfaces)
         return ["inventoryRevision": .integer(outbound.inventoryRevision),
                 "topologyRevision": .integer(topologyRevision(surface) + 1), "closed": .array(affected)]
     }

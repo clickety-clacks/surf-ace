@@ -1936,7 +1936,7 @@ final class SurfAceLocklessTransactionCoordinator: @unchecked Sendable {
                 var candidate = self.state
                 do {
                     let result = try operation(&candidate)
-                    candidate.outbound?.reconcileWindows(candidate.liveSurfaces)
+                    try candidate.outbound?.reconcileWindows(candidate.liveSurfaces)
                     // Decide under the same serial queue as the read and prospective mutation.
                     // No-op receipt requests must not enforce retention or write a generation.
                     if skipUnchanged && candidate == self.state {
