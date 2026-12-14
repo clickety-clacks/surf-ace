@@ -145,6 +145,51 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
+    func testOutboundChooseFleetWithConfirmation() throws {
+        let destination = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_FLEET"])
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
+        if restoreToolbar.exists { restoreToolbar.tap() }
+        let settings = app.buttons["surf-ace-registry-settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let field = app.textFields["surf-ace-registry-url-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText(destination)
+        app.buttons["Switch fleet…"].tap()
+        let confirm = app.buttons["Switch fleet"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15))
+        confirm.tap()
+        app.buttons["Done"].firstMatch.tap()
+        attachRecoveryScreenshot("Deliberate fleet change through Registry settings")
+    }
+
+    @MainActor
+    func testOutboundStrokeAfterInFlightRecovery() async throws {
+        let refRepair = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_DRAFT_GATE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let (_, response) = try await URLSession.shared.data(from: refRepair)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let toolbar = done.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: toolbar.midX - 70, dy: toolbar.minY - 155))
+            .press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: toolbar.midX + 55, dy: toolbar.minY - 65)))
+        done.tap()
+        let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("A stroke saved on the draft after fleet ref repair")
+    }
+
+    @MainActor
     private func closeOutboundWindow(_ app: XCUIApplication) {
         let statusBarAppName = app.coordinate(withNormalizedOffset: CGVector(dx: 0.236, dy: 0.013))
         statusBarAppName.tap()
