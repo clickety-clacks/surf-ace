@@ -230,6 +230,9 @@ final class FleetLink {
 
     private func handle(_ message: Incoming) throws {
         guard let display else { return }
+        if message.type == "assign", let id = message.id, let revision = message.revision {
+            traceWire("received", message: ["type": "assign", "id": id, "revision": revision])
+        }
         switch message.type {
         case "assign" where announceID != nil && message.id == announceID:
             announceID = nil
@@ -315,11 +318,24 @@ final class FleetLink {
         }
     }
 
+    private func traceWire(_ direction: String, message: [String: Any]) {
+        guard let enrollment = display?.state.enrollment,
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "type": "wireTrace", "direction": direction, "fleetId": enrollment.fleetId,
+                  "installationId": enrollment.installationId, "message": message,
+              ], options: .sortedKeys) else { return }
+        NSLog("%@", String(decoding: data, as: UTF8.self))
+    }
+
     private func sendDirect(_ type: String, fields: [String: Any], on socket: URLSessionWebSocketTask) async throws {
         var envelope = fields
         envelope["v"] = 1
         envelope["type"] = type
         let data = try JSONSerialization.data(withJSONObject: envelope)
+        if type == "announce", let id = fields["id"], let revision = fields["revision"],
+           let releases = fields["releases"] {
+            traceWire("sent", message: ["type": type, "id": id, "revision": revision, "releases": releases])
+        }
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 }

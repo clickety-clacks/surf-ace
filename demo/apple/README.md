@@ -45,9 +45,9 @@ Start the log stream and continuous recording in separate terminals before launc
 
 ```sh
 xcrun simctl spawn "$SIMULATOR_ID" log stream --style ndjson --level info \
-  --predicate 'process == "SurfAceDemo" AND eventMessage CONTAINS "badgeTrace"' \
-  | jq --unbuffered -c '.eventMessage | fromjson? | select(.type == "badgeTrace")' \
-  > ipad-badges.jsonl
+  --predicate 'process == "SurfAceDemo" AND (eventMessage CONTAINS "badgeTrace" OR eventMessage CONTAINS "wireTrace")' \
+  | jq --unbuffered -c '.eventMessage | fromjson? | select(.type == "badgeTrace" or .type == "wireTrace")' \
+  > ipad-display.jsonl
 ```
 
 ```sh
@@ -56,5 +56,7 @@ xcrun simctl io "$SIMULATOR_ID" screenshot ipad-screen.png
 ```
 
 Each `badgeTrace` includes the fleet and installation IDs, the committed inventory revision, and the assigned badges in the selected window after its UI transaction. Close writes a trace with the closed badge absent at the new revision before the app sends the announcement containing that release. If a fleet changes, the app emits a final empty snapshot for the old fleet and installation. Use the recording to compare the trace and CLI output with the actual presentation.
+
+The same ordered stream includes `wireTrace` for the outgoing `announce` at socket send and incoming `assign` before handling it. Each row has `direction`, `fleetId`, `installationId` and a `message` with its type, exchange ID and revision. Announcements also include release references. Join these observations to the fleet service by exchange ID.
 
 The display keeps content, inventory and command receipts in its app container. The installation-local publication record is excluded from backup. A restored copy without that record enrolls separately. If local state is older than its publication record, saved content opens with names pending and the app preserves the existing reservations.
