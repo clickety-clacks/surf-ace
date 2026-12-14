@@ -414,11 +414,9 @@ final class SurfAceRuntime {
     @ObservationIgnored private var lastOutboundBadgeTrace: SurfAceFleetFields?
     @ObservationIgnored private var outboundLoadedReceipts: [SurfAceOutboundRequestKey: SurfAceOutboundReceipt] = [:]
     @ObservationIgnored private var outboundPresentationRevision: Int64 = 0
-    @ObservationIgnored private var outboundObservedFrames: [String: (entryId: String, revision: Int64)] = [:]
+    @ObservationIgnored private var outboundObservedFrames: [String: (entryId: String, phase: String, revision: Int64, message: String?)] = [:]
     @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var isStarting = false
-    @ObservationIgnored private var listenerGeneration: UInt64 = 0
-    @ObservationIgnored private var listenerRetryTask: Task<Void, Never>?
     @ObservationIgnored private var isolatedTestHostAtStart = false
     private var isIsolatedTestHost: Bool {
         if isolatedTestHostAtStart || forceIsolatedTestLoopback { return true }
@@ -568,66 +566,6 @@ final class SurfAceRuntime {
             observeLifecycle()
         } catch {
             reportOutboundConnection(.disconnected, error: error.localizedDescription)
-        }
-    }
-
-    private func startListener(isolatedTestHost: Bool, generation: UInt64, attempt: Int) async {
-        do {
-            let httpHandler: SurfAceHTTPServer.HTTPHandler = { [weak self] request in
-                guard let self else { return HTTPServerResponse(statusCode: 500) }
-                return await self.handleHTTP(request: request)
-            }
-            let webSocketHandler: SurfAceHTTPServer.WebSocketHandler = { [weak self] socket in
-                guard let self else {
-                    await socket.close(code: 4500, reason: "runtime_unavailable")
-                    return
-                }
-                await self.handleWebSocket(socket)
-            }
-            let port = if isolatedTestHost {
-                try await server.startIsolatedLoopbackForTesting(
-                    webSocketPath: webSocketPath,
-                    httpHandler: httpHandler,
-                    webSocketHandler: webSocketHandler
-                )
-            } else {
-                try await server.start(
-                    webSocketPath: webSocketPath,
-                    httpHandler: httpHandler,
-                    webSocketHandler: webSocketHandler
-                )
-            }
-            guard generation == listenerGeneration else { return }
-            listenerRetryTask = nil
-            serverPort = Int(port)
-            endpointError = nil
-            isStarted = true
-            surfAceServerRuntimeLog(
-                "event=server_start_ok \(surfAceDiagnosticFields([("fingerprint", fingerprint), ("port", serverPort), ("requested_port", isolatedTestHost ? 0 : fixedServerPort), ("screen_name", screenName)]))"
-            )
-            surfAceServerRuntimeLog(
-                "event=selected_provider_endpoint \(surfAceDiagnosticFields([("endpoint_address", "\(isolatedTestHost ? "127.0.0.1" : "0.0.0.0"):\(serverPort)"), ("health_path", healthPath), ("screen_name", screenName), ("ws_path", webSocketPath)]))"
-            )
-            if !isolatedTestHost && enableFleetDiscovery {
-                publishBonjour()
-                startCentralRegistration()
-            }
-            startAnnotationPublisher()
-            annotationRecoveryTask = Task { @MainActor in
-                await resumeRequestedAnnotationSourceCommits()
-            }
-        } catch {
-            guard generation == listenerGeneration else { return }
-            let details = startupFailureMessage(for: error)
-            surfAceServerRuntimeLog(
-                "event=server_start_failed \(surfAceDiagnosticFields([("error", details), ("fixed_port", fixedServerPort)]))"
-            )
-            endpointError = details
-            listenerRetryTask = Task { [weak self] in
-                do { try await Task.sleep(for: surfAceRegistryRetryDelay(attempt)) } catch { return }
-                guard let self, self.listenerGeneration == generation else { return }
-                await self.startListener(isolatedTestHost: isolatedTestHost, generation: generation, attempt: attempt + 1)
-            }
         }
     }
 
@@ -4485,6 +4423,32 @@ final class SurfAceRuntime {
         }
     }
 
+    func checkOutboundFleetURL(_ text: String) async -> (url: URL, fleetId: String)? {
+        switch SurfAceRegistryURLValidation.validate(text) {
+        case .failure(let error):
+            registryURLValidationError = error.message
+            return nil
+        case .success(let location):
+            do {
+                guard let url = SurfAceFleetSession.normalize(location) else {
+                    throw SurfAceFleetError("invalid_url", "Enter a fleet WebSocket URL")
+                }
+                let id = try await outboundSession.probe(url)
+                registryURLValidationError = nil
+                return (url, id)
+            } catch {
+                registryURLValidationError = error.localizedDescription
+                return nil
+            }
+        }
+    }
+
+    func chooseOutboundFleet(url: URL, expectedFleet: String) {
+        registrySettingStore.save(url)
+        registrySavedURL = url.absoluteString
+        outboundSession.switchFleet(at: url, expectedFleet: expectedFleet)
+    }
+
     func clearRegistryURL() {
         registryURLValidationError = nil
         guard registrySettingStore.value != .unset else { return }
@@ -4498,14 +4462,7 @@ final class SurfAceRuntime {
         outboundSession.reconnect()
     }
 
-    private var configuredDirectEndpoint: String? {
-        if let configuredDirectEndpointOverride { return configuredDirectEndpointOverride }
-        let environment = ProcessInfo.processInfo.environment["SURF_ACE_DIRECT_ENDPOINT"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let environment, !environment.isEmpty { return environment }
-        let bundled = Bundle.main.object(forInfoDictionaryKey: "SurfAceDirectEndpoint") as? String
-        return bundled?.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private var configuredDirectEndpoint: String? { configuredDirectEndpointOverride }
 
     private static func jsonObject<T: Encodable>(_ value: T) throws -> Any {
         try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
@@ -6720,6 +6677,7 @@ extension SurfAceRuntime {
         locklessAdapter?.committedRegistrationSnapshot()
     }
 
+    var outboundConnectionDescription: String? { centralConnectionError }
     var outboundFleetId: String? { committedOutboundState?.outbound?.selectedFleet }
     var outboundBinding: SurfAceFleetBinding? { committedOutboundState?.outbound?.current?.binding }
     var outboundInventoryRevision: Int64? { committedOutboundState?.outbound?.inventoryRevision }
@@ -6733,7 +6691,7 @@ extension SurfAceRuntime {
                        "history.move", "clear", "read", "native.list"]
         var content = ["pdf", "image", "markdown"]
         #if !os(tvOS)
-        actions.append("open")
+        if UIApplication.shared.supportsMultipleScenes { actions.append("open") }
         content += ["url", "html", "video", "canvas"]
         #endif
         return ["actions": .array(actions.map(SurfAceLocklessJSON.string)),
@@ -6904,6 +6862,13 @@ extension SurfAceRuntime {
                 outboundCommands.removeValue(forKey: request.key)
             }
             do {
+                guard outboundCapabilities["actions"]?.fleetArray?.contains(.string(request.action)) == true else {
+                    throw SurfAceFleetError("unsupported_action", "This Apple target does not support " + request.action)
+                }
+                if request.action == "show", let kind = request.arguments["kind"],
+                   outboundCapabilities["contentKinds"]?.fleetArray?.contains(kind) != true {
+                    throw SurfAceFleetError("unsupported_content_kind", "This Apple target does not support that content")
+                }
                 let adapter = try ensureLocklessAdapter()
                 if let receipt = adapter.committedRegistrationSnapshot().outbound?.receipts[request.key] {
                     guard receipt.request == request.canonical else {
@@ -6917,7 +6882,7 @@ extension SurfAceRuntime {
                 guard let state = committedOutboundState, let outbound = state.outbound else {
                     throw SurfAceFleetError("offline", "Display is restoring")
                 }
-                _ = try outbound.locate(request.target, in: state.liveSurfaces)
+                let (targetSurface, _) = try outbound.locate(request.target, in: state.liveSurfaces)
                 if request.action == "capture" {
                     await answerOutbound(request, id: id, fields: ["state": .string("pending")], on: connection)
                     do {
@@ -6935,10 +6900,29 @@ extension SurfAceRuntime {
                     return
                 }
                 let upload = try await prepareOutboundUpload(request, on: connection)
-                let result = try await adapter.outboundEdit { state in
-                    try SurfAceOutboundCommands.edit(request, file: upload, state: &state)
+                let result: SurfAceFleetFields
+                do {
+                    result = try await adapter.outboundEdit { state in
+                        try SurfAceOutboundCommands.edit(request, file: upload, state: &state)
+                    }
+                } catch {
+                    if upload?["kind"] == .string("localFile"), let name = upload?["name"]?.fleetString {
+                        try? FileManager.default.removeItem(at: surfAceLocalContentFile(name))
+                    }
+                    throw error
                 }
-                try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
+                let updated = adapter.committedRegistrationSnapshot()
+                if request.action == "close", updated.liveSurfaces[targetSurface.surfaceId] == nil {
+                    for key in targetSurface.sceneKeys {
+                        removeSurfaceModel(sceneKey: key, persistProjection: false, broadcastRemoval: false)
+                        #if !os(tvOS)
+                        if let scene = UIApplication.shared.connectedScenes.first(where: { $0.session.persistentIdentifier == key }) {
+                            UIApplication.shared.requestSceneSessionDestruction(scene.session, options: nil)
+                        }
+                        #endif
+                    }
+                }
+                try projectLocklessAuthorityState(updated)
                 if request.action == "open" {
                     #if !os(tvOS)
                     SurfAceSceneActivation.requestNewWindow(source: "fleet")
@@ -7021,8 +7005,13 @@ extension SurfAceRuntime {
             let presentationKey = Self.outboundFrameKey(surface.surfaceId, material.paneLineageId)
             if let captured = outboundObservedFrames[presentationKey],
                captured.entryId == material.history.visible.historyEntryId {
-                result["state"] = .string("displayed")
+                result["state"] = .string(captured.phase)
                 result["presentationRevision"] = .integer(captured.revision)
+                if let message = captured.message {
+                    result["code"] = .string("render_failed")
+                    result["message"] = .string(message)
+                    result["stage"] = .string("load")
+                }
             } else if pane.bridge != nil {
                 result["state"] = .string("loading")
             }
@@ -7117,7 +7106,17 @@ extension SurfAceRuntime {
             try? FileManager.default.removeItem(at: file)
             throw error
         }
-        outboundObservedFrames[Self.outboundFrameKey(surface.surfaceId, material.paneLineageId)] = (entryId, revision)
+        outboundObservedFrames[Self.outboundFrameKey(surface.surfaceId, material.paneLineageId)] =
+            (entryId, "displayed", revision, nil)
+    }
+
+    func noteOutboundPresentation(surfaceId: String, paneId: Int, contentId: String,
+                                  phase: String, message: String?) {
+        guard let material = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)],
+              material.history.visible.contentId == contentId else { return }
+        outboundPresentationRevision += 1
+        outboundObservedFrames[Self.outboundFrameKey(surfaceId, material.paneLineageId)] =
+            (material.history.visible.historyEntryId, phase, outboundPresentationRevision, message)
     }
 
     nonisolated private static func outboundFrameKey(_ surface: String, _ lineage: String) -> String {

@@ -65,6 +65,7 @@ function target() {
 }
 
 sockets.on("connection", client => {
+    client.on("close", () => { if (active === client) event("display.disconnected"); });
     client.on("message", (bytes, binary) => {
         if (binary) {
             const raw = bytes.subarray(0, 16).toString("hex");
@@ -123,10 +124,10 @@ sockets.on("connection", client => {
             send(client, { type: "confirmed", id: message.id, revision: confirmed });
             break;
         case "result": {
-            const resolve = requests.get(message.id);
-            assert(resolve);
+            const complete = requests.get(message.id);
+            assert(complete);
             requests.delete(message.id);
-            resolve(message);
+            complete(message);
             break;
         }
         case "transfer.ready": {
@@ -151,7 +152,21 @@ function sim(args, options = {}) {
 }
 function request(type, requestId, fields = {}, savedTarget = target()) {
     const id = randomUUID();
-    const result = new Promise(resolve => requests.set(id, resolve));
+    const result = new Promise((resolve, reject) => {
+        const socket = active;
+        const timeout = setTimeout(() => finish(null, Error("No reply to " + type + " " + requestId)), 15_000);
+        const disconnected = () => finish(null, Error("Socket closed during " + type + " " + requestId));
+        function finish(message, error) {
+            clearTimeout(timeout);
+            socket.off("close", disconnected);
+            requests.delete(id);
+            if (error) reject(error);
+            else resolve(message);
+        }
+        socket.once("close", disconnected);
+        requests.set(id, finish);
+    });
+    event("request", { type, requestId, action: fields.action });
     send(active, { type, id, controllerId, requestId, target: savedTarget, ...fields });
     return result;
 }
@@ -207,12 +222,24 @@ async function capture(requestId, entryId, destination) {
     event("capture", { entryId, width: result.width, height: result.height, viewport: result.viewport, sha256: blob.sha256 });
 }
 
+async function stopObserver(child, signal) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const stopped = once(child, "exit");
+    child.kill(signal);
+    await stopped;
+}
+
 const { logger, rows } = startLogger();
 const recorder = spawn("xcrun", ["simctl", "io", device, "recordVideo", "--codec=h264", "proof/continuous.mp4"]);
 try {
     sim(["install", device, buildOne]);
     launch();
     await until(() => confirmed, "first enrollment");
+    // Startup can report more than one network path before settling.
+    await until(async () => {
+        try { return (await invoke("read", {})).state === "committed"; }
+        catch { return false; }
+    }, "confirmed route");
     const originalTarget = target();
     const firstInventory = confirmed;
     const shown = await invoke("show", { kind: "url", url: http + "/framing-protected" }, "url");
@@ -235,9 +262,10 @@ try {
     sim(["terminate", device, bundle]);
     await until(() => active.readyState !== active.OPEN, "process socket closure");
     confirmed = 0;
+    const previousJoins = welcomeCount;
     sim(["install", device, buildTwo]);
     launch();
-    await until(() => confirmed && welcomeCount === 2, "in-place upgrade rejoin");
+    await until(() => confirmed && welcomeCount > previousJoins, "in-place upgrade rejoin");
     assert.deepEqual(target(), originalTarget);
     assert.equal(confirmed, firstInventory);
     assert.equal((await invoke("read", {})).entryId, uploaded.entryId);
@@ -246,12 +274,8 @@ try {
     event("upgrade.verified", { originalTarget, revision: firstInventory });
 } finally {
     for (const client of sockets.clients) client.terminate();
-    let stopped = once(recorder, "exit");
-    recorder.kill("SIGINT");
-    await stopped;
-    stopped = once(logger, "exit");
-    logger.kill("SIGTERM");
-    await stopped;
+    await stopObserver(recorder, "SIGINT");
+    await stopObserver(logger, "SIGTERM");
     writeFileSync("proof/display.jsonl", rows.map(row => JSON.stringify(row)).join("\n") + "\n");
     transport.close();
 }

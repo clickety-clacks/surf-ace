@@ -7,7 +7,7 @@ final class SurfAceFleetSession {
     private weak var runtime: SurfAceRuntime?
     private let discovery = SurfAceFleetDiscovery()
     private let monitor = NWPathMonitor()
-    private var sawPath = false
+    private var path: NWPath?
     private var wanted = false
     private var requestedFleet: (URL, String)?
     private var runner: Task<Void, Never>?
@@ -23,11 +23,12 @@ final class SurfAceFleetSession {
             guard let self, self.wanted, self.binding == nil, self.connection == nil else { return }
             self.reconnect()
         }
-        monitor.pathUpdateHandler = { [weak self] _ in
+        monitor.pathUpdateHandler = { [weak self] update in
             Task { @MainActor in
                 guard let self else { return }
-                defer { self.sawPath = true }
-                if self.sawPath && self.wanted { self.reconnect() }
+                let previous = self.path
+                self.path = update
+                if let previous, update != previous, self.wanted { self.reconnect() }
             }
         }
         monitor.start(queue: DispatchQueue(label: "Surf Ace fleet network changes"))
@@ -271,7 +272,7 @@ final class SurfAceFleetSession {
         ])
     }
 
-    nonisolated private static func normalize(_ url: URL) -> URL? {
+    nonisolated static func normalize(_ url: URL) -> URL? {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let scheme = parts.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
               let host = parts.host?.lowercased(), !host.isEmpty else { return nil }

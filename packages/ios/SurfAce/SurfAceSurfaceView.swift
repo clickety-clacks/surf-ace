@@ -480,6 +480,9 @@ func surfAceSplitChildBounds(parent: CGRect, direction: SurfAceLayoutDirection,
 struct SurfAceRegistrySettingsView: View {
     let runtime: SurfAceRuntime
     @State private var text = ""
+    @State private var fleetDestination: (url: URL, fleetId: String)?
+    @State private var confirmFleetChange = false
+    @State private var checkingFleet = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -491,19 +494,20 @@ struct SurfAceRegistrySettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("surf-ace-registry-url-field")
-                        .onSubmit { runtime.saveRegistryURL(text) }
+                        .onSubmit { checkFleetURL() }
                     if let error = runtime.registryURLValidationError {
                         Text(error)
                             .foregroundStyle(.red)
                             .accessibilityIdentifier("surf-ace-registry-url-error")
                     }
                 } header: {
-                    Text("Registry URL")
+                    Text("Fleet service URL")
                 } footer: {
-                    Text("Optional. When no URL is saved, the registry is found automatically with Bonjour.")
+                    Text("When no URL is saved, Surf Ace looks for your fleet using Bonjour.")
                 }
                 Section {
-                    Button("Save") { runtime.saveRegistryURL(text) }
+                    Button("Save") { checkFleetURL() }
+                        .disabled(checkingFleet)
                     Button("Clear saved URL", role: .destructive) {
                         runtime.clearRegistryURL()
                         text = ""
@@ -511,15 +515,21 @@ struct SurfAceRegistrySettingsView: View {
                     .disabled(runtime.registrySavedURL == nil)
                 }
                 Section("Connection") {
-                    if runtime.registrySourceReports.isEmpty {
-                        Text("No registry connection attempt reported yet.")
+                    if let fleet = runtime.outboundFleetId {
+                        LabeledContent("Fleet", value: fleet)
                     }
-                    ForEach(Array(runtime.registrySourceReports.enumerated()), id: \.offset) { _, report in
-                        Text(report.summary)
-                    }
+                    if let error = runtime.outboundConnectionDescription { Text(error) }
                 }
             }
-            .navigationTitle("Registry")
+            .navigationTitle("Fleet")
+            .confirmationDialog("Switch Surf Ace fleet?", isPresented: $confirmFleetChange,
+                                titleVisibility: .visible, presenting: fleetDestination) { destination in
+                Button("Switch fleet") {
+                    runtime.chooseOutboundFleet(url: destination.url, expectedFleet: destination.fleetId)
+                }
+            } message: { destination in
+                Text("Join fleet " + destination.fleetId + " at " + destination.url.absoluteString + ".")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -529,6 +539,22 @@ struct SurfAceRegistrySettingsView: View {
         }
         .onAppear { text = runtime.registrySavedURL ?? "" }
     }
+
+    private func checkFleetURL() {
+        let entered = text
+        checkingFleet = true
+        Task { @MainActor in
+            defer { checkingFleet = false }
+            guard let destination = await runtime.checkOutboundFleetURL(entered) else { return }
+            if runtime.outboundFleetId != nil, runtime.outboundFleetId != destination.fleetId {
+                fleetDestination = destination
+                confirmFleetChange = true
+            } else {
+                runtime.saveRegistryURL(destination.url.absoluteString)
+            }
+        }
+    }
+
 }
 
 private struct SurfAceCentralConnectionBanner: View {
@@ -2376,6 +2402,11 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
                 guard let self else { return }
                 self.onInteractionBegan()
             }
+            hostView.onPresentation = { [weak self] contentId, phase, message in
+                guard let self else { return }
+                self.runtime.noteOutboundPresentation(surfaceId: self.surfaceId, paneId: self.paneId,
+                                                      contentId: contentId, phase: phase, message: message)
+            }
             hostView.onPencilContact = { [weak self] in
                 guard let self else { return }
                 self.runtime.handlePencilContact(surfaceId: self.surfaceId, paneId: self.paneId)
@@ -2729,6 +2760,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     var onPDFPageChanged: ((Int, Int, String?) -> Void)?
     var onStrokeBatch: (([SurfAceStroke], Data) -> Void)?
     var onBrowserNavigationStateChanged: ((_ canGoBack: Bool, _ canGoForward: Bool) -> Void)?
+    var onPresentation: ((String, String, String?) -> Void)?
 
     private struct TrackedStroke {
         let strokeId: String
@@ -3093,6 +3125,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {
+        guard window?.windowScene?.activationState == .foregroundActive else { return nil }
         let metadata = await fetchSnapshotMetadata()
         guard let imageBase64 = await captureRenderedImageBase64(), !imageBase64.isEmpty else {
             return nil
@@ -3106,6 +3139,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot? {
+        guard window?.windowScene?.activationState == .foregroundActive else { return nil }
         let metadata = await fetchSnapshotMetadata()
         let imageBase64: String?
         if !webView.isHidden, let webImage = await captureWebViewSnapshot() {
@@ -3389,6 +3423,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let contentId = currentEntry?.contentId
+        if let contentId { onPresentation?(contentId, "loaded", nil) }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.restorePendingViewportIfNeeded()
@@ -3398,6 +3434,25 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             self.finishPendingHTMLRender()
             self.finishPendingBrowserNavigation(status: "applied", errorMessage: nil, navigation: navigation, url: self.pendingBrowserNavigationURL)
             self.reportBrowserNavigationStateIfNeeded()
+            if let contentId, self.currentEntry?.contentId == contentId,
+               self.window?.windowScene?.activationState == .foregroundActive,
+               await self.captureWebViewSnapshot() != nil, self.currentEntry?.contentId == contentId {
+                self.onPresentation?(contentId, "displayed", nil)
+            }
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishPendingHTMLRender()
+        finishPendingBrowserNavigation(status: "failed", errorMessage: "Web content process stopped", url: webView.url?.absoluteString)
+        guard let entry = currentEntry else { return }
+        if let contentId = entry.contentId { onPresentation?(contentId, "loading", nil) }
+        if case .browserURL = entry.payload, let url = webView.url {
+            beginPendingHTMLRender()
+            pendingViewportRestore = lastViewport
+            webView.load(URLRequest(url: url))
+        } else {
+            render(entry: entry, restoreViewport: lastViewport)
         }
     }
 
@@ -3417,11 +3472,17 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         finishPendingHTMLRender()
+        if (error as NSError).code != NSURLErrorCancelled, let contentId = currentEntry?.contentId {
+            onPresentation?(contentId, "failed", error.localizedDescription)
+        }
         finishPendingBrowserNavigation(status: "failed", error: error, navigation: navigation, url: pendingBrowserNavigationURL)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         finishPendingHTMLRender()
+        if (error as NSError).code != NSURLErrorCancelled, let contentId = currentEntry?.contentId {
+            onPresentation?(contentId, "failed", error.localizedDescription)
+        }
         finishPendingBrowserNavigation(status: "failed", error: error, navigation: navigation, url: pendingBrowserNavigationURL)
     }
 
