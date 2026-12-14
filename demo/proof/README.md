@@ -11,11 +11,12 @@ uses Node 22 or newer.
    Build the binary with `cargo build --locked --manifest-path demo/cli/Cargo.toml`.
    Follow the service, desktop and Apple READMEs to build and launch those
    components. Use the same test service WebSocket URL throughout.
-2. Use a disposable PostgreSQL instance and capture service stdout and stderr
-   in one ordered file, retaining it across restarts. Run the service with
-   `DATABASE_URL` and `PORT` for this instance. Keep a separate ordered badge
-   log for each installation. Export JSON payloads as JSONL if a platform
-   logging tool prefixes the original rows.
+2. Use a disposable PostgreSQL instance with a store and its witness
+   database. Keep service stdout and stderr in one ordered file across
+   restarts. For causal reuse evidence, launch
+   the built service with the trace launcher in the reuse section below.
+   Keep a separate ordered output stream for each display. Follow the
+   platform README to export its JSON payloads without reordering them.
 3. Set `SURF_ACE_DEMO_URL` and a distinct, empty `SURF_ACE_DEMO_STATE` for each
    desktop. Use two independent Electron instances and a freshly installed
    iPad simulator app with the same test URL in settings. Start continuous
@@ -79,7 +80,8 @@ navigation, resize, cover and rotation checks after that sequence.
 
 Build the adjacent demonstration service with
 `npm --prefix demo/service ci` and `npm --prefix demo/service run build`.
-Use a disposable PostgreSQL database for these runs. Stop any earlier
+Use the same disposable PostgreSQL store and witness for both starts of
+each fault run. Stop any earlier
 service on the selected test port. Keep the fixture origin running and
 the displays configured to reconnect to the test service URL. The
 runner starts and stops its own service process and takes the port from
@@ -93,6 +95,7 @@ store, the displays can reconnect to their prior addresses.
 
 ```sh
 export DATABASE_URL="$restart_test_database_url"
+export WITNESS_DATABASE_URL="$restart_test_witness_url"
 export HOST=127.0.0.1
 # test_service_url includes the chosen test port, such as ws://127.0.0.1:18787/ws
 for boundary in before-dispatch after-receipt; do
@@ -107,11 +110,13 @@ done
 The test launcher runs the built service and holds exactly one outgoing
 WebSocket message for the runner's unique show URL. At `before-dispatch`
 it holds the invoke before the display can receive it. At `after-receipt`
-it holds the display's matching commit result before the CLI can receive
-it. The runner observes a `restartFault` event, kills the service,
-checks the CLI's unknown receipt and restarts the ordinary service on
-the same database without arming the fault. It waits for restored
-routing and calls `status` with the original request ID and agent state.
+it observes the display's matching commit result on the service socket
+and holds it before the service handles it. The runner kills the service
+only after the matching `restartFault` event. The CLI may already have
+returned `pending` with a request ID, or may return `unknown` when its
+connection drops. The runner restarts the ordinary service on the same
+database, waits for restored routing and reconciles that original ID
+through `status` in the same agent state directory.
 
 The before-dispatch run must reconcile as `not_committed` with unchanged
 history. The after-receipt run must match the observed receipt's exact
@@ -124,49 +129,91 @@ earlier traces if the fault run begins with a populated database.
 
 ## Replay allocation and reuse through the service
 
-On a **separate empty test database**, run:
+On a **separate empty store and witness pair**, start the service with the trace
+launcher and run the replay with synthetic display traces enabled:
 
 ```sh
-node "$proof/replay.mjs" "$separate_test_service_url" \
+DATABASE_URL="$replay_database_url" WITNESS_DATABASE_URL="$replay_witness_url" \
+  HOST=127.0.0.1 PORT="$replay_port" node "$proof/launch-fault-service.mjs" "$PWD/demo/service/dist/server.js" \
+  >"$run/replay-service.jsonl" 2>&1 &
+replay_service_pid=$!
+# Use the matching ws:// loopback URL after its listening event.
+SURF_ACE_PROOF_BADGE_DIR="$run/replay-displays" \
+  node "$proof/replay.mjs" "$separate_test_service_url" \
   "$PWD/demo/cli/target/debug/surf-ace" "$run/replay-agent" >"$run/replay.jsonl"
+
+python3 "$proof/exercise-causal-trace.py" --service "$run/replay-service.jsonl" \
+  --badges "$run"/replay-displays/*.jsonl
+kill "$replay_service_pid"
 ```
 
-The script drives the service with synthetic protocol peers and optionally
-checks public CLI routing through the live service to one of them. It covers
-an assignment interrupted before confirmation, repeated and stale
-inventory, reconnect, offline reservations, explicit retirement, reuse
-with fresh IDs and generations, and a delayed command and release
-against the original assignment after reuse. Its transcript is evidence
-about the service protocol. The CLI and real-display runs supply the
-product-path evidence.
+The replay covers an assignment interrupted before confirmation, repeated
+and stale inventory, reconnect, offline reservations, explicit retirement,
+reuse with fresh IDs and generations, and delayed commands and releases.
+The optional CLI path uses status to reconcile a pending or unknown show.
+The causal exercise first accepts a positive trace. It then rejects two
+modified copies whose final badge snapshots are still valid. One moves
+withdrawal after its release send. The other moves the replacement's
+first paint ahead of receiving the assignment. These are service and
+analyzer exercises with synthetic protocol peers.
 
-## Read the traces and finish the review
+## Record and verify causal reuse with Electron and iPad Simulator
 
-The selected iPad target is Simulator. Record app behavior there as
-simulator evidence. Physical iPad, Pencil, physical rotation and real
-Wi-Fi switching belong to the later hardware build.
+1. Start a fresh disposable service with the trace launcher, as shown
+   above, using the database and port selected for the integrated run.
+   Save output as `service.jsonl`. Keep native `allocationTrace` and
+   `directoryTrace` rows interleaved with the launcher's `wireTrace`
+   rows in the original file order. The launcher records incoming
+   release announcements and outgoing assignments on the actual service
+   WebSocket. It does not arm a fault when given just the service entry.
+2. Start one ordered JSONL stream and one continuous recording per
+   display before either installation joins. Retain both `badgeTrace`
+   and `wireTrace` in the same stream. The display records the release
+   announcement at socket send and the assignment at receipt before
+   applying it. Each wire row carries `fleetId`, `installationId`,
+   `direction` (`sent` or `received`), and `message` with `type`, `id`
+   and `revision`. An announce includes its exact `releases` array.
+   The service's assignment row includes the assigned `windows`.
+   Preserve source order through an app restart and keep one file per
+   installation. Do not combine disconnected logs by timestamp.
+3. Choose a visible one-pane window on the old owner and show a
+   distinctive card in it. Keep another window available on that
+   display. Mark the old label and visible card in its recording, then
+   close the one-pane window. After the directory shows retirement,
+   open a new window on the other display and foreground it. Verify the
+   same label is reused with a new window ID, pane ID and generations.
+   Put a different card in the new pane and keep recording through the
+   first appearance of its badge. Repeat for a case with the old display
+   offline, so the reservation survives absence before explicit close.
+4. Save the original recordings, screenshots and CLI transcript.
+   For each reported reuse, note the old recording's timecode for its
+   last visible badge and first withdrawal, and the new recording's
+   timecode for the first replacement badge. Match those frames to the
+   installation, full address, card and corresponding badge JSONL
+   line in the report. The recording timecodes locate frames within
+   their own files. They are not used to order different devices.
 
 ```sh
-python3 "$proof/analyze.py" --service "$run/service.jsonl" \
+python3 "$proof/analyze.py" --require-reuse --service "$run/service.jsonl" \
   --badges "$run/desktop-one.jsonl" "$run/desktop-two.jsonl" "$run/ipad.jsonl" \
   >"$run/trace-report.json"
 ```
 
-Use one fleet per report, with the service log starting at the first
-allocation. The report checks uniqueness and generation changes at every
-allocation and directory snapshot, stable surviving assignments, retired
-ID reuse, publication against outstanding allocations, and the displayed
-bindings represented by badge rows. Run each independent fleet separately.
-A reservation can appear in the allocation trace without appearing on a
-screen, such as after a deliberately interrupted first claim.
+The analyzer checks each snapshot for uniqueness, stable bindings,
+retired IDs and allocation-backed directory entries. For every reused
+label it requires the old display's last painted badge to be followed
+by withdrawal before the release send. It matches that exact release
+exchange on the service side before retirement and locates the later
+allocation and publication. It then matches the exact assignment
+exchange on both sides before the replacement's first observed paint.
+Each edge follows file order within one process or the send and
+receipt of the same exchange. Missing edges, a late old repaint or an
+early replacement paint fail the check even when the final badges
+look correct. Run independent fleets in separate reports.
 
-For each reused name, match the exact old badge withdrawal to the old
-assignment's release and the new assignment's publication and first
-appearance. Use inventory revisions, assignment IDs, generations and
-recorded message order. Per-device clocks and final screenshots cannot
-establish cross-device order. A stale or missing badge or release trace,
-an unrecorded window switch, and unobserved output leave the corresponding
-claim open. Include the capture and actual screen observations separately.
+The selected iPad target is Simulator. Record application behavior there
+as simulator evidence. Physical iPad, Pencil, physical rotation and real
+Wi-Fi switching belong to the later hardware build.
 
 | Remaining physical or instrumented exercise | Evidence to retain |
 | --- | --- |

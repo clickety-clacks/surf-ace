@@ -5,8 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import signal
 import subprocess
+from threading import Thread
 from urllib.parse import urlsplit
 
 from drive import ProofError, Run, common, panes, require, wait_for
@@ -15,19 +17,37 @@ from drive import ProofError, Run, common, panes, require, wait_for
 class Service:
     def __init__(self, entry, run, port):
         launcher = Path(__file__).with_name("launch-fault-service.mjs")
-        self.command = ["node", str(launcher), str(entry.resolve())]
+        self.entry = str(entry.resolve())
+        self.launcher = str(launcher)
         self.env = {**os.environ, "PORT": str(port)}
         self.log = run.directory / "service.jsonl"
         self.process = None
 
     def start(self, *fault):
-        offset = self.log.stat().st_size if self.log.exists() else 0
-        with self.log.open("ab") as log:
-            self.process = subprocess.Popen(
-                [*self.command, *fault], env=self.env, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=log, start_new_session=True,
-            )
-        self.observe(offset, "listening")
+        entry = [self.launcher, self.entry, *fault] if fault else [self.entry]
+        self.process = subprocess.Popen(
+            ["node", *entry], env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            start_new_session=True,
+        )
+        self.events = Queue()
+        self.reader = Thread(target=self.record_service, args=(self.process.stdout, self.events))
+        self.reader.start()
+        self.observe("listening")
+
+    def record_service(self, stream, events):
+        try:
+            with stream, self.log.open("a", buffering=1) as log:
+                for line in stream:
+                    log.write(line)
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("type") in ("listening", "restartFault"):
+                        events.put(event)
+        finally:
+            events.put({"type": "serviceExit"})
 
     def stop(self, how):
         if self.process is not None:
@@ -36,36 +56,27 @@ class Service:
             except ProcessLookupError:
                 pass
             self.process.wait()
+            self.reader.join()
             self.process = None
 
     def check(self):
         require(self.process.poll() is None, f"service exited; see {self.log}")
 
-    def observe(self, offset, event_type, command=None):
-        with self.log.open() as log:
-            log.seek(offset)
-
-            def read():
-                self.check()
-                while True:
-                    position = log.tell()
-                    line = log.readline()
-                    if not line.endswith("\n"):
-                        log.seek(position)
-                        break
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(event, dict) and event.get("type") == event_type:
-                        require(command is None or not command.done(),
-                                "CLI returned before the observed fault gate")
-                        return event
-                if command is not None and command.done():
-                    raise ProofError(f"CLI returned before reaching the fault gate: {command.result()}")
-                return None
-
-            return wait_for(read, lambda event: event is not None)
+    def observe(self, event_type, command=None):
+        events = self.events
+        if command is not None:
+            command.add_done_callback(
+                lambda ended: events.put({"type": "commandExit", "future": ended})
+            )
+        while True:
+            event = events.get()
+            if event["type"] == event_type:
+                return event
+            if event["type"] == "serviceExit":
+                raise ProofError(f"service exited; see {self.log}")
+            if event["type"] == "commandExit":
+                handoff = event["future"].result()
+                require(handoff.get("state") == "pending", f"CLI ended before the fault gate: {handoff}")
 
 
 def check_inventory(run, service, original, address):
@@ -99,11 +110,10 @@ def scenario(run, service, args):
         ),
     )
     before = run.cli("a", "inspect", args.address)["history"]
-    offset = service.log.stat().st_size
     with ThreadPoolExecutor(max_workers=1) as pool:
         command = pool.submit(run.cli, "a", "show", args.address, url, failure=True)
         try:
-            reached = service.observe(offset, "restartFault", command)
+            reached = service.observe("restartFault", command)
             require(reached["boundary"] == args.boundary, "wrong fault boundary")
             run.record({"type": "faultObserved", "event": reached})
         finally:
@@ -111,15 +121,15 @@ def scenario(run, service, args):
             service.stop(signal.SIGKILL)
         interrupted = command.result()
     request_id = interrupted.get("requestId")
-    require(interrupted.get("state") == "unknown" and request_id,
-            f"interrupted CLI did not return unknown and its request ID: {interrupted}")
+    require(interrupted.get("state") in ("pending", "unknown") and request_id,
+            f"interrupted CLI did not preserve its pending or unknown request ID: {interrupted}")
     require(reached["requestId"] == request_id
             and reached["controllerId"] == interrupted["controllerId"],
             "fault gate identified a different request")
     run.prompt(f"With the service stopped, interact with the current page at {args.address}")
     service.start()
     wait_for(lambda: check_inventory(run, service, original, args.address), bool)
-    result = run.cli("a", "status", request_id, failure=True)
+    result = run.reconcile("a", request_id)
     history = run.cli("a", "inspect", args.address)["history"]
     if args.boundary == "after-receipt":
         outcome = "committed"
