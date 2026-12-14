@@ -92,7 +92,7 @@ function testPdf() {
   return data + `trailer\n<< /Root 1 0 R /Size ${offsets.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`;
 }
 
-try {
+productExercise: try {
   const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
   let servicePort;
   const lines = createInterface({ input: service.stderr });
@@ -308,6 +308,50 @@ try {
         })()` });
       assert.equal(difference.result.value, true);
 
+      if (process.env.SURF_ACE_TEST_LOCAL_SAVE_FAILURE === "1") {
+        const observer = spawn(cli, ["--service", address, "--state-root", join(out, "fence-reader"),
+          "annotations", "watch", "--consumer-id", "drawing-save-fence"], { stdio: ["ignore", "pipe", "pipe"] });
+        children.add(observer);
+        observer.once("exit", () => children.delete(observer));
+        observer.stderr.pipe(createWriteStream(join(out, "fence-reader.log")));
+        const journal = [];
+        createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
+        await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
+
+        await clickControl("Draw or save annotation");
+        const stroke = await strokePosition();
+        const fifo = profileStore + ".new";
+        const releasedFifo = join(out, "flush-failure-pipe");
+        await exec("mkfifo", [fifo]);
+        try {
+          await drawStroke(stroke);
+          const taskDir = `/proc/${desktop.pid}/task`;
+          await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
+            readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
+          (waits) => waits.includes("wait_for_partner"));
+          await clickControl("Draw or save annotation");
+          await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
+          await rename(fifo, releasedFifo);
+          const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
+          const [status] = await once(drain, "exit");
+          assert.equal(status, 0);
+        } finally {
+          await unlink(fifo).catch(() => {});
+          await unlink(releasedFifo).catch(() => {});
+        }
+        const staged = await until(() => journal.find(({ record }) => record?.kind === "frame_commit"), Boolean);
+        const deliveredRecords = journal.map(({ record }) => record).filter(Boolean);
+        assert.deepEqual(deliveredRecords.map(({ kind }) => kind), ["live_delta", "frame_commit"]);
+        const [delta, frame] = deliveredRecords;
+        assert.equal(delta.frameId, frame.frame.frameId);
+        assert.equal(delta.strokes.length, 1);
+        assert.equal(delta.strokes[0].strokeId, frame.frame.strokes[0].strokeId);
+        assert.equal(staged.record.entryId, after.entryId);
+        await writeFile(join(out, "fence-journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+        console.log("Same-size PDF zoom changed page pixels. Done waited for a held local stroke write, then the live delta preceded the frame with the same stroke ID after that write failed.");
+        break productExercise;
+      }
+
       const split = await call("split", label, "--direction", "horizontal");
       assert.equal(split.state, "pending");
       const layout = await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 2);
@@ -425,39 +469,6 @@ try {
       assert.equal((await screenshot("drawing-after-rejection.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings")).entryId, loaded.entryId);
       console.log("A correlated frame rejection produced a same-sequence journal gap, and read and capture still showed the saved drawing.");
 
-      if (process.env.SURF_ACE_TEST_LOCAL_SAVE_FAILURE === "1") {
-        await clickControl("Draw or save annotation", secondLabel);
-        const stroke = await strokePosition();
-        const fifo = profileStore + ".new";
-        const releasedFifo = join(out, "flush-failure-pipe");
-        await exec("mkfifo", [fifo]);
-        try {
-          await drawStroke([stroke[0], stroke[1] + 45]);
-          const taskDir = `/proc/${desktop.pid}/task`;
-          await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
-            readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
-          (waits) => waits.includes("wait_for_partner"));
-          await clickControl("Draw or save annotation", secondLabel);
-          await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
-          await rename(fifo, releasedFifo);
-          const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
-          const [status] = await once(drain, "exit");
-          assert.equal(status, 0);
-        } finally {
-          await unlink(fifo).catch(() => {});
-          await unlink(releasedFifo).catch(() => {});
-        }
-        const staged = await until(() => journal.map(({ record }) => record).filter(Boolean)
-          .find((record) => record.kind === "frame_commit" && record.frame.strokes.length > rejectedFrame.frame.strokes.length), Boolean);
-        const deliveredRecords = journal.map(({ record }) => record).filter(Boolean);
-        const position = deliveredRecords.findIndex(({ sourceEventId }) => sourceEventId === staged.sourceEventId);
-        const preceding = deliveredRecords[position - 1];
-        assert.equal(preceding.kind, "live_delta");
-        assert.equal(preceding.frameId, staged.frame.frameId);
-        assert.equal(preceding.strokes.length, 1);
-        assert.equal(preceding.strokes[0].strokeId, staged.frame.strokes.at(-1).strokeId);
-        console.log("Done waited for a held local stroke write. After that write failed, the final live delta preceded the frame with the same stroke ID.");
-      }
 
       const beforeClose = await localState();
       const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
