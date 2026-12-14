@@ -110,7 +110,7 @@ try {
   const plainPath = join(evidence, "pdf-draft-base.png");
   const drawnPath = join(evidence, "pdf-draft-ink.png");
   const plain = await follow(await command("capture", address, "--out", plainPath), ({ state }) => state === "displayed");
-  const drawn = await follow(await command("capture", address, "--include-drawings", "--out", drawnPath),
+  const drawn = await follow(await command("capture", address, "--out", drawnPath, "--include-drawings"),
     ({ state }) => state === "displayed");
   assert.equal(plain.entryId, entry.entryId);
   assert.equal(drawn.entryId, entry.entryId);
