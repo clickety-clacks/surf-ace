@@ -652,8 +652,36 @@ try {
   assert.equal(alpha.observed.filter(message => message.requestId === 'restart').length, 1);
 
   // The replacement joins while the preceding socket is still live.
-  const successor = await display(second, a.welcome);
+  const preReplacement = await list(observer);
+  const revisionLock = new Client({ connectionString: WITNESS_DATABASE_URL });
+  await revisionLock.connect();
+  let incoming;
+  try {
+    await revisionLock.query('BEGIN; LOCK TABLE outbound_fleet_witness IN SHARE MODE');
+    incoming = display(second, a.welcome);
+    await until(async () => {
+      await revisionLock.query('SELECT pg_stat_clear_snapshot()');
+      const blocked = await revisionLock.query(`SELECT 1 FROM pg_stat_activity
+        WHERE application_name = $1 AND wait_event_type = 'Lock'
+        AND query LIKE 'UPDATE outbound_fleet_witness SET directory_revision%'`,
+        [second.applicationName + '-witness']);
+      return blocked.rowCount > 0;
+    });
+    const visible = await list(observer);
+    assert.equal(visible.revision, preReplacement.revision);
+    assert.deepEqual(visible.windows, preReplacement.windows);
+    assert.equal(expect(await status(observer, 'restart', aTarget), 'result').state, 'committed');
+  } finally {
+    await revisionLock.query('ROLLBACK');
+    await revisionLock.end();
+  }
+  const successor = await incoming;
+  const afterWelcome = await list(observer);
+  assert(afterWelcome.revision > preReplacement.revision);
+  assert(afterWelcome.windows.filter(window => window.installationId === a.welcome.installationId)
+    .every(window => !window.online));
   await aAgain.peer.closed;
+  console.log(JSON.stringify({ type: 'directoryRevisionVerified', priorRouteDuringWitnessWait: true, coherentReplacement: true }));
   assert.deepEqual(await announce(successor, sameLocalRefs), aNames);
   await confirm(successor, 1);
   alpha.attach(successor.peer);

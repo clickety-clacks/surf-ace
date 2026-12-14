@@ -96,6 +96,7 @@ export async function startFleetService(options: Options) {
   const pendingMutations = new Map<string, { address: Target; action: string; args: Fields }>();
   const transfers = new Transfers();
   let directoryRevision = 1;
+  let publishedDirectory: ReturnType<typeof directory>;
   let windows: Window[] = [];
   let targets = new Map<string, {
     installation: string; window: string; windowGeneration: number; paneGeneration: number;
@@ -114,9 +115,8 @@ export async function startFleetService(options: Options) {
     onRecovered: snapshot => {
       journal?.restored();
       void ordered(async () => {
-        updateDirectory(snapshot);
         traceAllocation(snapshot);
-        await advanceDirectory();
+        await advanceDirectory(() => updateDirectory(snapshot));
         options.log({ type: 'storeRecovered', fleetId: store.fleetId });
       }).catch(fatal);
     },
@@ -171,10 +171,14 @@ export async function startFleetService(options: Options) {
     });
   }
 
-  async function advanceDirectory(): Promise<void> {
+  async function advanceDirectory(apply: () => void = () => {}): Promise<void> {
     if (!store.ownsFleet || stopping) return;
-    directoryRevision = await store.nextDirectoryRevision();
-    options.log({ type: 'directoryTrace', ...directory() });
+    const revision = await store.nextDirectoryRevision();
+    if (!store.ownsFleet || stopping) return;
+    apply();
+    directoryRevision = revision;
+    publishedDirectory = directory();
+    options.log({ type: 'directoryTrace', ...publishedDirectory });
   }
 
   function reply(session: Session, message: Envelope, type: string, fields: Fields = {}): void {
@@ -236,15 +240,20 @@ export async function startFleetService(options: Options) {
     const installation = await store.enroll(saved);
     if (!live(session)) return;
     const previous = routes.get(installation.id);
-    session.installation = installation.id;
-    session.role = 'display';
-    routes.set(installation.id, session);
-    if (previous) {
-      discardExchanges(previous);
-      previous.socket.terminate();
-      if (previous.confirmed) await advanceDirectory();
-    }
-    reply(session, message, 'welcome', { ...welcome, installationId: installation.id, highestRef: installation.highest_ref });
+    const install = () => {
+      if (!live(session)) return;
+      session.installation = installation.id;
+      session.role = 'display';
+      // Queue welcome before the new socket can receive a relayed status.
+      reply(session, message, 'welcome', { ...welcome, installationId: installation.id, highestRef: installation.highest_ref });
+      routes.set(installation.id, session);
+      if (previous) {
+        discardExchanges(previous);
+        previous.socket.terminate();
+      }
+    };
+    if (previous?.confirmed) await advanceDirectory(install);
+    else install();
   }
 
   async function membershipMessage(session: Session, message: Envelope): Promise<void> {
@@ -254,9 +263,8 @@ export async function startFleetService(options: Options) {
       const announced = inventory(message);
       const result = await store.announce(installation, announced);
       const changed = !isDeepStrictEqual(windows, result.snapshot.directory);
-      if (changed) updateDirectory(result.snapshot);
       if (result.changed) traceAllocation(result.snapshot);
-      if (changed) await advanceDirectory();
+      if (changed) await advanceDirectory(() => updateDirectory(result.snapshot));
       session.assignedRevision = announced.revision;
       reply(session, message, 'assign', result.assignment);
       return;
@@ -267,10 +275,11 @@ export async function startFleetService(options: Options) {
     }
     const snapshot = await store.confirm(installation, revision);
     const changed = !isDeepStrictEqual(windows, snapshot.directory) || !session.confirmed;
-    session.confirmed = live(session);
     if (changed) {
-      updateDirectory(snapshot);
-      await advanceDirectory();
+      await advanceDirectory(() => {
+        session.confirmed = live(session);
+        updateDirectory(snapshot);
+      });
     }
     reply(session, message, 'confirmed', { revision });
   }
@@ -300,7 +309,7 @@ export async function startFleetService(options: Options) {
       const pane = targets.get(address.paneId);
       if (!pane || pane.installation !== address.installationId || pane.window !== address.windowId ||
           pane.windowGeneration !== address.windowGeneration || pane.paneGeneration !== address.paneGeneration) {
-        throw new FleetError('stale_target', 'Target is no longer a confirmed assignment', { directory: directory() });
+        throw new FleetError('stale_target', 'Target is no longer a confirmed assignment', { directory: publishedDirectory });
       }
     }
     const display = routes.get(address.installationId);
@@ -393,7 +402,7 @@ export async function startFleetService(options: Options) {
           else await membershipMessage(session, message);
         });
       } else if (session.role === 'agent' && message.type === 'list') {
-        reply(session, message, 'directory', directory());
+        reply(session, message, 'directory', publishedDirectory);
       } else if (session.role === 'agent' && (message.type === 'invoke' || message.type === 'status')) {
         relayRequest(session, message);
       } else if (session.role === 'display' && message.type === 'result') {
