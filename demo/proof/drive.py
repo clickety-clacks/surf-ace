@@ -87,13 +87,16 @@ class Run:
         require(result["type"] == "directory", f"list: {result}")
         return result
 
-    def result(self, agent, value, pending=("pending",)):
-        if value.get("state") in pending:
-            request = value["requestId"]
-            value = wait_for(
-                lambda: self.cli(agent, "status", request),
-                lambda received: received.get("state") not in pending,
-            )
+    def reconcile(self, agent, request):
+        def settled(value):
+            return (value.get("state") not in ("pending", "unknown")
+                    and value.get("code") not in ("offline", "service_unavailable"))
+
+        return wait_for(lambda: self.cli(agent, "status", request, failure=True), settled)
+
+    def result(self, agent, value):
+        if value.get("state") in ("pending", "unknown"):
+            value = self.reconcile(agent, value["requestId"])
         require(value.get("state") in ("committed", "loaded", "displayed"), f"result: {value}")
         return value
 
@@ -107,8 +110,8 @@ class Run:
 
     def capture(self, agent, target, stem, entry=None, allow_failure=False):
         path = self.directory / f"{stem}.png"
-        value = self.cli(agent, "capture", target, "--out", path, failure=allow_failure)
-        if allow_failure and value.get("state") not in ("pending", "committed", "loaded", "displayed"):
+        value = self.cli(agent, "capture", target, "--out", path, failure=True)
+        if allow_failure and value.get("state") not in ("pending", "unknown", "committed", "loaded", "displayed"):
             self.record({"type": "captureUnavailable", "address": target, "result": value})
             return False
         value = self.result(agent, value)
@@ -159,7 +162,7 @@ def await_inventory(run, previous, added):
 
 
 def show(run, agent, pane, url):
-    result = run.result(agent, run.cli(agent, "show", pane, url))
+    result = run.result(agent, run.cli(agent, "show", pane, url, failure=True))
     return result["entryId"]
 
 
@@ -181,7 +184,7 @@ def scenario(run, args):
     addresses = [next(iter(window["panes"]))["paneLabel"] for window in owners.values()]
     opened_and_split = [
         lambda action=action, index=index, address=address: run.result(
-            f"{action}-{index}", run.cli(f"{action}-{index}", action, address)
+            f"{action}-{index}", run.cli(f"{action}-{index}", action, address, failure=True)
         )
         for index, address in enumerate(addresses)
         for action in ("open", "split")
@@ -241,7 +244,7 @@ def scenario(run, args):
     other = next(pane for pane in all_panes.values() if pane["owner"] != first_pane["owner"])
     run.prompt(f"Foreground {address} for PDF and {other['address']} for the control read")
     pdf, _ = concurrent(
-        lambda: run.result("a", run.cli("a", "show", address, "--pdf", args.pdf.resolve())),
+        lambda: run.result("a", run.cli("a", "show", address, "--pdf", args.pdf.resolve(), failure=True)),
         lambda: run.cli("b", "inspect", other["address"]),
     )
     run.prompt(f"Check the PDF at {address} for readable text and the words Cedar 47")

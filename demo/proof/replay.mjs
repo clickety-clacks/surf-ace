@@ -4,6 +4,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const badgeDirectory = process.env.SURF_ACE_PROOF_BADGE_DIR;
+if (badgeDirectory) mkdirSync(badgeDirectory);
 
 const [url, cliPath, cliState, ...extras] = process.argv.slice(2);
 if (!url || Boolean(cliPath) !== Boolean(cliState) || extras.length) {
@@ -16,10 +21,13 @@ const controllerId = randomUUID();
 const execute = promisify(execFile);
 
 async function cli(...args) {
-  const { stdout } = await execute(cliPath, args, {
+  const execution = await execute(cliPath, args, {
     env: { ...process.env, SURF_ACE_DEMO_URL: url, SURF_ACE_DEMO_STATE: cliState },
+  }).catch((error) => {
+    if (error.stdout) return error;
+    throw error;
   });
-  const result = JSON.parse(stdout);
+  const result = JSON.parse(execution.stdout);
   console.log(JSON.stringify({ type: 'cli', args, result }));
   return result;
 }
@@ -32,6 +40,14 @@ async function connect(label, hello, handle = () => assert.fail('Unexpected forw
   const socket = new WebSocket(url);
   sockets.add(socket);
   const pending = new Map();
+  let enrollment;
+  const record = (event) => {
+    if (badgeDirectory && enrollment?.installationId) {
+      const { installationId, fleetId } = enrollment;
+      appendFileSync(join(badgeDirectory, `display-${encodeURIComponent(installationId)}.jsonl`),
+                     JSON.stringify({ installationId, fleetId, ...event }) + '\n');
+    }
+  };
   socket.addEventListener('close', () => {
     for (const request of pending.values()) request.reject(new Error(`${label}: WebSocket closed`));
     pending.clear();
@@ -39,11 +55,13 @@ async function connect(label, hello, handle = () => assert.fail('Unexpected forw
   });
   const send = (message) => {
     trace('sent', label, message);
+    if (message.type === 'announce') record({ type: 'wireTrace', direction: 'sent', message });
     socket.send(JSON.stringify(message));
   };
   socket.addEventListener('message', ({ data }) => {
     const message = JSON.parse(data);
     trace('received', label, message);
+    if (message.type === 'assign') record({ type: 'wireTrace', direction: 'received', message });
     const request = pending.get(message.id);
     if (request) {
       pending.delete(message.id);
@@ -62,8 +80,10 @@ async function connect(label, hello, handle = () => assert.fail('Unexpected forw
   };
   const welcome = await request('hello', hello);
   assert.equal(welcome.type, 'welcome');
+  enrollment = welcome;
   return {
     request,
+    badge: (revision, windows) => record({ type: 'badgeTrace', revision, windows }),
     welcome,
     close: async () => {
       const closed = once(socket, 'close');
@@ -89,6 +109,7 @@ async function assign(peer, board) {
   const response = await peer.request('announce', board);
   assert.equal(response.type, 'assign');
   assert.equal(response.revision, board.revision);
+  peer.badge(board.revision, response.windows);
   return response.windows;
 }
 
@@ -116,6 +137,20 @@ async function awaitOffline(agent, identity) {
   }
 }
 
+async function settle(response, status) {
+  const requestId = response.requestId;
+  let pause = 10;
+  while (['pending', 'unknown'].includes(response.state)) {
+    assert.ok(requestId, 'handoff or interruption must have a request ID');
+    response = await status(requestId);
+    if (response.state === 'pending' || response.state === 'unknown') {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      pause = Math.min(pause * 2, 1000);
+    }
+  }
+  return response;
+}
+
 try {
   const agent = await connect('agent', { role: 'agent', controllerId });
   const initial = await directory(agent);
@@ -130,13 +165,21 @@ try {
   await old.close();
   let originalInvocations = 0;
   const received = [];
+  const receipts = new Map();
   old = await display('original display rejoin', originalEnrollment, (request, send) => {
-    assert.equal(request.type, 'invoke');
-    originalInvocations += 1;
-    received.push(request);
+    const { id, controllerId, requestId } = request;
+    const key = JSON.stringify([controllerId, requestId]);
+    if (request.type === 'invoke') {
+      assert.ok(!receipts.has(key), 'reconciliation resent the original edit');
+      originalInvocations += 1;
+      received.push(request);
+      receipts.set(key, { state: 'committed', entryId: 'original-entry' });
+    } else {
+      assert.equal(request.type, 'status');
+    }
     send({
-      v: 1, id: request.id, type: 'result', controllerId: request.controllerId,
-      requestId: request.requestId, state: 'committed', entryId: 'original-entry',
+      v: 1, id, type: 'result', controllerId, requestId,
+      ...(receipts.get(key) ?? { state: 'not_committed' }),
     });
   });
   assert.equal(old.welcome.installationId, originalEnrollment.installationId);
@@ -154,7 +197,8 @@ try {
     controllerId, requestId: randomUUID(), target, action: 'show',
     args: { kind: 'url', url: 'https://example.invalid/original' },
   };
-  const receipt = await agent.request('invoke', command);
+  const receipt = await settle(await agent.request('invoke', command),
+    (requestId) => agent.request('status', { controllerId, requestId, target }));
   assert.equal(receipt.entryId, 'original-entry');
   assert.equal(originalInvocations, 1);
   if (cliPath) {
@@ -162,7 +206,7 @@ try {
     assert.equal(listing.windows[0].windowId, before.windowId);
     const address = `${before.windowLabel}${before.panes[0].paneLabel}`;
     const marker = 'https://example.invalid/real-cli';
-    const shown = await cli('show', address, marker);
+    const shown = await settle(await cli('show', address, marker), (id) => cli('status', id));
     assert.equal(shown.entryId, 'original-entry');
     assert.equal(originalInvocations, 2);
     assert.deepEqual(received.at(-1).target, target);
@@ -183,6 +227,7 @@ try {
   assert.deepEqual(await assign(old, first), [before]);
   await confirm(old, 1);
   const close = inventory(2, [], ['window', 'window-pane']);
+  old.badge(2, []);
   assert.deepEqual(await assign(old, close), []);
   await confirm(old, 2);
   assert.equal((await old.request('announce', first)).code, 'stale_inventory');
