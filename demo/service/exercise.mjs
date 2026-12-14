@@ -22,22 +22,25 @@ const peers = [];
 const traces = [];
 let serviceCount = 0;
 
-function launch(database, witness) {
+function launch(database, witness, fault) {
   const run = ++serviceCount;
   const databaseURL = new URL(database);
   const applicationName = 'surf-ace-exercise-' + process.pid + '-' + run;
   databaseURL.searchParams.set('application_name', applicationName);
   const witnessURL = new URL(witness);
   witnessURL.searchParams.set('application_name', applicationName + '-witness');
-  const child = spawn(process.execPath, ['dist/server.js'], {
+  const nodeArgs = fault ? ['--require', './exercise-before-commit.cjs'] : [];
+  const child = spawn(process.execPath, [...nodeArgs, 'dist/server.js'], {
     env: {
       ...process.env,
       DATABASE_URL: databaseURL.toString(),
       WITNESS_DATABASE_URL: witnessURL.toString(),
       HOST: '127.0.0.1',
       PORT: '0',
+      EXERCISE_PRIMARY_SESSION: applicationName,
+      EXERCISE_PAUSE_BOOTSTRAP: fault === 'bootstrap' ? 'yes' : 'no',
     },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe', ...(fault ? ['ipc'] : [])],
   });
   const exited = once(child, 'exit');
   services.push(child);
@@ -233,6 +236,26 @@ async function until(predicate) {
   while (!await predicate()) await delay(10);
 }
 
+async function atPrecommit(run) {
+  await until(() => {
+    assert.equal(run.child.exitCode, null, 'Service exited before the precommit gate');
+    assert.equal(run.child.signalCode, null, 'Service stopped before the precommit gate');
+    return traces.some(event => event.run === run.run && event.type === 'beforeStoreCommit');
+  });
+}
+
+async function readWitness() {
+  const witness = new Client({ connectionString: WITNESS_DATABASE_URL });
+  await witness.connect();
+  try {
+    const { rows } = await witness.query('SELECT fleet_id, accepted_head, prepared_head FROM demo_fleet_witness');
+    assert.equal(rows.length, 1);
+    return rows[0];
+  } finally {
+    await witness.end();
+  }
+}
+
 async function copyDatabase(source, destination) {
   const dump = spawn('pg_dump', ['--no-owner', '--no-privileges', '--dbname', source],
     { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -247,7 +270,23 @@ const largePayload = Buffer.alloc(4 * 1024 * 1024, 0x53).toString('base64');
 const db = new Client({ connectionString: DATABASE_URL, application_name: 'demo-exercise' });
 try {
   await db.connect();
+  const boot = launch(DATABASE_URL, WITNESS_DATABASE_URL, 'bootstrap');
+  await atPrecommit(boot);
+  const bootstrapWitness = await readWitness();
+  assert.equal(bootstrapWitness.accepted_head, null);
+  assert(bootstrapWitness.prepared_head);
+  assert.equal((await db.query('SELECT id FROM fleet')).rowCount, 0);
+  boot.child.kill('SIGKILL');
+  assert.deepEqual(await boot.exited, [null, 'SIGKILL']);
+  assert(!traces.some(event => event.run === boot.run && event.type === 'listening'));
+
   const first = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  assert.notEqual(first.fleetId, bootstrapWitness.fleet_id);
+  const restartedBootstrap = await readWitness();
+  assert.equal(restartedBootstrap.fleet_id, first.fleetId);
+  assert(restartedBootstrap.accepted_head);
+  assert.equal(restartedBootstrap.prepared_head, null);
+  console.log(JSON.stringify({ type: 'precommitBootstrapRecovered', listeningBeforeCrash: false }));
   const contender = launch(DATABASE_URL, WITNESS_DATABASE_URL);
   assert.deepEqual(await contender.exited, [1, null]);
   assert(!traces.some(event => event.run === contender.run && event.type === 'listening'));
@@ -477,10 +516,61 @@ try {
   } finally {
     await witness.end();
   }
-  const fourth = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  const fourth = await launch(DATABASE_URL, WITNESS_DATABASE_URL, 'armed').ready;
   const cFourth = await display(fourth, c.welcome);
   assert.deepEqual(await announce(cFourth, revisedC), cNames);
+  await confirm(cFourth, 2);
   console.log(JSON.stringify({ type: 'preparedHeadRecovered', revision: 2, allocations: cNames.length }));
+
+  // Release an existing window and claim a replacement in one inventory.
+  // Kill after the witness prepare has committed but before the store commit.
+  const arm = once(fourth.child, 'message');
+  fourth.child.send('arm-before-commit');
+  const [armed] = await arm;
+  assert.equal(armed, 'armed-before-commit');
+  const revisedWithRelease = inventory(3, [
+    sameLocalRefs.windows[1],
+    localWindow('window-after-crash', 'pane-after-crash'),
+  ], ['window-1']);
+  const retryNeeded = assert.rejects(cFourth.peer.ask('announce', revisedWithRelease), /Transport closed/);
+  await atPrecommit(fourth);
+  const interruptedWitness = await readWitness();
+  const interruptedStore = await db.query('SELECT continuity_head FROM fleet');
+  assert.equal(interruptedWitness.accepted_head, interruptedStore.rows[0].continuity_head);
+  assert(interruptedWitness.prepared_head);
+  assert.notEqual(interruptedWitness.prepared_head, interruptedWitness.accepted_head);
+  const windowsBeforeCrash = traces.filter(event => event.run === fourth.run && event.type === 'allocationTrace').at(-1);
+  fourth.child.kill('SIGKILL');
+  const [abruptExit] = await Promise.all([fourth.exited, retryNeeded]);
+  assert.deepEqual(abruptExit, [null, 'SIGKILL']);
+  assert.equal(traces.filter(event => event.run === fourth.run && event.type === 'allocationTrace').at(-1), windowsBeforeCrash);
+
+  const staleWhilePrepared = launch(STALE_DATABASE_URL, WITNESS_DATABASE_URL);
+  assert.deepEqual(await staleWhilePrepared.exited, [1, null]);
+  assert(!traces.some(event => event.run === staleWhilePrepared.run && event.type === 'listening'));
+  assert(traces.some(event => event.run === staleWhilePrepared.run && event.message?.includes('does not match the durable witness')));
+  assert.deepEqual(await readWitness(), interruptedWitness);
+
+  const fifth = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  assert.equal(fifth.fleetId, first.fleetId);
+  const [cFifth, fifthReader] = await Promise.all([display(fifth, c.welcome), agent(fifth, 'reader')]);
+  assert.equal(cFifth.welcome.installationId, c.welcome.installationId);
+  const priorDirectory = await list(fifthReader);
+  assert(priorDirectory.windows.some(window => window.windowId === cNames[0].windowId));
+  assert.deepEqual(await announce(cFifth, revisedC), cNames);
+  const reassignedC = await announce(cFifth, revisedWithRelease);
+  assert.deepEqual(reassignedC[0], cNames[1]);
+  assert.notEqual(reassignedC[1].windowId, cNames[0].windowId);
+  assert.equal(reassignedC[1].windowLabel, cNames[0].windowLabel);
+  assert.deepEqual(await announce(cFifth, revisedWithRelease), reassignedC);
+  await confirm(cFifth, 3);
+  const retriedDirectory = await list(fifthReader);
+  assert(!retriedDirectory.windows.some(window => window.windowId === cNames[0].windowId));
+  assert(retriedDirectory.windows.some(window => window.windowId === reassignedC[1].windowId && window.online));
+  console.log(JSON.stringify({
+    type: 'precommitAllocationRecovered', revision: 3, continuedFleet: true,
+    incumbentPreserved: true, retryReplayed: true, staleWhilePreparedRefused: true,
+  }));
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);
@@ -489,7 +579,7 @@ try {
   for (const peer of peers) peer.socket.terminate();
   await Promise.all(services.filter(child => child.exitCode === null && child.signalCode === null).map(async child => {
     const exited = once(child, 'exit');
-    child.kill('SIGTERM');
+    child.kill(child.channel ? 'SIGKILL' : 'SIGTERM');
     await exited;
   }));
   await db.end();

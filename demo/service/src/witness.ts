@@ -40,6 +40,15 @@ export class Witness {
     `);
     const current = result.rows[0];
     if (!store && !current) return;
+    if (!store && current?.accepted === null && current.prepared !== null) {
+      // Bootstrap never committed or published a fleet.
+      await this.db.query(
+        `DELETE FROM demo_fleet_witness
+         WHERE fleet_id = $1 AND accepted_head IS NULL AND prepared_head = $2`,
+        [current.fleetId, current.prepared],
+      );
+      return;
+    }
     if (!store || !current || store.fleetId !== current.fleetId) {
       throw new Error('Fleet continuity cannot be established between the store and witness');
     }
@@ -47,8 +56,16 @@ export class Witness {
       // The store contains the exact successor that the witness prepared.
       // Finish the interrupted commit before serving the directory.
       await this.accept(store);
-    } else if (current.prepared !== null || current.accepted !== store.head) {
+    } else if (current.accepted !== store.head) {
       throw new Error('Fleet store head does not match the durable witness');
+    } else if (current.prepared !== null) {
+      // The accepted head is intact. The unwitnessed successor was never
+      // published, so a retry may create a fresh successor under the locks.
+      await this.db.query(
+        `UPDATE demo_fleet_witness SET prepared_head = NULL
+         WHERE fleet_id = $1 AND accepted_head = $2 AND prepared_head = $3`,
+        [store.fleetId, store.head, current.prepared],
+      );
     }
   }
 
