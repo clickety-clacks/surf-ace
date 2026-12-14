@@ -192,7 +192,9 @@ final class SurfAceResizeUITests: XCTestCase {
         field.tap()
         field.typeText(destination)
         XCTAssertEqual(field.value as? String, destination)
-        app.buttons["Switch fleet…"].tap()
+        let switchFleet = app.buttons["Switch fleet…"].firstMatch
+        XCTAssertTrue(switchFleet.isHittable)
+        switchFleet.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.5)).tap()
         let confirm = app.buttons["Switch fleet"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 15))
         confirm.tap()
@@ -220,6 +222,38 @@ final class SurfAceResizeUITests: XCTestCase {
         let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
         XCTAssertTrue(status.waitForExistence(timeout: 15))
         attachRecoveryScreenshot("A stroke saved on the draft after fleet ref repair")
+    }
+
+    @MainActor
+    func testOutboundLeaveParkedDrawingOpen() async throws {
+        let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_DELTA_GATE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let toolbar = done.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: toolbar.midX - 55, dy: toolbar.minY - 140))
+            .press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: toolbar.midX + 42, dy: toolbar.minY - 68)))
+        let (_, response) = try await URLSession.shared.data(from: gate)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        XCTAssertTrue(done.exists)
+        attachRecoveryScreenshot("A drawing with an acknowledged delta before parking its fleet")
+    }
+
+    @MainActor
+    func testOutboundFinishParkedDrawingAfterRelaunch() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        done.tap()
+        let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Done after relaunch with the original fleet selected")
     }
 
     @MainActor
