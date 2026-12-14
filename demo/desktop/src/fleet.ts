@@ -128,29 +128,35 @@ export class Fleet {
   ) {}
 
   start() {
-    // An explicit location supports networks without multicast. While using it
-    // the display requires no local discovery socket.
-    if (!this.hint) {
-      this.bonjour = new Bonjour({}, (error: Error) => console.error("Fleet discovery:", error.message));
-      const browser = this.bonjour.find({ type: "surf-ace-demo" });
-      browser.on("up", (service: Service) => {
-        const host = service.host.replace(/\.$/, "");
-        const addresses = (service.addresses ?? []).map((address) =>
-          address.includes(":") ? `[${address}]` : address);
-        this.discovered.set(service.fqdn, [...addresses, host].map((address) => ({
-          url: `ws://${address}:${service.port}/ws`, fleetId: service.txt?.fleetId,
-        })));
-        if (!this.connection && !this.retry) this.connect();
-      });
-      browser.on("down", (service: Service) => this.discovered.delete(service.fqdn));
-    }
     this.connect();
+  }
+
+  private browse() {
+    if (this.bonjour) return;
+    this.bonjour = new Bonjour({}, (error: Error) => console.error("Fleet discovery:", error.message));
+    const browser = this.bonjour.find({ type: "surf-ace-demo" });
+    browser.on("up", (service: Service) => {
+      const host = service.host.replace(/\.$/, "");
+      const addresses = (service.addresses ?? []).map((address) =>
+        address.includes(":") ? `[${address}]` : address);
+      this.discovered.set(service.fqdn, [...addresses, host].map((address) => ({
+        url: `ws://${address}:${service.port}/ws`, fleetId: service.txt?.fleetId,
+      })));
+      if (!this.connection && !this.retry) this.connect();
+    });
+    browser.on("down", (service: Service) => this.discovered.delete(service.fqdn));
+  }
+
+  private stopBrowsing() {
+    this.bonjour?.destroy();
+    this.bonjour = undefined;
+    this.discovered.clear();
   }
 
   stop() {
     this.stopped = true;
     clearTimeout(this.retry);
-    this.bonjour?.destroy();
+    this.stopBrowsing();
     this.connection?.socket.terminate();
   }
 
@@ -163,6 +169,9 @@ export class Fleet {
       [this.hint, binding?.url, ...known.map(({ url }) => url), ...discovered.map(({ url }) => url)];
     const url = candidates.find((candidate): candidate is string => !!candidate && !this.tried.has(candidate));
     if (!url) {
+      // Direct locations go first. The browser is needed only after those
+      // candidates have failed, and is torn down after joining.
+      if (!this.moveTo) this.browse();
       if (!candidates.some(Boolean)) {
         this.onStatus("Looking for fleet");
         return;
@@ -257,6 +266,7 @@ export class Fleet {
     connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId };
     if (this.moveTo === url) this.moveTo = undefined;
     connection.joined = true;
+    this.stopBrowsing();
     this.failures = 0;
     this.tried.clear();
     this.onStatus("Joined fleet");

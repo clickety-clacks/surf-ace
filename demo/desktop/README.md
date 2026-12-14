@@ -12,10 +12,10 @@ SURF_ACE_DEMO_URL=ws://127.0.0.1:8787/ws SURF_ACE_DEMO_STATE="$PWD/desktop-a" np
 ```
 
 Launch a second process with a different absolute state directory to enroll a
-second installation. With no deployment hint, the app uses the last successful
-location and browses for `_surf-ace-demo._tcp`. The deployment hint works without
-multicast. Once enrolled, the app checks the fleet identity of a candidate
-before joining. A changed service hint can reconnect to the saved fleet at
+second installation. The app tries the deployment hint and the last successful
+location before browsing for `_surf-ace-demo._tcp`. It leaves discovery idle
+while either direct location works. Once enrolled, the app checks the fleet
+identity of a candidate before joining. A changed service hint can reconnect to the saved fleet at
 a new URL. If only a different fleet is reachable, the old fleet remains
 bound and local controls keep working.
 
@@ -46,7 +46,10 @@ record stays outside the portable backup boundary. A complete clone of
 that record and the underlying filesystem identity can defeat this check.
 
 The CLI can list, show a website or PDF, split, open, close, inspect, capture
-and look up a receipt. A show commits ahead of rendering. A loaded receipt
+and look up a receipt. Inspect reads the currently committed history and entry.
+Capture replies with a pending receipt and runs in the display's local order.
+Status reads known receipts from committed state and reconciles unknown
+requests in local order. A show commits ahead of rendering. A loaded receipt
 comes from completed navigation or PDF page rendering. A displayed receipt
 comes from Chromium frame observation. For PDF capture, Chromium must
 produce a viewport frame with the document canvas revealed. Capture
@@ -116,3 +119,31 @@ immediate PDF captures without waiting for show status. Set
 `SURF_ACE_DEMO_PROOF_OTHER_DB` and `SURF_ACE_DEMO_PROOF_OTHER_WITNESS` to a
 second empty store and witness to exercise rollback, portable copies, an
 unrelated service hint during an outage, and a deliberate move.
+
+### Linux loopback discovery and held-write exercise
+
+Use a disposable dependency install and only the isolated display. Build the
+test library and create its handoff pipe in a disposable directory.
+
+```sh
+gate="$(mktemp -d)"
+mkfifo "$gate/release"
+cc -Wall -Wextra -shared -fPIC proof/write-gate.c -o "$gate/write-gate.so" -ldl
+export SURF_ACE_DEMO_PROOF_WRITE_GATE="$gate"
+export SURF_ACE_DEMO_PROOF_WRITE_GATE_LIBRARY="$gate/write-gate.so"
+export SURF_ACE_DEMO_PROOF_MDNS_PORT=15354
+```
+
+Limit Bonjour to the test loopback transport in that disposable dependency
+install. The real service continues listening only on loopback. This change
+belongs to the test copy of the dependency.
+
+```sh
+sed -i 's@multicast_dns_1.default)(opts);@multicast_dns_1.default)({ ...opts, port: Number(process.env.SURF_ACE_DEMO_PROOF_MDNS_PORT), interface: "127.0.0.1", bind: "224.0.0.251" });@'   node_modules/bonjour-service/dist/lib/mdns-server.js
+```
+
+Run the component exercise above with two independent store and witness
+pairs. The test holds one desktop commit while it reads a known receipt,
+inspects committed history, submits a capture and checks unknown-request
+ordering. It then moves the original service to a new loopback port and
+publishes private DNS-SD advertisements for both fleets.
