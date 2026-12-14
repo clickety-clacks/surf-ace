@@ -91,7 +91,8 @@ function nativeBindings(candidates: readonly Pane[]) {
   return candidates.flatMap((pane) => {
     const target = activeNativeTarget(pane);
     return target?.launchToken ? [{
-      paneId: pane.blankEntryId, ref: pane.ref, token: target.launchToken, pending: target.detachPending,
+      paneId: pane.blankEntryId, ref: pane.ref, token: target.launchToken,
+      pending: target.detachPending, ownedRoute: target.ownedRoute,
     }] : [];
   });
 }
@@ -107,6 +108,8 @@ class NativeHandoffRefused extends EditError {
     for (const pane of panes(window.tree)) {
       const target = activeNativeTarget(pane);
       if (target?.launchToken && this.bindings.some(({ paneId, token }) => paneId === pane.blankEntryId && token === target.launchToken)) {
+        // The intent failed, but its untouched or still attached token has the same owner.
+        target.ownedRoute ??= target.detachPending;
         delete target.detachPending;
       }
     }
@@ -132,7 +135,8 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
   if (fresh.length || recordClose) {
     let surfaceRef: string | undefined;
     try {
-      if (fresh.length) surfaceRef = await bridge.preflightNativeDetach(windowRef, fresh);
+      const unrouted = fresh.filter(({ ownedRoute }) => !ownedRoute);
+      if (unrouted.length) surfaceRef = await bridge.preflightNativeDetach(windowRef, unrouted);
     } catch (error) {
       if (views.quitting) throw error;
       throw new EditError("native_detach_failed", String(error));
@@ -140,9 +144,9 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
     // Keep the whole close intent and every route in one durable edit before any detach.
     await store.order(async () => {
       const state = structuredClone(store.state);
-      for (const { paneId, ref, token } of fresh) {
+      for (const { paneId, ref, token, ownedRoute } of fresh) {
         const { target } = bindingTarget(state, paneId, token);
-        target.detachPending = { surfaceRef: surfaceRef!, paneRef: ref };
+        target.detachPending = ownedRoute ?? { surfaceRef: surfaceRef!, paneRef: ref };
       }
       const { paneId, token } = bindings[0];
       recordClose?.(state, bindingTarget(state, paneId, token).window);
@@ -163,6 +167,7 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
       const { target } = bindingTarget(state, paneId, token);
       delete target.launchToken;
       delete target.detachPending;
+      delete target.ownedRoute;
       await store.save(state);
     });
     views.redraw();
@@ -227,7 +232,17 @@ function finishClosedWork(state: State) {
   }
 }
 
+function savedLocalNativeClose(window: LocalWindow): LocalEdit | undefined {
+  const pending = window.localNativeClose;
+  if (!pending) return;
+  if (!pending.paneId) return { action: "closeWindow", windowRef: window.ref };
+  const pane = panes(window.tree).find(({ blankEntryId }) => blankEntryId === pending.paneId);
+  if (pane) return { action: "close", windowRef: window.ref, paneRef: pane.ref };
+}
+
 async function localEdit(edit: LocalEdit) {
+  const requested = edit;
+  let resumeBeforeRequested = false;
   let entry: Entry | undefined;
   let bytes: Buffer | undefined;
   if (edit.action === "url") entry = makeEntry({ kind: "url", url: edit.url });
@@ -241,8 +256,14 @@ async function localEdit(edit: LocalEdit) {
   }
   await windowEdit(edit.windowRef, async () => {
     const active = store.state.windows.find(({ ref }) => ref === edit.windowRef);
-    const found = "paneRef" in edit ? locate(store.state, edit.windowRef, edit.paneRef) : undefined;
     const closing = edit.action === "closeWindow" || edit.action === "close";
+    const saved = closing && active && savedLocalNativeClose(active);
+    if (saved) {
+      resumeBeforeRequested = saved.action !== edit.action ||
+        ("paneRef" in saved && "paneRef" in edit && saved.paneRef !== edit.paneRef);
+      edit = saved;
+    }
+    const found = "paneRef" in edit ? locate(store.state, edit.windowRef, edit.paneRef) : undefined;
     let affected: Pane[] = [];
     if (edit.action === "closeWindow" && active) affected = panes(active.tree);
     else if (found && (closing || entry || edit.action === "clear" ||
@@ -318,6 +339,10 @@ async function localEdit(edit: LocalEdit) {
     }
     throw error;
   });
+  if (resumeBeforeRequested && store.state.windows.some(({ ref, localNativeClose }) =>
+    ref === requested.windowRef && !localNativeClose)) {
+    await localEdit(requested);
+  }
 }
 
 function keyOf(command: Command) {
@@ -980,9 +1005,7 @@ async function start() {
       const { ref, localNativeClose } = window;
       const leaves = panes(window.tree);
       if (localNativeClose) {
-        const pane = leaves.find(({ blankEntryId }) => blankEntryId === localNativeClose.paneId);
-        const edit: LocalEdit | undefined = !localNativeClose.paneId ? { action: "closeWindow", windowRef: ref } :
-          pane && { action: "close", windowRef: ref, paneRef: pane.ref };
+        const edit = savedLocalNativeClose(window);
         if (edit) void localEdit(edit).catch((error) => { if (!views.quitting) views.setError(String(error)); });
       } else if (!remoteCloses.has(ref)) {
         const uncertain = leaves.filter((pane) => activeNativeTarget(pane)?.detachPending);

@@ -339,7 +339,7 @@ export function closeWindow(state: State, window: LocalWindow) {
 
 function clearLaunchBindings(pane: Pane) {
   for (const target of Object.values(pane.targets ?? {})) {
-    if (!target.detachPending) delete target.launchToken;
+    if (!target.detachPending && !target.ownedRoute) delete target.launchToken;
   }
 }
 
@@ -482,7 +482,7 @@ function document({ nextRef, windows }: State): Document {
     if (!("ref" in tree)) return { ...tree, children: tree.children.map(portable) };
     const { drawings: _drawings, fleetRefs: _fleetRefs, ...pane } = tree;
     if (pane.targets) pane.targets = Object.fromEntries(Object.entries(pane.targets).map(([id, target]) => {
-      const { launchToken: _launchToken, detachPending: _detachPending, ...descriptor } = target;
+      const { launchToken: _launchToken, detachPending: _detachPending, ownedRoute: _ownedRoute, ...descriptor } = target;
       return [id, descriptor];
     }));
     return pane;

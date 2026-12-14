@@ -9,13 +9,16 @@ import {
   type NativePaneMaterializationPane,
 } from "./native-pane-bridge.js";
 
+type NativeRoute = { surfaceRef: string; paneRef: string };
+
 export type NativeTarget = {
   targetId: string;
   targetEpoch: number;
   registrationState: "before_attach" | "attached";
   spec: NativeSpec;
   launchToken?: string;
-  detachPending?: { surfaceRef: string; paneRef: string };
+  detachPending?: NativeRoute;
+  ownedRoute?: NativeRoute;
 };
 
 export type PresentationSnapshot = {
@@ -180,7 +183,7 @@ export class ProductAppliance {
     return surfaceIdentity(snapshot);
   }
 
-  async detachNativeTarget(windowRef: string, route: { surfaceRef: string; paneRef: string }, launchToken: string) {
+  async detachNativeTarget(windowRef: string, route: NativeRoute, launchToken: string) {
     const window = this.windows.get(windowRef);
     if (!window) throw new Error("Native window presentation is unavailable");
     if (window.detached.has(launchToken)) return;
