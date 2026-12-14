@@ -6,6 +6,7 @@ import { restoreWindowPlacement } from "./window-placement.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import type { ProductAppliance, NativeEvent, PresentationSnapshot } from "./appliance-host.js";
 import type { Composition } from "@surf-ace/protocol/outbound";
+import { browserContentScaleScript } from "./renderer/browser-content-scale.js";
 
 export type LocalEdit =
   { action: "open" | "closeWindow"; windowRef: string } |
@@ -75,6 +76,8 @@ type PaneView = {
   finishPdfPaint?: () => void;
   selection: string;
   scrollOffset: { x: number; y: number };
+  scale: number;
+  scaleRevision: number;
 };
 type Frame = {
   ref: string;
@@ -157,6 +160,14 @@ export class Views {
         if (!pane) continue;
         pane.selection = observation.selection;
         pane.scrollOffset = observation.scrollOffset;
+        break;
+      }
+    });
+    ipcMain.on("surf-ace-terminal-scale", (event, result: { revision: number; mode: string }) => {
+      for (const frame of this.frames.values()) {
+        const pane = [...frame.panes.values()].find(({ view }) => view.webContents === event.sender);
+        if (pane?.entry?.kind !== "terminal" || result.revision !== pane.scaleRevision) continue;
+        pane.view.webContents.setZoomFactor(result.mode === "public-terminal-font" ? 1 : pane.scale);
         break;
       }
     });
@@ -331,8 +342,11 @@ export class Views {
         const draft = this.drawings.get(ref);
         if (!visible) pane.finishPdfPaint?.();
         pane.view.setVisible(visible && !draft);
-        if (pane.view.webContents.getZoomFactor() !== localPane.scale) pane.view.webContents.setZoomFactor(localPane.scale);
         if (pane.entry?.entryId !== entry?.entryId || pane.epoch === 0) this.navigate(frame, ref, pane, entry);
+        if (pane.scale !== localPane.scale) {
+          pane.scale = localPane.scale;
+          this.scalePane(pane);
+        }
         this.observeFrame(frame, ref, pane);
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
         const delivered = saved && deliveryState(state.annotations, saved.eventId)?.phase === "delivered";
@@ -433,9 +447,11 @@ export class Views {
     frame.window.contentView.addChildView(view);
     const pane: PaneView = {
       view, epoch: 0, ready: Promise.resolve(), phase: "loading", observing: false, selection: "", scrollOffset: { x: 0, y: 0 },
+      scale: 1, scaleRevision: 0,
     };
     frame.panes.set(ref, pane);
     this.installInput(frame, view.webContents, ref);
+    view.webContents.on("did-finish-load", () => this.scalePane(pane));
     view.webContents.on("render-process-gone", () => {
       if (this.quitting || frame.panes.get(ref) !== pane) return;
       frame.presentationRevision++;
@@ -458,6 +474,16 @@ export class Views {
         pane.finishPdfPaint = undefined;
         resolve();
       };
+    });
+  }
+
+  private scalePane(pane: PaneView) {
+    const contents = pane.view.webContents;
+    contents.setZoomFactor(pane.scale);
+    if (pane.entry?.kind !== "terminal" || contents.isLoadingMainFrame()) return;
+    const revision = ++pane.scaleRevision;
+    void contents.executeJavaScript(browserContentScaleScript(pane.scale, "terminal", revision)).catch((error) => {
+      if (!contents.isDestroyed() && pane.scaleRevision === revision) console.error("Terminal font scale:", String(error));
     });
   }
 
