@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { capture, parseArgs, run, sha256, unpackElectronArchive, writeCanonicalJson } from "./release-lib.mjs";
 import pixels from "./png-pixel-evidence.cjs";
-import { verifyClientAppVersion } from "./smoke-lib.mjs";
+import { verifyClientAppIdentity } from "./smoke-lib.mjs";
 
 async function readCandidate(file, expectedCommit) {
   const manifest = JSON.parse(await fs.readFile(file, "utf8"));
@@ -123,7 +123,7 @@ async function waitForDisplays(context) {
       const online = directory.windows.filter(({ online, panes }) => online && panes.length);
       if (new Set(online.map(({ installationId }) => installationId)).size === desktops.length) {
         for (const desktop of desktops) {
-          const identity = await verifyClientAppVersion(desktop.diagnosticLog, context.version);
+          const identity = await verifyClientAppIdentity(desktop.diagnosticLog, context);
           await writeCanonicalJson(evidence(`${desktop.label}-app-identity.json`), identity);
           await recordDisplayProcesses(desktop.pid, desktop.label);
         }
@@ -207,6 +207,8 @@ const args = parseArgs(process.argv.slice(2), ["first-manifest", "first-commit",
   "second-manifest", "second-commit", "scenario", "server-manifest", "annotation-checkpoints",
 ]);
 const mac = process.platform === "darwin";
+const uiDriver = process.env.SURF_ACE_QUALIFICATION_UI;
+const withAnnotations = Boolean(args["annotation-checkpoints"] || uiDriver);
 assert.ok(mac || process.platform === "linux", "qualification requires Linux or macOS");
 const evidenceRoot = path.resolve(args["evidence-dir"]);
 const evidence = (name) => path.join(evidenceRoot, name);
@@ -285,7 +287,7 @@ async function launchDesktops(packages, home, phase, url, count) {
   const executable = path.join(app, mac ? "Contents/MacOS/Surf Ace" : "surf-ace");
   const profiles = Array.from({ length: count }, (_, index) => path.join(home, `display-${index + 1}`));
   context = {
-    cli: packages.cli, skill: packages.skill, env, phase, profiles, version: packages.version,
+    cli: packages.cli, skill: packages.skill, env, phase, profiles, version: packages.version, commit: packages.commit,
     cliState: path.join(home, "cli"), profile: profiles[0], serviceUrl: url,
   };
   for (const [index, profile] of profiles.entries()) {
@@ -360,8 +362,8 @@ async function scenario(phase) {
     displays: profiles.length,
     evidenceDir: evidenceRoot,
     baseline: evidence("seed/baseline.json"),
-    observation: evidence("observe/observation.json"),
-    annotationMode: checkpoints ? "checkpoints" : "unattended",
+    annotationMode: withAnnotations ? "checkpoints" : "unattended",
+    ...(uiDriver ? { uiDriver } : {}),
     ...(checkpoints ? { annotationCheckpoints: path.resolve(checkpoints) } : {}),
   });
   const driver = path.resolve(args.scenario ?? "scripts/qualification/outbound/packaged.mjs");
@@ -373,6 +375,20 @@ async function scenario(phase) {
       else reject(new Error(`scenario ${phase} failed: ${signal ?? code}`));
     });
   });
+  if (withAnnotations && ["seed-first", "save-first-offline", "observe-upgrade-offline"].includes(phase)) {
+    const transcript = await fs.readFile(evidence(`outbound-${phase}/transcript.jsonl`), "utf8");
+    const rows = transcript.trim().split("\n").map((line) => JSON.parse(line));
+    const observations = rows.filter((row) => row.type === "uiObservation" && row.phase === phase);
+    assert.equal(observations.length, 1, `${phase} must record an actual drawing observation`);
+    const screenshot = observations[0].observation.screenshot;
+    const savedPath = evidence(`outbound-${phase}/drawing-observation${path.extname(screenshot)}`);
+    if (path.resolve(screenshot) !== savedPath) await fs.copyFile(screenshot, savedPath);
+    await writeCanonicalJson(evidence(`outbound-${phase}/drawing-observation.json`), {
+      ...observations[0].observation,
+      screenshot: path.relative(evidenceRoot, savedPath),
+      screenshotSha256: await sha256(savedPath),
+    });
+  }
 }
 
 async function complete(context, result, states) {
@@ -435,7 +451,7 @@ async function packagedSmoke(packages) {
     await fs.writeFile(html, '<main style="background:#d93636;color:white">Surf Ace authored content</main>');
     const authored = await complete(context, await cliJson(context, ["show", address, "--html", html]), ["displayed"]);
     assert.notEqual(authored.entryId, urlShow.entryId, "distinct shows must have distinct entries");
-    await complete(context, await cliJson(context, ["history", address, "back"]), ["displayed"]);
+    await complete(context, await cliJson(context, ["history", address, "back"]), ["committed", "displayed"]);
     const current = await cliJson(context, ["read", address]);
     assert.equal(current.entryId, urlShow.entryId, "Back must restore the framing-protected page");
     const image = evidence("capture.png");
@@ -484,12 +500,12 @@ try {
     await writeCanonicalJson(evidence("first-state.json"), expected);
     await captureSavedEntries(context, expected);
     await stopService();
-    if (args["annotation-checkpoints"]) await scenario("save-first-offline");
+    if (withAnnotations) await scenario("save-first-offline");
     await stopDesktops(true);
 
     await install(secondPackages);
     await launchDesktops(secondPackages, state, "upgrade", url, 2);
-    if (args["annotation-checkpoints"]) await scenario("observe-upgrade-offline");
+    if (withAnnotations) await scenario("observe-upgrade-offline");
     const upgraded = await launchService(secondPackages, "upgrade", listening.port);
     assert.equal(upgraded.fleetId, listening.fleetId);
     const actual = await snapshot(context, await waitForDisplays(context));
@@ -497,7 +513,7 @@ try {
     assert.deepEqual(actual, expected, "upgraded fleet addresses, topology and readable work");
     await captureSavedEntries(context, actual);
     await scenario("verify-upgrade");
-    const observation = JSON.parse(await fs.readFile(evidence("observe/observation.json"), "utf8"));
+    const observation = JSON.parse(await fs.readFile(evidence("outbound-verify-upgrade/observation.json"), "utf8"));
     for (const field of ["fleetId", "windows", "views"]) {
       assert.deepEqual(observation[field], baseline[field], `shared scenario ${field} before the first B edit`);
     }
@@ -511,11 +527,14 @@ try {
     await launchDesktops(secondPackages, freshState, "fresh-second", `ws://127.0.0.1:${fresh.port}/ws`, 2);
     await waitForDisplays(context);
     await scenario("fresh-second");
+    const clean = JSON.parse(await fs.readFile(evidence("outbound-fresh-second/fresh.json"), "utf8"));
+    assert.equal(clean.fleetId, fresh.fleetId, "fresh B evidence must come from its new fleet");
+    assert.equal(new Set(clean.windows.map(({ installationId }) => installationId)).size, 2);
     await stopDesktops(true);
     await stopService();
     await writeCanonicalJson(evidence("result.json"), {
       status: "passed", first: first.commit, second: second.commit, displays: 2,
-      annotation: args["annotation-checkpoints"] ? "observed" : "unrun",
+      annotation: withAnnotations ? "observed" : "unrun",
     });
   }
 } finally {

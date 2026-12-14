@@ -1,22 +1,18 @@
 import fs from "node:fs/promises";
 import { sha256 } from "./release-lib.mjs";
 
-export async function verifyClientAppVersion(diagnosticLogPath, expectedVersion) {
-  if (typeof expectedVersion !== "string" || !/^\d+\.\d+\.\d+(?:-rc[1-9]\d*)?$/.test(expectedVersion)) {
-    throw new Error("tightbeam_client_expected_version_invalid");
-  }
+export async function verifyClientAppIdentity(diagnosticLogPath, expected) {
   const diagnostic = await fs.readFile(diagnosticLogPath, "utf8");
-  const launchLines = diagnostic.split(/\r?\n/)
-    .filter((line) => line.includes("[surf-ace:app] event=app_launch"));
-  if (launchLines.length !== 1) throw new Error("tightbeam_client_app_launch_identity_missing_or_ambiguous");
-  const match = launchLines[0].match(/(?:^|\s)app_version=([^\s]+)/);
-  if (!match) throw new Error("tightbeam_client_app_version_missing");
-  if (match[1] !== expectedVersion) {
-    throw new Error(`tightbeam_client_app_version_mismatch:${match[1]}:${expectedVersion}`);
-  }
-  return {
-    evidenceSha256: await sha256(diagnosticLogPath),
-    source: "electron.app.getVersion",
-    version: match[1],
-  };
+  const launches = diagnostic.split(/\r?\n/).flatMap((line) => {
+    try {
+      const record = JSON.parse(line);
+      return record.event === "app_launch" ? [record] : [];
+    } catch {
+      return [];
+    }
+  });
+  if (launches.length !== 1) throw new Error("surf_ace_client_app_launch_identity_missing_or_ambiguous");
+  const { version, commit } = launches[0];
+  if (version !== expected.version || commit !== expected.commit) throw new Error("surf_ace_client_app_identity_mismatch");
+  return { source: "app_launch", version, commit, evidenceSha256: await sha256(diagnosticLogPath) };
 }

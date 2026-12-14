@@ -57,7 +57,7 @@ import {
   TOOLCHAINS,
 } from "./tightbeam-release-config.mjs";
 import { verifyTightbeamChecksums } from "./smoke-tightbeam-release.mjs";
-import { verifyClientAppVersion } from "./smoke-lib.mjs";
+import { verifyClientAppIdentity } from "./smoke-lib.mjs";
 import { verifySmokeReceipt, writeSmokeReceipt } from "./write-smoke-receipt.mjs";
 import { publicReleaseNames, publicReleaseNamesFromTags } from "./public-release-names.mjs";
 
@@ -95,11 +95,6 @@ test("release smoke verifier can be imported from a Node stdin script", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "import-ok");
 });
-
-async function recordClientAppLaunch(logPath, version = TIGHTBEAM.version) {
-  await fs.mkdir(path.dirname(logPath), { recursive: true });
-  await fs.writeFile(logPath, `2026-09-27T00:00:00.000Z [surf-ace:app] event=app_launch app_version=${version} platform=linux\n`);
-}
 
 async function temporary(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "surf-ace-release-test-"));
@@ -301,35 +296,19 @@ test("Linux Electron ZIP launcher binds the expected name and documented sandbox
   assert.equal((await fs.stat(installed)).mode & 0o111, 0o111);
 });
 
-test("running Electron release identity is read from one app_launch diagnostic and hash-bound", async (t) => {
+test("running Electron release identity binds one app_launch record to the selected version and commit", async (t) => {
   const root = await temporary(t);
   const diagnostic = path.join(root, "client-flight-recorder.ndjson");
-  await recordClientAppLaunch(diagnostic, "0.2.1");
-  const identity = await verifyClientAppVersion(diagnostic, "0.2.1");
-  assert.equal(identity.source, "electron.app.getVersion");
-  assert.equal(identity.version, "0.2.1");
-  assert.equal(identity.evidenceSha256, createHash("sha256").update(await fs.readFile(diagnostic)).digest("hex"));
-  await recordClientAppLaunch(diagnostic, "0.1.0");
-  await assert.rejects(verifyClientAppVersion(diagnostic, "0.2.1"), /tightbeam_client_app_version_mismatch/);
-  await fs.writeFile(diagnostic, "no app launch evidence\n");
-  await assert.rejects(verifyClientAppVersion(diagnostic, "0.2.1"), /tightbeam_client_app_launch_identity_missing_or_ambiguous/);
-});
-
-test("running Electron release candidate identity must match the exact selected version", async (t) => {
-  const root = await temporary(t);
-  const diagnostic = path.join(root, "client-flight-recorder.ndjson");
-  await recordClientAppLaunch(diagnostic, "0.2.10-rc1");
-  const identity = await verifyClientAppVersion(diagnostic, "0.2.10-rc1");
-  assert.equal(identity.source, "electron.app.getVersion");
-  assert.equal(identity.version, "0.2.10-rc1");
-  assert.equal(identity.evidenceSha256, createHash("sha256").update(await fs.readFile(diagnostic)).digest("hex"));
-  for (const observedVersion of ["0.2.10", "0.2.10-rc2"]) {
-    await recordClientAppLaunch(diagnostic, observedVersion);
-    await assert.rejects(verifyClientAppVersion(diagnostic, "0.2.10-rc1"), /tightbeam_client_app_version_mismatch/);
+  const expected = { version: "0.2.10-rc1", commit: "a".repeat(40) };
+  const launch = { event: "app_launch", ...expected };
+  await fs.writeFile(diagnostic, `${JSON.stringify(launch)}\n`);
+  const identity = await verifyClientAppIdentity(diagnostic, expected);
+  assert.deepEqual(identity, { source: "app_launch", ...expected, evidenceSha256: await sha256(diagnostic) });
+  for (const mismatch of [{ version: "0.2.10-rc2" }, { commit: "b".repeat(40) }]) {
+    await assert.rejects(verifyClientAppIdentity(diagnostic, { ...expected, ...mismatch }), /surf_ace_client_app_identity_mismatch/);
   }
-  for (const expectedVersion of [null, "0.2.10-rc0", "0.2.10-rc01", "0.2.10-rc", "0.2.10-beta.1"]) {
-    await assert.rejects(verifyClientAppVersion(diagnostic, expectedVersion), /tightbeam_client_expected_version_invalid/);
-  }
+  await fs.appendFile(diagnostic, `${JSON.stringify(launch)}\n`);
+  await assert.rejects(verifyClientAppIdentity(diagnostic, expected), /surf_ace_client_app_launch_identity_missing_or_ambiguous/);
 });
 
 test("tracked-product guard detects worktree and index changes", async (t) => {
