@@ -435,12 +435,10 @@ export function overlayRequestForCompositor(
     ...materialization.overlaySet,
     regions: materialization.overlaySet.regions.map((region) => {
       const pane = panesById.get(String(region.paneId));
-      if (!pane || region.kind !== "native_pane") {
-        return region;
-      }
+      const overlay = { ...region, kind: "other" as const };
+      if (!pane) return overlay;
       return {
-        ...region,
-        kind: "other",
+        ...overlay,
         paneId: compositorPaneIdForSurface(materialization.focus.surfaceId, pane.id),
         paneInstanceId: nativePaneInstanceIdForCompositor(pane),
         rect: {
