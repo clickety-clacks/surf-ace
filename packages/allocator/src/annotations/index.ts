@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { QueryResultRow } from "pg";
-import { canonicalJson } from "@surf-ace/protocol";
+import { canonicalJson } from "@surf-ace/protocol/outbound";
 import { retainPrefix, saveUsage, type JournalHead as Head } from "./retention.js";
 import {
   canonicalRecord, digest, JournalError, recordForDelivery, sequence,
