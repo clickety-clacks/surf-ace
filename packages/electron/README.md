@@ -54,8 +54,11 @@ DATABASE_URL=postgresql://localhost/surf_ace_test \
 The service listens on a disposable loopback port. The exercise drives the
 app through the public CLI, checks Chromium's protected-site and PDF pixels,
 and verifies clean-quit restoration from the same profile. Set
-`SURF_ACE_TEST_XDOTOOL` to the path of xdotool on the isolated X11 display
-to check real keyboard delivery and resized capture geometry. An
+`SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_ELECTRON_B` to two packages'
+executable paths to verify an in-place upgrade. Set `SURF_ACE_TEST_XDOTOOL`
+to the path of xdotool on the isolated X11 display to check keyboard input,
+resized capture geometry, hidden and restored views, a renderer crash, and
+offline mouse drawing and delivery after a relaunch. An
 unprivileged virtual display that cannot start Electron's sandbox can use
 `SURF_ACE_TEST_UNSANDBOXED=1` for this test process. The packaging and
 appliance exercises separately verify their actual shipped environments.

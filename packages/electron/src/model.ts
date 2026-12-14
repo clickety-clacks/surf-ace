@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Layout, PaneKey, SavedAssignment, Target, Viewport, WindowAssignment, PaneAssignment } from "@surf-ace/protocol/outbound";
 import type { BlobInfo } from "./transfers.js";
 import type { NativeTarget } from "./appliance-host.js";
-import { emptyAnnotationOutbox, type AnnotationOutboxState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
+import { emptyAnnotationOutbox, finalizeWindow, type AnnotationOutboxState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 
 export type { Layout, PaneKey, Target, Viewport };
 export type WindowName = WindowAssignment;
@@ -195,6 +195,7 @@ export function closePane(state: State, window: LocalWindow, pane: Pane) {
 
 export function closeWindow(state: State, window: LocalWindow) {
   changeInventory(state);
+  finalizeWindow(state.annotations, window.ref);
   state.names = retire(state.names, state.releases, window.ref);
   for (const fleet of Object.values(state.parkedFleets)) {
     fleet.names = retire(fleet.names, fleet.releases, window.ref);

@@ -681,7 +681,8 @@ async function start() {
       for (const receipt of Object.values(state.receipts)) {
         if (receipt.action !== "show" || receipt.paneRef !== event.paneRef || receipt.entryId !== event.entryId ||
             receipt.state === "superseded") continue;
-        if (receipt.state === "displayed" && event.phase !== "displayed") continue;
+        if (receipt.presentationRevision !== undefined && event.presentationRevision < receipt.presentationRevision) continue;
+        if (receipt.state === "displayed" && event.presentationRevision === receipt.presentationRevision && event.phase !== "displayed") continue;
         receipt.state = event.phase;
         receipt.presentationRevision = event.presentationRevision;
         receipt.message = event.message;

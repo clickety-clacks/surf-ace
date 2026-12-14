@@ -6,6 +6,7 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
+import { createConnection, createServer as createProxy } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
 import electron from "electron";
@@ -19,6 +20,8 @@ assert(serviceEntry && cli && process.env.DATABASE_URL && process.env.WITNESS_DA
   "Set the real service and CLI paths and the isolated store and witness URLs.");
 await mkdir(out);
 const children = new Set();
+const desktopSockets = new Set();
+let desktopProxy;
 let typed = "";
 const site = createServer((request, response) => {
   const page = new URL(request.url, "http://127.0.0.1");
@@ -83,25 +86,46 @@ function testPdf() {
 
 try {
   const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
-  let address;
+  let servicePort;
   const lines = createInterface({ input: service.stderr });
   for await (const line of lines) {
     if (line.startsWith("{")) {
       const event = JSON.parse(line);
       if (event.type === "listening") {
-        address = `ws://127.0.0.1:${event.port}/ws`;
+        servicePort = event.port;
         break;
       }
     }
   }
-  assert(address, "Service did not reach its listening state");
+  assert(servicePort, "Service did not reach its listening state");
+  const address = `ws://127.0.0.1:${servicePort}/ws`;
   const electronArgs = process.env.SURF_ACE_TEST_UNSANDBOXED === "1" ? ["--no-sandbox", "--disable-gpu"] : [];
   const profile = join(out, "display");
   const xdotool = process.env.SURF_ACE_TEST_XDOTOOL;
   if (xdotool) electronArgs.push("--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0");
-  electronArgs.push(`--user-data-dir=${profile}`, ".");
-  const env = { ...process.env, SURF_ACE_URL: address };
-  let desktop = start(electron, electronArgs, env, "desktop.log");
+  electronArgs.push(`--user-data-dir=${profile}`);
+  let partitioned = false;
+  desktopProxy = createProxy((client) => {
+    desktopSockets.add(client);
+    client.on("error", () => client.destroy());
+    client.once("close", () => desktopSockets.delete(client));
+    if (partitioned) return;
+    const upstream = createConnection({ host: "127.0.0.1", port: servicePort });
+    upstream.on("error", () => client.destroy());
+    client.once("close", () => upstream.destroy());
+    upstream.once("close", () => client.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+  desktopProxy.listen(0, "127.0.0.1");
+  await once(desktopProxy, "listening");
+  const env = { ...process.env, SURF_ACE_URL: `ws://127.0.0.1:${desktopProxy.address().port}/ws` };
+  function launch(build, log) {
+    return start(build ?? electron, build ? electronArgs : [...electronArgs, "."], env, log);
+  }
+  const buildA = process.env.SURF_ACE_TEST_ELECTRON_A;
+  const buildB = process.env.SURF_ACE_TEST_ELECTRON_B;
+  assert(!!buildA === !!buildB, "Supply both packaged launchers for the upgrade exercise.");
+  let desktop = launch(buildA, "desktop.log");
 
   async function call(...args) {
     const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args]);
@@ -152,7 +176,7 @@ try {
   assert.equal(observed.entryId, painted.entryId);
   assert.equal(observed.history.length, 2);
   await stop(desktop);
-  desktop = start(electron, electronArgs, env, "desktop-restored.log");
+  desktop = launch(buildB, "desktop-restored.log");
   const restored = await until(() => call("list"), (value) => value.windows?.[0]?.online);
   assert.equal(restored.windows[0].windowId, first.windowId);
   assert.equal(restored.windows[0].panes[0].paneId, pane.paneId);
@@ -230,13 +254,35 @@ try {
       })()`), Boolean);
       await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
         "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
+      partitioned = true;
+      for (const socket of desktopSockets) socket.destroy();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
       await clickControl("Draw or save annotation", secondLabel);
-      const saved = await until(() => call("read", secondLabel), (value) => value.annotation?.saved);
-      assert.equal(saved.entryId, loaded.entryId);
-      await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      const statePath = join(profile, "outbound", "installation.json");
+      const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
+      const queued = await until(async () => {
+        const state = await localState();
+        return state.annotations.windows.flatMap(({ pending }) => pending).find(({ frame }) => frame?.entryId === loaded.entryId);
+      }, Boolean);
+      assert.equal(queued.frame.strokes.length, 1);
+      await writeFile(join(out, "offline-done.json"), JSON.stringify({
+        sourceEventId: queued.sourceEventId, sourceSequence: queued.sourceSequence, frameId: queued.frame.frameId,
+        entryId: loaded.entryId, strokeId: queued.frame.strokes[0].strokeId,
+      }) + "\n");
+      chrome.close();
+      await stop(desktop);
+      desktop = launch(buildB, "desktop-offline.log");
+      const offlineChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      offlineChrome.socket.close();
+      const restoredQueue = (await localState()).annotations.windows.flatMap(({ pending }) => pending);
+      assert(restoredQueue.some(({ sourceEventId }) => sourceEventId === queued.sourceEventId));
+      partitioned = false;
+      for (const socket of desktopSockets) socket.destroy();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online);
       const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
       assert.equal(delivered.entryId, loaded.entryId);
-      console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Mouse Draw and Done saved a visible stroke and received a journal acknowledgement.");
+      await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit with the same event and received a journal acknowledgement after reconnecting.");
     } finally {
       chrome.close();
     }
@@ -245,5 +291,7 @@ try {
   if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
 } finally {
   await Promise.all([...children].map(stop));
+  for (const socket of desktopSockets) socket.destroy();
+  desktopProxy?.close();
   site.close();
 }

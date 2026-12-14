@@ -438,6 +438,7 @@ export class Views {
     this.installInput(frame, view.webContents, ref);
     view.webContents.on("render-process-gone", () => {
       if (this.quitting || frame.panes.get(ref) !== pane) return;
+      frame.presentationRevision++;
       if (pane.entry) {
         this.observation({ paneRef: ref, entryId: pane.entry.entryId, phase: "failed", stage: "paint", presentationRevision: frame.presentationRevision, message: "Browser process exited" });
       }

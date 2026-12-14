@@ -6,7 +6,7 @@ import { changeInventory, inventory, type Store, type Target, type WindowName } 
 import { Transfers } from "./transfers.js";
 import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/protocol/outbound";
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
-import type { AnnotationSession, PendingAnnotation } from "./annotations/delivery.js";
+import { AnnotationRecordRejected, type AnnotationSession, type PendingAnnotation } from "./annotations/delivery.js";
 
 type Envelope = { v: 1; type: string; id: string };
 type Reply = Envelope & {
@@ -75,8 +75,10 @@ class Connection {
     if (exchange) {
       if (message.type === "assign") this.trace("received", message);
       this.pending.delete(message.id);
-      if (message.type === "error") exchange.reject(new Error(message.message ?? message.code ?? "Fleet request failed"));
-      else exchange.resolve(message as Reply);
+      if (message.type !== "error") exchange.resolve(message as Reply);
+      else if (message.code === "annotation_context_image_invalid" || message.code === "annotation_record_too_large") {
+        exchange.reject(new AnnotationRecordRejected(message.code));
+      } else exchange.reject(new Error(message.message ?? message.code ?? "Fleet request failed"));
     } else if (message.type === "invoke" || message.type === "status") {
       void onCommand(message, this.transfers).then(
         (result) => this.send({ v: 1, type: "result", id: message.id, ...result }),
