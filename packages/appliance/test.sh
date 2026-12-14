@@ -11,9 +11,13 @@ protocols=${WAYLAND_PROTOCOLS_DIR:-/usr/share/wayland-protocols}
 protocol="$protocols/stable/xdg-shell/xdg-shell.xml"
 wayland-scanner client-header "$protocol" "$fixture/xdg-shell-client-protocol.h"
 wayland-scanner private-code "$protocol" "$fixture/xdg-shell-protocol.c"
-cc -I "$fixture" $(pkg-config --cflags wayland-client) \
+cflags=$(pkg-config --cflags wayland-client)
+libs=$(pkg-config --libs wayland-client)
+read -r -a cflags_array <<< "$cflags"
+read -r -a libs_array <<< "$libs"
+cc -I "$fixture" "${cflags_array[@]}" \
   "$package_dir/proof/window.c" "$fixture/xdg-shell-protocol.c" \
-  $(pkg-config --libs wayland-client) -o "$fixture/window"
+  "${libs_array[@]}" -o "$fixture/window"
 
 export PYTHONDONTWRITEBYTECODE=1
 case "$mode" in

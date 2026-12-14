@@ -173,9 +173,10 @@ export class ApplianceBridge {
           applied.snapshot.revision !== input.presentationRevision || !pane || pane.entryId !== input.entryId) {
         return { ok: false, code: "superseded", message: "requested appliance presentation is no longer applied" };
       }
-      const directory = await mkdtemp(join(tmpdir(), "surf-ace-capture-"));
-      const path = join(directory, "pane.png");
+      let directory: string | undefined;
       try {
+        directory = await mkdtemp(join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), "surf-ace-capture-"));
+        const path = join(directory, "pane.png");
         const presentation: CaptureIdentity = {
           window_id: input.windowRef,
           surface_epoch: applied.snapshot.materialization.focus.surfaceEpoch,
@@ -198,7 +199,7 @@ export class ApplianceBridge {
       } catch (error) {
         return { ok: false, code: "capture_unavailable", message: message(error) };
       } finally {
-        await rm(directory, { force: true, recursive: true });
+        if (directory !== undefined) await rm(directory, { force: true, recursive: true });
       }
     });
   }
