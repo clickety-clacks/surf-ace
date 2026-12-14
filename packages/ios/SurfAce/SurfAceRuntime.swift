@@ -6571,15 +6571,14 @@ extension SurfAceRuntime {
 
     private func projectOutboundBadges(_ state: SurfAceLocklessAuthorityState) {
         guard let outbound = state.outbound else { return }
-        let member = outbound.current
-        let names = !outboundForceUnname && member?.ownershipPending == false ? member?.names ?? [:] : [:]
+        let member = !outboundForceUnname && outbound.current?.ownershipPending == false ? outbound.current : nil
         for surface in surfaces {
             let mapping = outbound.windows[surface.surfaceId]
-            let windowLabel = mapping.flatMap { names[$0.ref]?.windowLabel } ?? ""
+            let windowLabel = mapping.flatMap { member?.name(for: $0.ref)?.windowLabel } ?? ""
             if surface.windowLabel != windowLabel { surface.windowLabel = windowLabel }
             for pane in surface.panes {
                 let ref = mapping?.panes[pane.paneLineageId]
-                let label = ref.flatMap { names[$0]?.paneLabel }.flatMap(Int.init(exactly:)) ?? 0
+                let label = ref.flatMap { member?.name(for: $0)?.paneLabel }.flatMap(Int.init(exactly:)) ?? 0
                 if pane.paneLabel != label { pane.paneLabel = label }
             }
         }
@@ -6599,10 +6598,10 @@ extension SurfAceRuntime {
                 let panes: [SurfAceLocklessJSON] = surface.panes.compactMap { pane in
                     guard pane.paneLabel > 0, let ref = window.panes[pane.paneLineageId],
                           let name = member.name(for: ref) else { return nil }
-                    return .object(["ref": .string(ref), "paneLabel": .integer(Int64(pane.paneLabel)),
+                    return .object(["ref": .string(member.wireRef(ref)), "paneLabel": .integer(Int64(pane.paneLabel)),
                                     "paneId": .string(name.assignment.id), "paneGeneration": .integer(name.assignment.generation)])
                 }
-                return .object(["ref": .string(window.ref), "windowLabel": .string(surface.windowLabel),
+                return .object(["ref": .string(member.wireRef(window.ref)), "windowLabel": .string(surface.windowLabel),
                                 "windowId": .string(windowName.assignment.id),
                                 "windowGeneration": .integer(windowName.assignment.generation), "panes": .array(panes)])
             }
