@@ -183,7 +183,7 @@ final class PaneView: UIView, WKNavigationDelegate {
             }
             if rendered {
                 finish(.success(image))
-                if browserImage != nil, let entry { changed?(entry, .displayed, nil) }
+                if let entry { changed?(entry, .displayed, nil) }
             } else {
                 finish(.failure(DemoError("UIKit could not capture the visible pane")))
             }

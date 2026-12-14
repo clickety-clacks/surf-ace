@@ -18,6 +18,20 @@
     <array><string>_surf-ace-demo._tcp</string></array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Surf Ace Demo finds and joins the demonstration fleet on your network.</string>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key><string>Demo display</string>
+                    <key>UISceneDelegateClassName</key><string>$(PRODUCT_MODULE_NAME).DemoScene</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
     <key>UILaunchScreen</key><dict/>
     <key>UISupportedInterfaceOrientations~ipad</key>
     <array>
