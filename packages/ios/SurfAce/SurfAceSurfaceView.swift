@@ -3544,7 +3544,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         let baseScale: CGFloat = switch currentEntry?.payload {
         case .html, .browserURL, .localFile(.html, _, _):
             SurfAceWebContentScale.base
-        case .image, .terminal, .markdown, .video, .canvas, .pdf, nil:
+        case .image, .terminal, .markdown, .video, .canvas, .pdf, .localFile, nil:
             1
         }
         let effectiveScale = (baseScale * contentScale * 1000).rounded() / 1000
