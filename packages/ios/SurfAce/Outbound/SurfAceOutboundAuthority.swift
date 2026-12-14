@@ -85,7 +85,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     // Refs created since the last persisted announce can belong to different objects in a restored fleet.
     var unsubmittedRefs: Set<String>?
     // Keep the exact wire origin if an append commits but its reply is lost.
-    var sentAnnotationOrigins: [String: SurfAceOutboundJournalOrigin]?
+    var sentAnnotationOrigins: [String: [String: SurfAceOutboundJournalOrigin]]?
     var inventoryRevision: Int64 = 1
     var selectedFleet: String?
     var memberships: [String: SurfAceOutboundMembership] = [:]
@@ -106,6 +106,12 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         var state = annotationOutbox
         try edit(&state)
         annotationMaterial = try SurfAceLocklessJSON.fleetEncode(state)
+        sentAnnotationOrigins = sentAnnotationOrigins?.filter { item in
+            switch state.deliveryState(for: item.key) {
+            case .saved, .unavailable(_, _, nil): return true
+            case .delivered, .unavailable, nil: return false
+            }
+        }
     }
 
     var current: SurfAceOutboundMembership? {
@@ -400,8 +406,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             throw SurfAceFleetError("offline", "The drawing source inventory is not confirmed")
         }
         // A definitively rejected frame can be replaced by a window-scoped gap with the same event ID.
-        let attempt = kind + ":" + eventId
-        if let existing = sentAnnotationOrigins?[attempt] { return existing }
+        if let existing = sentAnnotationOrigins?[eventId]?[kind] { return existing }
         let aliases = member.annotationRefMoves ?? [:]
         var prepared = origin
         if let next = aliases[origin.windowRef], origin.windowAssignment == member.names[next]?.assignment {
@@ -412,7 +417,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             prepared.paneRef = next
         }
         var submitted = sentAnnotationOrigins ?? [:]
-        submitted[attempt] = prepared
+        submitted[eventId, default: [:]][kind] = prepared
         sentAnnotationOrigins = submitted
         return prepared
     }
