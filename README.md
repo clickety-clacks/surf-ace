@@ -1,200 +1,49 @@
 # Surf Ace
 
-Surf Ace is a standalone surface system for coordinating Linux, macOS, and
-iPadOS clients. The v0.2.7 release adds a durable, event-driven annotation
-journal: any agent or script can run the native CLI's foreground
-`annotations watch` or `resume` against the registry and acknowledge its own
-cursor. The v0.2.7 release assets include a Linux registry/server
-package, the Rust CLI, and Linux/macOS desktop clients. The iPadOS client is
-built and signed separately; it is not part of the hosted asset set.
+Surf Ace is a fleet of agent-driven displays. The fleet service owns durable
+names and forwards commands. Each display owns its layout, work, and
+presentation, and opens one outbound connection to the service. Electron
+displays run on Linux and macOS. Apple clients retain their supported iPadOS,
+visionOS, and tvOS targets.
 
-The former OpenClaw integration has been retired. This release has no extension
-or provider configuration and does not require an agent gateway.
+## Use the CLI
 
-## Components and routing
-
-- The Linux registry/server accepts client registrations and coordinates
-  shared window labels through an already-provisioned PostgreSQL 16 allocator.
-  It does not relay pair or content operations.
-- Electron clients run on Linux and macOS. The iPadOS client is built and
-  signed separately and is not a hosted release asset.
-- The `surf-ace` CLI uses `fleet-list` with an explicit registry WebSocket URL
-  to read registered client, surface, pane, and label inventory from
-  `fleet.topology`. That snapshot is registration inventory only; it does not
-  establish endpoint addresses, client reachability, or live application
-  health. For operations on one selected client, the CLI connects directly to
-  that client's WebSocket endpoint.
-
-Use `fleet-list` for registry-known inventory:
+Use the [Surf Ace skill](./integrations/tightbeam/skills/surf-ace/SKILL.md) from
+the same release as the CLI. The CLI discovers the fleet service on the local
+network. If multicast is unavailable, supply its URL at runtime:
 
 ```sh
-surf-ace --state-root "$HOME/.local/state/surf-ace" \
-  --registry "ws://registry.example:3210" fleet-list
+export SURF_ACE_URL='ws://<service-host>:<port>/ws'
+surf-ace list
+surf-ace show 1 https://example.com/
 ```
 
-Pass the registry explicitly; the CLI does not infer one from configuration or
-environment variables.
+Replace `1` with a pane number or full address from the directory. Use `status` with the
+request ID from a show while the display saves or renders it. Use `capture`
+to write the actual presentation to a PNG, and `read` for the current content
+record. Annotations use the fleet journal, with separate resume and
+acknowledgement for each reader.
 
-Electron clients can discover a registry on their network or use an explicit
-registry WebSocket URL with `SURF_ACE_SERVER`. The registry identifies
-registered clients and surfaces. To operate on a surface, select the client
-and surface in your deployment's inventory, then use that client's direct
-`/ws` address; if the inventory does not provide the address, configure it
-explicitly. Do not substitute the registry URL for the client's URL.
+## Install
 
-Every CLI invocation uses a state root. Client-directed network commands also
-require the selected client's endpoint and a product label; `read` is a local
-state projection and does not take an endpoint:
+Download the platform assets, matching skill, manifest and checksum file from
+the same release. Verify the complete set using `sha256sum -c SHA256SUMS` on
+Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
 
-```sh
-surf-ace \
-  --state-root "$HOME/.local/state/surf-ace" \
-  --endpoint "ws://client.example:3210/ws" \
-  --product-label "Surf Ace" \
-  list
-```
+- Extract the CLI archive and put `surf-ace-cli/bin/surf-ace` on your PATH.
+- Extract the Linux desktop ZIP and run `Surf Ace/surf-ace`.
+- Extract the macOS desktop ZIP into `/Applications` as `Surf Ace.app`.
+- The Linux server archive includes `docs/OPERATIONS.md` for preparing the
+  separate primary and witness databases and starting the packaged service.
+- Linux appliances also use the matching compositor archive.
+- iPad TestFlight builds come from Xcode Cloud. Use the build for the exact
+  release source commit.
 
-The CLI provides `fleet-list` for registry-known inventory, `list` for one
-selected client, `push`, `read`, `capture-pane`, topology, surface, annotation,
-and target commands. See the packaged CLI README and protocol documentation
-for the exact inputs and outputs. The Linux server archive
-includes `docs/OPERATIONS.md` with PostgreSQL configuration, health checks,
-backup, staged restore, and rollback guidance.
+## Upgrade
 
-Every successful `capture-pane` call returns the requested pane's PNG screenshot
-and capture metadata; there is no option to suppress the screenshot. It does not
-extract visible text from the image or rendered page. Use `read` for the current
-content record. Settled `event.scroll` visible text, when available, remains a
-separate event and is not part of screenshot capture.
-
-## Release assets
-
-The v0.2.7 release contains six versioned assets, a manifest, and
-`SHA256SUMS`, which covers all six assets plus the manifest:
-
-The published v0.2.5 asset filenames retain their legacy `tightbeam` segment
-and existing download links. v0.2.7 uses Surf Ace names. The desktop apps,
-registry, and CLI do not require Tightbeam.
-
-| Asset | Platform and purpose |
-|---|---|
-| `surf-ace-server-linux-x86_64-v0.2.7.tar.gz` | Linux registry/server, CLI, schemas, and operations guide |
-| `surf-ace-cli-linux-x86_64-v0.2.7.tar.gz` | Linux CLI |
-| `surf-ace-electron-linux-x86_64-v0.2.7.zip` | Linux desktop client |
-| `surf-ace-cli-macos-arm64-v0.2.7.tar.gz` | macOS arm64 CLI |
-| `surf-ace-electron-macos-arm64-v0.2.7.zip` | macOS arm64 desktop client |
-| `surf-ace-skill-v0.2.7.md` | Optional Surf Ace skill for Tightbeam agents |
-| `surf-ace-v0.2.7-manifest.json` | Source, tooling, dependency, and asset identity |
-| `SHA256SUMS` | Checksums for the six assets and manifest |
-
-When published, download assets from the matching Surf Ace GitHub release.
-After downloading the complete asset set into one directory, verify it with
-`sha256sum -c SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
-Inspect the manifest's `version`, `source`, and `tooling` fields before
-installing. The CLI does not implement a `--version` switch. Verify the
-downloaded CLI's version from its versioned asset name and the verified
-manifest before installing; after installation, the PATH link below points
-into that version-specific directory, so its target identifies the active
-release.
-
-## Testing and participant identity
-
-Before a release smoke uses any server, CLI, or client, it records and verifies
-that participant's exact v0.2.7 asset name, byte size, SHA-256, product commit,
-and tooling commit. It rehashes the archive bytes before use and stops before
-launch or CLI operations if any participant does not match. Checking the server
-or CLI does not establish the client's identity, and vice versa. For Electron,
-the packaged `@surf-ace/electron` version and the running
-`electron.app.getVersion()` value must both be `0.2.7`; the runtime value is
-checked before CLI operations. Server and CLI archives do not expose a separate
-version command, so their identity comes from the versioned asset name, manifest
-and checksum rather than inferred command output.
-
-## Agent operating guide
-
-The canonical operating reference for the standalone CLI is the
-[Surf Ace skill](./integrations/tightbeam/skills/surf-ace/SKILL.md). Every CLI
-release includes a versioned copy alongside the executable. Choose the guide
-from the same release as the CLI and verify both against the release manifest
-and `SHA256SUMS` before use. The guide describes CLI operation; it is not a
-separate executable or resident service.
-
-## Install and run
-
-Extract CLI archives into a versioned user-owned directory so an older version
-remains available for rollback. The example installs a bare `surf-ace` command
-in `~/.local/bin` and places it on `PATH`. With the matching Linux CLI asset
-and `SHA256SUMS` already downloaded and verified:
-
-```sh
-VERSION=0.2.7
-INSTALL_ROOT="$HOME/.local/opt/surf-ace/$VERSION"
-BIN_DIR="$HOME/.local/bin"
-mkdir -p "$INSTALL_ROOT" "$BIN_DIR"
-tar -xzf "surf-ace-cli-linux-x86_64-v${VERSION}.tar.gz" -C "$INSTALL_ROOT"
-ln -sfn "$INSTALL_ROOT/surf-ace-cli/bin/surf-ace" "$BIN_DIR/surf-ace"
-export PATH="$BIN_DIR:$PATH"
-command -v surf-ace
-readlink "$(command -v surf-ace)"
-surf-ace \
-  --state-root "$HOME/.local/state/surf-ace" \
-  --endpoint "ws://client.example:3210/ws" \
-  --product-label "Surf Ace" \
-  list
-```
-
-The `readlink` output should point into the selected version directory, for
-example `~/.local/opt/surf-ace/0.2.7/surf-ace-cli/bin/surf-ace`. Confirm the
-asset name and manifest both identify `0.2.7`; the CLI itself has no version
-command, so do not use `surf-ace --version`. Add `~/.local/bin` to your shell
-startup file if you want the command on `PATH` in future sessions. To roll
-back, change the symlink to a previously verified version directory.
-
-For a macOS arm64 CLI, use
-`surf-ace-cli-macos-arm64-v0.2.7.tar.gz`; its archive has the same
-`surf-ace-cli/bin/surf-ace` executable path, and use the same versioned install,
-symlink, and `PATH` steps with that archive. Extract a Linux desktop ZIP to a
-user-owned directory and launch `Surf Ace/surf-ace`. Extract the macOS desktop
-ZIP so `Surf Ace.app` is available, then open the app with Finder or `open`.
-The iPadOS client is not in the hosted release assets; build and sign it
-separately for your device using the standard development-signing workflow.
-
-The Linux server archive extracts under `surf-ace-server/`. PostgreSQL 16 must
-already be provisioned and configured; the package does not install a service,
-create a database, or migrate a serving database. Follow the included
-`docs/OPERATIONS.md` to create a private server configuration, then validate
-and start the packaged foreground server:
-
-```sh
-SERVER_ROOT="$HOME/.local/opt/surf-ace/server/0.2.7/surf-ace-server"
-SERVER_CONFIG="$HOME/.config/surf-ace/server.json"
-"$SERVER_ROOT/bin/surf-ace-server" validate --config "$SERVER_CONFIG"
-"$SERVER_ROOT/bin/surf-ace-server" start --config "$SERVER_CONFIG"
-```
-
-`start` stays in the foreground. Stop it with Ctrl-C or send `SIGTERM` to the
-owned launcher process; it closes the registry and releases its writer lease.
-The packaged `health` command checks a WebSocket handshake without registering
-a client or changing registry state:
-
-```sh
-REGISTRY_WS="ws://registry.example:19001/ws"
-"$SERVER_ROOT/bin/surf-ace-server" health --endpoint "$REGISTRY_WS"
-```
-
-## Upgrade and rollback
-
-There is no in-place upgrade or rollback command. Keep verified releases in
-separate versioned directories. For a server upgrade, follow the packaged
-operations guide's PostgreSQL backup, staged-restore, validation, and rollback
-procedure before switching the foreground server to the new version. Stop the
-current server cleanly before starting another owner. If validation fails,
-return to the previous verified server/client assets and retain the original
-database; discard only the isolated staging database. Treat a release's
-allocator initialization schema as an empty-database initializer unless that
-release's operations guide explicitly documents an in-place migration. Never
-apply initialization SQL over an existing database.
-
-The release tooling does not install or enable the optional Linux service-unit
-template. Service-manager setup and changes to PostgreSQL remain operator-owned
-actions.
+The first outbound release begins with fresh service and client state. When
+upgrading between outbound builds, keep both databases and the display and
+CLI profiles. Stop the serving process before replacing its executable, and
+follow the operations guide to restart it. The new build restores the same
+fleet identities, pane addresses, layout, content, history, and pending
+annotation deliveries.

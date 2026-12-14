@@ -13,7 +13,12 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
-    }
+    },
+    "./outbound": {
+      "import": "./dist/outbound.js",
+      "types": "./dist/outbound.d.ts"
+    },
+    "./outbound.schema.json": "./outbound.schema.json"
   },
   "devDependencies": {
     "tsx": "^4.20.5",

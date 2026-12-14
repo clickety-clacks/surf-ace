@@ -8,7 +8,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { publicReleaseNames, publicReleaseNamesFromTags } from "./public-release-names.mjs";
-import { TIGHTBEAM, TIGHTBEAM_SKILL_ASSET, TIGHTBEAM_TOOLING_TAG } from "./tightbeam-release-config.mjs";
+import { SURF_ACE_APPLIANCE_ASSET, TIGHTBEAM, TIGHTBEAM_SKILL_ASSET, TIGHTBEAM_TOOLING_TAG } from "./tightbeam-release-config.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -54,7 +54,7 @@ test("the selected rc2 names bind the exact candidate version and source", () =>
   assert.equal(names.assets[0], "surf-ace-server-linux-x86_64-v0.2.10-rc2.tar.gz");
   assert.equal(names.assets[5], "surf-ace-skill-v0.2.10-rc2.md");
   assert.equal(names.manifest, "surf-ace-v0.2.10-rc2-manifest.json");
-  assert.deepEqual(TIGHTBEAM.assets, names.assets);
+  assert.deepEqual(TIGHTBEAM.assets, [...names.assets, SURF_ACE_APPLIANCE_ASSET]);
   assert.equal(TIGHTBEAM.version, names.version);
   assert.equal(TIGHTBEAM_SKILL_ASSET, names.skillAsset);
   assert.equal(TIGHTBEAM_TOOLING_TAG, names.toolingTag);
