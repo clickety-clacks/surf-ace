@@ -2866,6 +2866,11 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         NotificationCenter.default.removeObserver(self)
     }
 
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { finishOutboundBrowserVisit(nil) }
+    }
+
     func displays(entry: SurfAcePaneEntry) -> Bool {
         let visibleEntry = surfAceEntryIsVisibleEmpty(entry) ? nil : entry
         return currentEntry?.contentId == visibleEntry?.contentId

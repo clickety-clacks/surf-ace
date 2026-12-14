@@ -1404,8 +1404,7 @@ final class SurfAceRuntime {
             pane.currentEntry = nextEntry
             pane.forwardStack = persistedPane.forwardStack ?? []
             if committedOutboundState?.outbound != nil, case .browserURL = nextEntry.payload {
-                pane.canBrowserGoBack = !pane.backStack.isEmpty
-                pane.canBrowserGoForward = !pane.forwardStack.isEmpty
+                updateOutboundBrowserControls(pane)
             }
             pane.currentTarget = persistedPane.currentTarget
             surface.panesById[persistedPane.paneId] = pane
@@ -1628,9 +1627,13 @@ final class SurfAceRuntime {
         )
     }
 
-    func navigateHistory(surfaceId: String, paneId: Int, direction: HistoryDirection) {
+    func navigateHistory(surfaceId: String, paneId: Int, direction: HistoryDirection, expectedBrowserEntry: String? = nil) {
         if let adapter = locklessAdapter {
             orderOutboundWindowEdit([surfaceId]) { [self] in
+                if let expectedBrowserEntry,
+                   pane(surfaceId: surfaceId, paneId: paneId)?.currentEntry.contentId != expectedBrowserEntry {
+                    return
+                }
                 await commitLocalHistoryNavigation(
                     adapter: adapter,
                     surfaceId: surfaceId,
@@ -1941,7 +1944,8 @@ final class SurfAceRuntime {
         }
         guard case .browserURL = pane.currentEntry.payload else { return }
         if committedOutboundState?.outbound != nil {
-            navigateHistory(surfaceId: surfaceId, paneId: paneId, direction: .back)
+            guard pane.canBrowserGoBack, let entryId = pane.currentEntry.contentId else { return }
+            navigateHistory(surfaceId: surfaceId, paneId: paneId, direction: .back, expectedBrowserEntry: entryId)
         } else {
             pane.bridge?.browserGoBack()
         }
@@ -1956,7 +1960,8 @@ final class SurfAceRuntime {
         }
         guard case .browserURL = pane.currentEntry.payload else { return }
         if committedOutboundState?.outbound != nil {
-            navigateHistory(surfaceId: surfaceId, paneId: paneId, direction: .forward)
+            guard pane.canBrowserGoForward, let entryId = pane.currentEntry.contentId else { return }
+            navigateHistory(surfaceId: surfaceId, paneId: paneId, direction: .forward, expectedBrowserEntry: entryId)
         } else {
             pane.bridge?.browserGoForward()
         }
@@ -1972,12 +1977,20 @@ final class SurfAceRuntime {
             return
         }
         if committedOutboundState?.outbound != nil {
-            pane.canBrowserGoBack = !pane.backStack.isEmpty
-            pane.canBrowserGoForward = !pane.forwardStack.isEmpty
+            updateOutboundBrowserControls(pane)
         } else {
             pane.canBrowserGoBack = canGoBack
             pane.canBrowserGoForward = canGoForward
         }
+    }
+
+    private func updateOutboundBrowserControls(_ pane: SurfAcePaneModel) {
+        func isBrowser(_ entry: SurfAcePaneEntry?) -> Bool {
+            guard let entry, case .browserURL = entry.payload else { return false }
+            return true
+        }
+        pane.canBrowserGoBack = isBrowser(pane.backStack.last)
+        pane.canBrowserGoForward = isBrowser(pane.forwardStack.last)
     }
 
     func activateKeyboardPane(surfaceId: String, paneId: Int) {
