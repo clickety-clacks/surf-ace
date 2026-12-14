@@ -873,4 +873,21 @@ export type JournalGapSource = {
   paneId: null;
 };
 
+export type InventoryRecoveryDetails = {
+  acceptedRevision: number | null;
+  highestRef: string;
+  retiredRefs: Array<string>;
+};
+
+export type RetiredInventoryDetails = {
+  acceptedRevision: number | null;
+  highestRef: string;
+  retiredRefs: Array<string>;
+  ref: string;
+};
+
+export type RejectedAssignmentDetails = {
+  ref: string;
+};
+
 export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired;

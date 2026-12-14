@@ -39,6 +39,18 @@ annotation delivery. The native lookup `native.status {targetId}` returns
 the registered epoch on the original pane. Apply with `initial_apply` for
 an explicit first application. Resume and restore keep their reason values.
 
+The inventory recovery examples give the accepted revision and creation
+reference high-water mark after an announce rolls back or changes
+an accepted snapshot. The `retiredRefs` list covers every submitted
+live claim that is terminal, including child panes, and excludes
+release intents. Keep the same installation and preserve matching
+assignments. Withdraw uncertain badges, retain local content and use
+new private references above `highestRef` for the terminal claims.
+Persist the corrected snapshot above `acceptedRevision` before
+announcing it. An exact replay at the accepted revision still
+recovers the original assignment. `stale_assignment` identifies the
+rejected `ref`.
+
 The existing TypeScript package exposes the generated definitions and the
 binary codec at `@surf-ace/protocol/outbound`. After editing the schema run
 `node packages/protocol/scripts/generate-outbound-types.mjs`. The product

@@ -839,5 +839,63 @@
       },
       "committedAt": "2026-12-14T20:00:05Z"
     }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "error",
+      "id": "rolled-back",
+      "code": "stale_inventory",
+      "message": "A newer inventory has already been accepted",
+      "details": {
+        "acceptedRevision": 8,
+        "highestRef": "21",
+        "retiredRefs": [
+          "9",
+          "10"
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "changed-replay",
+      "code": "invalid_inventory",
+      "message": "An accepted revision must be replayed unchanged",
+      "details": {
+        "acceptedRevision": 8,
+        "highestRef": "21",
+        "retiredRefs": [
+          "9",
+          "10"
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "terminal-claim",
+      "code": "retired_ref",
+      "message": "This creation reference has been retired",
+      "details": {
+        "acceptedRevision": 8,
+        "highestRef": "21",
+        "retiredRefs": [
+          "9",
+          "10"
+        ],
+        "ref": "9"
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "wrong-binding",
+      "code": "stale_assignment",
+      "message": "The saved assignment does not match this creation reference",
+      "details": {
+        "ref": "12"
+      }
+    }
   ]
 ]

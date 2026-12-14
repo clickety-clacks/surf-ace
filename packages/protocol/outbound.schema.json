@@ -2225,7 +2225,88 @@
         "code",
         "message"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "enum": [
+                  "stale_inventory",
+                  "invalid_inventory"
+                ]
+              },
+              "details": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "acceptedRevision"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "highestRef"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "retiredRefs"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "details"
+            ]
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/InventoryRecoveryDetails"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "retired_ref"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/RetiredInventoryDetails"
+              }
+            },
+            "required": [
+              "details"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "stale_assignment"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/RejectedAssignmentDetails"
+              }
+            },
+            "required": [
+              "details"
+            ]
+          }
+        }
+      ]
     },
     "ResultState": {
       "enum": [
@@ -3948,6 +4029,92 @@
         "sourceId",
         "windowId",
         "paneId"
+      ],
+      "additionalProperties": false
+    },
+    "InventoryRecoveryDetails": {
+      "type": "object",
+      "properties": {
+        "acceptedRevision": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "highestRef": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "retiredRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "acceptedRevision",
+        "highestRef",
+        "retiredRefs"
+      ],
+      "additionalProperties": false
+    },
+    "RetiredInventoryDetails": {
+      "type": "object",
+      "properties": {
+        "acceptedRevision": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "highestRef": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "retiredRefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "uniqueItems": true
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "acceptedRevision",
+        "highestRef",
+        "retiredRefs",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "RejectedAssignmentDetails": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "ref"
       ],
       "additionalProperties": false
     }
