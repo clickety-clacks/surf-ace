@@ -17,10 +17,6 @@ type Reader = {
   cancelTransfer?: () => void;
 };
 
-function staleLease(error: JournalError): boolean {
-  return error.code === 'annotation_lease_replaced' || error.code === 'annotation_consumer_lease_stale';
-}
-
 function cursor(value: unknown): Cursor {
   const fields = record(value);
   return { epoch: text(fields.epoch), sequence: decimal(fields.sequence) };
@@ -119,7 +115,7 @@ export async function journalTransport(
       },
       event => socket.send(event),
       error => {
-        if (error instanceof JournalError && staleLease(error)) return;
+        if (error instanceof JournalError && error.code === 'annotation_consumer_lease_stale') return;
         if (error instanceof FleetError && error.code === 'service_unavailable') return;
         log({ type: 'journalDeliveryError', consumerId: key.consumerId, message: error instanceof Error ? error.message : String(error) });
       },
@@ -157,7 +153,6 @@ export async function journalTransport(
           try {
             await socket.send({ type: 'annotation.acked', id: message.id, ...result });
           } finally {
-            subscription.wake();
             compact();
           }
           return;
@@ -195,10 +190,7 @@ export async function journalTransport(
         if (message.type === 'annotation.append') await append(socket, message);
         else await consume(socket, message);
       } catch (error) {
-        if (error instanceof JournalError) {
-          const code = staleLease(error) ? 'annotation_consumer_lease_stale' : error.code;
-          throw new FleetError(code, error.message, error.detail);
-        }
+        if (error instanceof JournalError) throw new FleetError(error.code, error.message, error.detail);
         throw error;
       }
     },

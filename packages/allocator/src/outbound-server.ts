@@ -35,7 +35,10 @@ type Exchange = {
   display: Session;
   controllerId: string;
   requestId: string;
-} & ({ kind: 'relay'; agent: Session; callerId: string } | { kind: 'mutation'; key: string });
+} & (
+  | { kind: 'relay'; agent: Session; callerId: string }
+  | { kind: 'mutation'; key: string; refuseUpload?: (error: FleetError) => void }
+);
 
 type Options = {
   host: string;
@@ -307,6 +310,7 @@ export async function startFleetService(options: Options) {
     const mutation = mutating.has(action);
     const id = randomUUID();
     let forwarded: Fields = { ...message, id };
+    let refuseUpload: ((error: FleetError) => void) | undefined;
     if (invoke) {
       if (!display.capabilities?.actions.some(supported => supported === action)) {
         throw new FleetError('unsupported_action', 'The owning display does not support this action', { action });
@@ -320,13 +324,15 @@ export async function startFleetService(options: Options) {
           if (!agent.capabilities?.binaryParts || !display.capabilities.binaryParts) {
             throw new FleetError('unsupported_content_kind', 'Binary uploads are unavailable on this session');
           }
-          forwarded = { ...forwarded, args: { ...args, file: transfers.relay(agent, display, file) } };
+          const upload = transfers.relay(agent, display, file);
+          refuseUpload = upload.refuse;
+          forwarded = { ...forwarded, args: { ...args, file: upload.descriptor } };
         }
       }
     }
     if (mutation) {
       pendingMutations.set(key, { address, action, args: input });
-      exchanges.set(id, { kind: 'mutation', display, controllerId, requestId, key });
+      exchanges.set(id, { kind: 'mutation', display, controllerId, requestId, key, refuseUpload });
     } else {
       exchanges.set(id, { kind: 'relay', display, controllerId, requestId, agent, callerId: message.id });
     }
@@ -343,6 +349,11 @@ export async function startFleetService(options: Options) {
     exchanges.delete(message.id);
     if (exchange.kind === 'mutation') {
       pendingMutations.delete(exchange.key);
+      if (message.state === 'failed' || message.state === 'superseded' || message.state === 'not_committed') {
+        const code = typeof message.code === 'string' ? message.code : 'transfer_interrupted';
+        const detail = typeof message.message === 'string' ? message.message : 'The display ended the request before completing its upload';
+        exchange.refuseUpload?.(new FleetError(code, detail));
+      }
       return;
     }
     const forwarded: Fields = { ...message, id: exchange.callerId };
@@ -351,7 +362,7 @@ export async function startFleetService(options: Options) {
         fail(exchange.agent, exchange.callerId, new FleetError('unsupported_action', 'Binary capture is unavailable on this session'));
         return;
       }
-      forwarded.png = transfers.relay(display, exchange.agent, blob(message.png));
+      forwarded.png = transfers.relay(display, exchange.agent, blob(message.png)).descriptor;
     }
     void exchange.agent.send(forwarded).catch(() => {});
   }

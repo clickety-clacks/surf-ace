@@ -112,13 +112,15 @@ export class Transfers {
     }
   }
 
-  relay(from: TransferEndpoint, to: TransferEndpoint, descriptor: BlobDescriptor): BlobDescriptor {
+  relay(from: TransferEndpoint, to: TransferEndpoint, descriptor: BlobDescriptor) {
     const sourceId = descriptor.transferId;
     const recipientId = randomUUID();
     const length = BigInt(descriptor.byteLength);
     let sent = 0n;
     let credit = 0n;
+    let active = true;
     const forget = () => {
+      active = false;
       this.delete(from, sourceId);
       this.delete(to, recipientId);
     };
@@ -171,7 +173,14 @@ export class Transfers {
         abort(from, sourceId, interrupted());
       },
     });
-    return { ...descriptor, transferId: recipientId };
+    return {
+      descriptor: { ...descriptor, transferId: recipientId },
+      refuse(error: FleetError) {
+        if (!active) return;
+        forget();
+        abort(from, sourceId, error);
+      },
+    };
   }
 
   async receive(socket: TransferEndpoint, descriptor: BlobDescriptor): Promise<Buffer> {

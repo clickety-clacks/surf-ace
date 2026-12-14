@@ -117,7 +117,7 @@ class Peer {
     });
   }
 
-  offer(bytes) {
+  offer(bytes, hooks = {}) {
     const transferId = randomUUID();
     let sent = 0;
     const descriptor = {
@@ -126,12 +126,18 @@ class Peer {
     };
     this.transfers.set(transferId, {
       control: message => {
+        if (message.type === 'transfer.abort') {
+          this.transfers.delete(transferId);
+          hooks.onAbort?.(message);
+          return;
+        }
         if (message.type === 'transfer.complete') {
           assert.equal(sent, bytes.length);
           this.transfers.delete(transferId);
           return;
         }
         assert.equal(message.type, 'transfer.ready');
+        hooks.onCredit?.(message);
         assert.equal(Number(message.nextOffset), sent);
         const through = Math.min(sent + Number(message.bytes), bytes.length);
         while (sent < through) {
@@ -475,7 +481,16 @@ try {
   const beta = receipts(b);
   const respondAlpha = a.peer.onDispatch;
   let stalled;
+  const stagingFailure = { state: 'failed', code: 'staging_failed', message: 'The display could not stage the upload', stage: 'save' };
   a.peer.onDispatch = message => {
+    if (message.requestId === 'failed-before-file-credit') {
+      assert(['invoke', 'status'].includes(message.type));
+      a.peer.send({
+        id: message.id, type: 'result', controllerId: message.controllerId, requestId: message.requestId,
+        ...stagingFailure,
+      });
+      return;
+    }
     if (message.type === 'invoke' && message.requestId === 'stalled-write') {
       stalled = message;
     } else {
@@ -509,6 +524,21 @@ try {
   console.log(JSON.stringify({ type: 'transferVerified', bytes: largePayload.length, controlMs, captureMs: performance.now() - captureStarted }));
 
   const status = (peer, requestId, target) => peer.ask('status', { controllerId: 'one', requestId, target });
+  let earlyAbort;
+  const rejectedFile = one.offer(largePayload, {
+    onAbort: message => { earlyAbort = message; },
+    onCredit: () => assert.fail('Display failed before granting upload credit'),
+  });
+  const rejected = expect(await invoke(one, 'one', 'failed-before-file-credit', aTarget, 'show',
+    { kind: 'pdf', file: rejectedFile }), 'result');
+  assert.equal(rejected.state, 'pending');
+  await until(() => earlyAbort !== undefined);
+  assert.equal(earlyAbort.transferId, rejectedFile.transferId);
+  assert.equal(earlyAbort.code, stagingFailure.code);
+  assert.equal(earlyAbort.message, stagingFailure.message);
+  const staged = expect(await status(one, 'failed-before-file-credit', aTarget), 'result');
+  for (const [field, value] of Object.entries(stagingFailure)) assert.equal(staged[field], value);
+  console.log(JSON.stringify({ type: 'failureBeforeUploadCreditVerified', originalHopAborted: true, status: staged.state }));
   const handoff = expect(await invoke(one, 'one', 'stalled-write', aTarget, 'show', { kind: 'url', url: 'https://example.com' }), 'result');
   assert.equal(handoff.state, 'pending');
   assert.equal(handoff.requestId, 'stalled-write');
@@ -850,6 +880,52 @@ try {
     await recoveredDb.end();
   }
   console.log(JSON.stringify({ type: 'annotationMissedAssignmentRecovered', preservedHistoricalIds: true }));
+
+  // Seed the backlog before opening the reader. Only ACK credit can permit
+  // delivery of the 33rd record. No append or reconnect follows the watch.
+  const epoch = 'fedcba9876543210fedcba9876543210';
+  const seeded = expect(await append(cFifth.peer, { ...frame, sourceEpoch: epoch, sourceEventId: 'backlog-frame' }),
+    'annotation.appended');
+  const gap = {
+    kind: 'source_gap', sourceEpoch: epoch, sourceSequence: '2', sourceEventId: 'backlog-source-gap',
+    source: { windowRef: '1', windowAssignment: null },
+    lostFromSequence: '2', lostThroughSequence: '2', reason: 'source_record_rejected',
+  };
+  expect(await cFifth.peer.ask('annotation.append', { record: gap }), 'annotation.appended');
+  for (let sequence = 3; sequence <= 33; sequence++) {
+    expect(await cFifth.peer.ask('annotation.append', { record: {
+      kind: 'live_delta', sourceEpoch: epoch, sourceSequence: String(sequence), sourceEventId: `backlog-delta-${sequence}`,
+      source: frame.source, frameId: frame.frame.frameId, entryId: frame.entryId,
+      viewport: frame.frame.viewport, strokes: frame.frame.strokes, sourceTimestamp: '2026-12-14T20:00:00Z',
+    } }), 'annotation.appended');
+  }
+  const backlog = await agent(fifth, 'credit-reader');
+  const observed = [];
+  backlog.onDispatch = async message => {
+    const event = expect(message, 'annotation.record');
+    if (event.record.kind === 'frame_commit') {
+      assert.deepEqual(await backlog.take(event.record.frame.image), png);
+    }
+    observed.push(event);
+  };
+  const creditLease = expect(await backlog.ask('annotation.watch', {
+    consumerId: 'credit-reader', fromCursor: seeded.cursor,
+  }), 'annotation.watching');
+  await until(() => observed.length >= 32);
+  await list(backlog);
+  assert.equal(observed.length, 32);
+  assert.equal(observed[0].record.kind, 'frame_commit');
+  assert.equal(observed[1].record.kind, 'source_gap');
+  assert.equal(observed[31].record.kind, 'live_delta');
+  const creditAck = await agent(fifth, 'credit-ack');
+  const released = expect(await creditAck.ask('annotation.ack', {
+    consumerId: 'credit-reader', leaseId: creditLease.leaseId, throughCursor: observed[0].cursor,
+  }), 'annotation.acked');
+  assert.deepEqual(released.ackCursor, seeded.cursor);
+  await until(() => observed.length >= 33);
+  assert.deepEqual(observed.map(event => Number(event.record.sourceSequence)),
+    Array.from({ length: 33 }, (_, index) => index + 1));
+  console.log(JSON.stringify({ type: 'annotationBacklogCreditVerified', beforeAck: 32, afterAck: 33, appendedAfterWatch: 0 }));
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);
