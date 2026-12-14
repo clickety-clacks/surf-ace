@@ -74,6 +74,11 @@ struct AnnotationSourceOutcome: Sendable {
     var panes: [String: OutboundAnnotationAssignment]
 }
 
+enum OutboundAnnotationRecordRejected: String, Error {
+    case recordTooLarge = "annotation_record_too_large"
+    case contextImageInvalid = "annotation_context_image_invalid"
+}
+
 struct PendingOutboundAnnotation: Sendable {
     struct Record: Encodable, Sendable {
         struct Frame: Encodable, Sendable {
@@ -97,7 +102,7 @@ struct PendingOutboundAnnotation: Sendable {
         struct Origin: Encodable, Sendable {
             var windowRef: String
             var windowAssignment: OutboundAnnotationAssignment?
-            var paneRef: String
+            var paneRef: String?
             var paneAssignment: OutboundAnnotationAssignment?
 
             private enum CodingKeys: String, CodingKey {
@@ -108,28 +113,34 @@ struct PendingOutboundAnnotation: Sendable {
                 var container = encoder.container(keyedBy: CodingKeys.self)
                 try container.encode(windowRef, forKey: .windowRef)
                 try container.encode(windowAssignment, forKey: .windowAssignment)
-                try container.encode(paneRef, forKey: .paneRef)
-                try container.encode(paneAssignment, forKey: .paneAssignment)
+                if let paneRef {
+                    try container.encode(paneRef, forKey: .paneRef)
+                    try container.encode(paneAssignment, forKey: .paneAssignment)
+                }
             }
         }
 
         var sourceEpoch: String
         var source: Origin
-        var entryId: String
+        var entryId: String?
         var sourceSequence: String
         var sourceEventId: String
-        var kind = "frame_commit"
-        var frame: Frame
+        var kind: String
+        var frame: Frame?
+        var lostFromSequence: String?
+        var lostThroughSequence: String?
+        var reason: String?
     }
 
     var record: Record
-    var bytes: Data
+    var bytes: Data?
 }
 
 struct AnnotationOutboxState: Codable, Sendable {
     enum DeliveryState: Equatable {
         case saved
         case delivered(OutboundAnnotationCursor)
+        case unavailable(reason: String, errorCode: String?, cursor: OutboundAnnotationCursor?)
     }
 
     enum Failure: Error { case sequenceExhausted }
@@ -144,12 +155,27 @@ struct AnnotationOutboxState: Codable, Sendable {
         }
     }
 
+    private struct Gap: Codable, Sendable {
+        var sourceEventId: String
+        var from: String
+        var through: String
+        var reason: String
+        var errorCode: String?
+    }
+
     private struct Pending: Codable, Sendable {
         var sourceEventId: String
         var sequence: String
-        var paneRef: String
+        var paneRef: String?
         var paneAttribution: Attribution?
-        var frame: CompletedAnnotationFrame
+        var frame: CompletedAnnotationFrame?
+        var gap: Gap?
+    }
+
+    private struct Receipt: Codable, Sendable {
+        var sourceEventId: String
+        var cursor: OutboundAnnotationCursor
+        var gap: Gap?
     }
 
     private struct SourceWindow: Codable, Sendable {
@@ -159,10 +185,18 @@ struct AnnotationOutboxState: Codable, Sendable {
         var sourceEpoch: String
         var nextSequence: Int64 = 1
         var pending: [Pending] = []
+        var trailingGap: Gap?
+        var receipts: [Receipt] = []
     }
 
+    private static let publisherBytes = 67_108_864
+    private static let publisherRecords = 256
+    private static let gapReserveBytes = 2 * 8_192
+    private static let maxImageBytes = 10_485_760
+    private static let maxRecordBytes = 16_777_216
+    private static let receiptHistory = 64
+
     private var windows: [SourceWindow] = []
-    private var delivered: [String: OutboundAnnotationCursor] = [:]
 
     mutating func bindFirstFleet(_ fleetId: String) {
         for index in windows.indices where windows[index].fleetId == nil {
@@ -187,11 +221,24 @@ struct AnnotationOutboxState: Codable, Sendable {
         if windows[index].windowAttribution == nil {
             windows[index].windowAttribution = source.windowAssignment.map(Attribution.assigned)
         }
-        windows[index].pending.append(Pending(sourceEventId: sourceEventId, sequence: String(sequence),
-                                              paneRef: source.paneRef,
-                                              paneAttribution: source.paneAssignment.map(Attribution.assigned), frame: frame))
         windows[index].nextSequence += 1
-        return sourceEventId
+        let sourceSequence = String(sequence)
+        let pending = Pending(sourceEventId: sourceEventId, sequence: sourceSequence, paneRef: source.paneRef,
+                              paneAttribution: source.paneAssignment.map(Attribution.assigned), frame: frame)
+        if windows[index].trailingGap == nil && !windows[index].pending.contains(where: { $0.gap != nil }),
+           windows[index].pending.count < Self.publisherRecords - 1,
+           try Self.fitsRecord(frame, pending: pending, window: windows[index]) {
+            windows[index].pending.append(pending)
+            let size = try JSONEncoder().encode(windows[index]).count
+            if size + Self.gapReserveBytes <= Self.publisherBytes { return sourceEventId }
+            windows[index].pending.removeLast()
+        }
+        if windows[index].trailingGap == nil {
+            windows[index].trailingGap = Gap(sourceEventId: sourceEventId, from: sourceSequence, through: sourceSequence,
+                                              reason: "source_retention_overflow")
+        }
+        windows[index].trailingGap!.through = sourceSequence
+        return windows[index].trailingGap!.sourceEventId
     }
 
     mutating func reconcileAssignments(_ outcomes: [AnnotationSourceOutcome]) {
@@ -204,7 +251,7 @@ struct AnnotationOutboxState: Codable, Sendable {
             }
             for pendingIndex in windows[index].pending.indices
                 where windows[index].pending[pendingIndex].paneAttribution == nil {
-                let ref = windows[index].pending[pendingIndex].paneRef
+                guard let ref = windows[index].pending[pendingIndex].paneRef else { continue }
                 windows[index].pending[pendingIndex].paneAttribution = outcome.panes[ref].map(Attribution.assigned)
             }
         }
@@ -220,34 +267,81 @@ struct AnnotationOutboxState: Codable, Sendable {
             }
             for pendingIndex in windows[index].pending.indices
                 where windows[index].pending[pendingIndex].paneAttribution == nil {
-                if windowClosed || released.contains(windows[index].pending[pendingIndex].paneRef) {
+                guard let ref = windows[index].pending[pendingIndex].paneRef else { continue }
+                if windowClosed || released.contains(ref) {
                     windows[index].pending[pendingIndex].paneAttribution = .retired
                 }
             }
         }
     }
 
+    private static func frameRecord(
+        _ frame: CompletedAnnotationFrame, pending: Pending, window: SourceWindow, transferId: String
+    ) -> PendingOutboundAnnotation.Record {
+        let image = PendingOutboundAnnotation.Record.Frame.Image(
+            transferId: transferId, byteLength: String(frame.image.count),
+            sha256: SHA256.hash(data: frame.image).map { String(format: "%02x", $0) }.joined())
+        return .init(sourceEpoch: window.sourceEpoch,
+                     source: .init(windowRef: window.windowRef, windowAssignment: window.windowAttribution?.assignment,
+                                   paneRef: pending.paneRef, paneAssignment: pending.paneAttribution?.assignment),
+                     entryId: frame.entryId, sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
+                     kind: "frame_commit",
+                     frame: .init(frameId: frame.frameId, contextKey: frame.contextKey, url: frame.url,
+                                  openedAt: frame.openedAt, updatedAt: frame.updatedAt, viewport: frame.viewport,
+                                  strokes: frame.strokes, image: image))
+    }
+
+    private static func fitsRecord(_ frame: CompletedAnnotationFrame, pending: Pending, window: SourceWindow) throws -> Bool {
+        guard frame.image.count <= maxImageBytes else { return false }
+        let record = frameRecord(frame, pending: pending, window: window,
+                                 transferId: "00000000-0000-0000-0000-000000000000")
+        return try JSONEncoder().encode(record).count + frame.image.count <= maxRecordBytes
+    }
+
+    private static func canSeal(_ window: SourceWindow, fleetId: String) -> Bool {
+        window.fleetId == fleetId && window.windowAttribution != nil &&
+            window.trailingGap != nil && !window.pending.contains(where: { $0.gap != nil })
+    }
+
+    func hasSealableGap(fleetId: String) -> Bool {
+        windows.contains { Self.canSeal($0, fleetId: fleetId) }
+    }
+
+    /// Seal the coalesced gap in the caller's durable edit before sending.
+    mutating func sealGaps(fleetId: String) {
+        for index in windows.indices where Self.canSeal(windows[index], fleetId: fleetId) {
+            let gap = windows[index].trailingGap!
+            windows[index].pending.append(Pending(sourceEventId: gap.sourceEventId, sequence: gap.through, gap: gap))
+            windows[index].trailingGap = nil
+        }
+    }
+
     func nextPending(fleetId: String) -> PendingOutboundAnnotation? {
         for window in windows where window.fleetId == fleetId {
-            guard let windowOrigin = window.windowAttribution, let pending = window.pending.first,
-                  let paneOrigin = pending.paneAttribution else { continue }
-            let frame = pending.frame
-            let image = PendingOutboundAnnotation.Record.Frame.Image(
-                transferId: UUID().uuidString.lowercased(),
-                byteLength: String(frame.image.count),
-                sha256: SHA256.hash(data: frame.image).map { String(format: "%02x", $0) }.joined())
-            return PendingOutboundAnnotation(record: .init(
-                sourceEpoch: window.sourceEpoch,
-                source: .init(windowRef: window.windowRef, windowAssignment: windowOrigin.assignment,
-                              paneRef: pending.paneRef, paneAssignment: paneOrigin.assignment),
-                entryId: frame.entryId,
-                sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
-                frame: .init(frameId: frame.frameId, contextKey: frame.contextKey, url: frame.url,
-                             openedAt: frame.openedAt, updatedAt: frame.updatedAt, viewport: frame.viewport,
-                             strokes: frame.strokes, image: image)),
-                bytes: frame.image)
+            guard let origin = window.windowAttribution, let pending = window.pending.first else { continue }
+            if let gap = pending.gap {
+                return PendingOutboundAnnotation(record: .init(
+                    sourceEpoch: window.sourceEpoch,
+                    source: .init(windowRef: window.windowRef, windowAssignment: origin.assignment),
+                    sourceSequence: gap.through, sourceEventId: gap.sourceEventId, kind: "source_gap",
+                    lostFromSequence: gap.from, lostThroughSequence: gap.through, reason: gap.reason),
+                    bytes: nil)
+            }
+            guard pending.paneAttribution != nil, let frame = pending.frame else { continue }
+            let record = Self.frameRecord(frame, pending: pending, window: window,
+                                          transferId: UUID().uuidString.lowercased())
+            return PendingOutboundAnnotation(record: record, bytes: frame.image)
         }
         return nil
+    }
+
+    mutating func rejectPendingFrame(fleetId: String, sourceEventId: String, error: OutboundAnnotationRecordRejected) {
+        guard let index = windows.firstIndex(where: {
+            $0.fleetId == fleetId && $0.pending.first?.sourceEventId == sourceEventId
+        }), let pending = windows[index].pending.first, pending.frame != nil else { return }
+        let gap = Gap(sourceEventId: sourceEventId, from: pending.sequence, through: pending.sequence,
+                      reason: "source_record_rejected", errorCode: error.rawValue)
+        windows[index].pending[0] = Pending(sourceEventId: sourceEventId, sequence: pending.sequence, gap: gap)
     }
 
     /// Commit this mutation only in response to the correlated durable service reply.
@@ -255,13 +349,25 @@ struct AnnotationOutboxState: Codable, Sendable {
         guard let index = windows.firstIndex(where: {
             $0.fleetId == fleetId && $0.pending.first?.sourceEventId == sourceEventId
         }) else { return }
-        windows[index].pending.removeFirst()
-        delivered[sourceEventId] = cursor
+        let done = windows[index].pending.removeFirst()
+        windows[index].receipts.append(Receipt(sourceEventId: sourceEventId, cursor: cursor, gap: done.gap))
+        if windows[index].receipts.count > Self.receiptHistory { windows[index].receipts.removeFirst() }
     }
 
     func deliveryState(for sourceEventId: String) -> DeliveryState? {
-        if let cursor = delivered[sourceEventId] { return .delivered(cursor) }
-        if windows.contains(where: { $0.pending.contains(where: { $0.sourceEventId == sourceEventId }) }) { return .saved }
+        for window in windows {
+            if let receipt = window.receipts.first(where: { $0.sourceEventId == sourceEventId }) {
+                if let gap = receipt.gap {
+                    return .unavailable(reason: gap.reason, errorCode: gap.errorCode, cursor: receipt.cursor)
+                }
+                return .delivered(receipt.cursor)
+            }
+            let pending = window.pending.first(where: { $0.sourceEventId == sourceEventId })
+            if let gap = pending?.gap ?? window.trailingGap, gap.sourceEventId == sourceEventId {
+                return .unavailable(reason: gap.reason, errorCode: gap.errorCode, cursor: nil)
+            }
+            if pending?.frame != nil { return .saved }
+        }
         return nil
     }
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
@@ -7,8 +8,9 @@ import {
 } from "../src/annotations/index.js";
 import {
   bindFirstFleet, deliveryState, emptyAnnotationOutbox, nextPending, reconcileReleases,
-  recordAcceptance, stageDone, type AnnotationOutboxState,
+  recordAcceptance, sealGaps, stageDone, type AnnotationOutboxState,
 } from "../../electron/src/annotations/outbox.js";
+import { AnnotationDelivery, AnnotationRecordRejected } from "../../electron/src/annotations/delivery.js";
 
 const database = process.env.SURF_ACE_ANNOTATION_TEST_DATABASE_URL;
 const png = Buffer.from(
@@ -83,6 +85,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.equal(nextPending(outbox, "independent-fleet"), undefined);
     const first = nextPending(outbox, "fleet")!;
 
+    if (first.record.kind !== "frame_commit") throw new Error("Expected a frame");
     assert.deepEqual(first.record.source, {
       windowRef: "9", windowAssignment: null, paneRef: "10", paneAssignment: null,
     });
@@ -97,6 +100,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     journal = new AnnotationJournal(store);
     outbox = JSON.parse(JSON.stringify(outbox)) as AnnotationOutboxState;
     const retry = nextPending(outbox, "fleet")!;
+    if (retry.record.kind !== "frame_commit") throw new Error("Expected a replayed frame");
     assert.notEqual(retry.record.frame.image.transferId, first.record.frame.image.transferId);
     const receipt = await journal.append(producer, retry.record, retry.bytes);
     assert.equal(receipt.duplicate, true);
@@ -211,6 +215,136 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     const alteredSource = structuredClone(vectors[1]!.record);
     alteredSource.source.windowAssignment = { id: "new-object", generation: 7 };
     await assert.rejects(journal.append(vectorSource, alteredSource, png), { code: "annotation_source_event_conflict" });
+
+    // A rejected frame becomes a sealed singleton gap. Its successor can still deliver.
+    const rejectionProducer = { fleetId: "rejection", installationId: "display" };
+    await pool.query("INSERT INTO historical_origins VALUES ('rejection','display','9','10','w9','p10')");
+    const named = {
+      fleetId: rejectionProducer.fleetId, windowRef: "9", paneRef: "10",
+      windowAssignment: { id: "w9", generation: 9 }, paneAssignment: { id: "p10", generation: 10 },
+    };
+    let rejectedState = emptyAnnotationOutbox();
+    const invalid = stageDone(rejectedState, { ...original, image: Buffer.from("invalid PNG").toString("base64") }, named);
+    const retainedFrame = stageDone(rejectedState, original, named);
+    let report!: () => void;
+    const interrupted = new Promise<void>(resolve => { report = resolve; });
+    let finished!: () => void;
+    const delivered = new Promise<void>(resolve => { finished = resolve; });
+    const offers: string[] = [];
+    let disconnect = true;
+    const pump = new AnnotationDelivery(
+      () => rejectedState,
+      async edit => {
+        const draft = JSON.parse(JSON.stringify(rejectedState)) as AnnotationOutboxState;
+        edit(draft);
+        rejectedState = draft;
+        if (deliveryState(rejectedState, retainedFrame)?.phase === "delivered") finished();
+      },
+      error => {
+        if (!(error instanceof AnnotationRecordRejected)) report();
+      },
+    );
+    pump.setSession({
+      fleetId: named.fleetId,
+      async appendAnnotation({ record, bytes }) {
+        offers.push(record.kind);
+        if (disconnect) {
+          disconnect = false;
+          throw new Error("lost transport before outcome");
+        }
+        try {
+          return await journal.append(rejectionProducer, record, bytes);
+        } catch (error) {
+          if (error instanceof Error && error.message === "annotation_context_image_invalid") {
+            throw new AnnotationRecordRejected("annotation_context_image_invalid");
+          }
+          throw error;
+        }
+      },
+    });
+    await interrupted;
+    assert.equal(deliveryState(rejectedState, invalid)?.phase, "saved");
+    assert.equal(nextPending(rejectedState, named.fleetId)?.record.sourceEventId, invalid);
+    pump.wake();
+    await delivered;
+    assert.deepEqual(offers, ["frame_commit", "frame_commit", "source_gap", "frame_commit"]);
+    const diagnostic = deliveryState(rejectedState, invalid);
+    assert.equal(diagnostic?.phase, "unavailable");
+    assert.ok(diagnostic && "errorCode" in diagnostic);
+    assert.equal(diagnostic.errorCode, "annotation_context_image_invalid");
+    const rejectedRows = await pool.query("SELECT record FROM annotation_payloads WHERE fleet_id='rejection' ORDER BY sequence");
+    assert.deepEqual(rejectedRows.rows.map(item => [item.record.kind, item.record.sourceSequence]),
+      [["source_gap", "1"], ["frame_commit", "2"]]);
+
+    // An ACK on another request arrives before the final-send completion callback.
+    const racing = { fleetId: named.fleetId, consumerId: "cross-socket" };
+    const racingLease = { ...racing, leaseId: (await journal.watch(racing)).leaseId };
+    let finalPart!: (sequence: string) => void;
+    let releaseSend!: () => void;
+    const sendCallback = new Promise<void>(resolve => { releaseSend = resolve; });
+    let seen = new Promise<string>(resolve => { finalPart = resolve; });
+    let failDelivery!: (error: unknown) => void;
+    const failed = new Promise<never>((_, reject) => { failDelivery = reject; });
+    const racingSubscription = new AnnotationSubscription(racingLease, journal, async event => {
+      finalPart(event.cursor.sequence);
+      if (event.cursor.sequence === "1") await sendCallback;
+    }, async () => { throw new Error("unexpected history gap"); }, failDelivery);
+    try {
+      racingSubscription.wake();
+      assert.equal(await Promise.race([seen, failed]), "1");
+      const cursorOne = (await journal.read(racingLease)).record!.cursor;
+      let ackSettled = false;
+      const racingAck = racingSubscription.ack(cursorOne).then(result => { ackSettled = true; return result; });
+      await setImmediate();
+      assert.equal(ackSettled, false);
+      seen = new Promise<string>(resolve => { finalPart = resolve; });
+      releaseSend();
+      assert.deepEqual((await racingAck).ackCursor, cursorOne);
+      assert.equal(await Promise.race([seen, failed]), "2");
+      const cursorTwo = { ...cursorOne, sequence: "2" };
+      assert.deepEqual((await racingSubscription.ack(cursorTwo)).ackCursor, cursorTwo);
+      assert.deepEqual((await racingSubscription.ack(cursorTwo)).ackCursor, cursorTwo);
+      await assert.rejects(racingSubscription.ack(cursorOne), { code: "annotation_cursor_invalid" });
+    } finally {
+      racingSubscription.close();
+    }
+
+    // Existing publisher record bound reserves a slot for a sticky, independently sealed gap.
+    const overflow = emptyAnnotationOutbox();
+    const firstOverflow = Array.from({ length: 256 }, () => stageDone(overflow, original, named)).at(-1)!;
+    assert.equal(stageDone(overflow, original, named), firstOverflow);
+    assert.equal(deliveryState(overflow, firstOverflow)?.phase, "unavailable");
+    sealGaps(overflow, named.fleetId);
+    const secondOverflow = stageDone(overflow, original, named);
+    assert.notEqual(secondOverflow, firstOverflow);
+    for (let index = 0; index < 255; index++) {
+      const next = nextPending(overflow, named.fleetId)!;
+      assert.equal(next.record.kind, "frame_commit");
+      recordAcceptance(overflow, named.fleetId, next.record.sourceEventId, receipt.cursor);
+    }
+    const sealed = nextPending(overflow, named.fleetId)!.record;
+    assert.equal(sealed.kind, "source_gap");
+    assert.equal(sealed.lostFromSequence, "256");
+    assert.equal(sealed.lostThroughSequence, "257");
+
+    // Set the existing configurable journal count to one to expose pressure without 100,000 writes.
+    const pressure = { fleetId: "pressure", installationId: "I1" };
+    const holder = { fleetId: "pressure", consumerId: "holder" };
+    const hold = { ...holder, leaseId: (await journal.watch(holder)).leaseId };
+    await pool.query("INSERT INTO historical_origins VALUES ('pressure','I1','9','10',NULL,NULL)");
+    await pool.query("UPDATE annotation_heads SET max_journal_records=1 WHERE fleet_id='pressure'");
+    const initial = await journal.append(pressure, vectors[0]!.record, png);
+    const third = { ...vectors[0]!.record, sourceSequence: "2", sourceEventId: "pressure-next" };
+    await assert.rejects(journal.append(pressure, third, png), { code: "annotation_ingest_capacity" });
+    assert.equal((await pool.query("SELECT count(*) FROM annotation_payloads WHERE fleet_id='pressure'")).rows[0].count, "1");
+    await journal.ack(hold, initial.cursor, initial.cursor);
+    await pool.query("UPDATE annotation_heads SET max_source_metadata_rows=1 WHERE fleet_id='pressure'");
+    await assert.rejects(journal.append(pressure, third, png), { code: "annotation_ingest_capacity" });
+    await pool.query("UPDATE annotation_heads SET max_source_metadata_rows=2 WHERE fleet_id='pressure'");
+    const nextWithinCapacity = await journal.append(pressure, third, png);
+    assert.equal(nextWithinCapacity.cursor.sequence, "2");
+    assert.equal((await pool.query("SELECT sequence FROM annotation_payloads WHERE fleet_id='pressure'")).rows[0].sequence, "2");
+    assert.deepEqual(await journal.append(pressure, vectors[1]!.record, png), { ...initial, duplicate: true });
   } finally {
     await pool.end();
   }

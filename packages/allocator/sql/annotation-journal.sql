@@ -2,7 +2,14 @@ CREATE TABLE IF NOT EXISTS annotation_heads (
   fleet_id text PRIMARY KEY,
   epoch text NOT NULL,
   head bigint NOT NULL DEFAULT 0,
-  first_retained bigint NOT NULL DEFAULT 1
+  first_retained bigint NOT NULL DEFAULT 1,
+  record_count bigint NOT NULL DEFAULT 0,
+  record_bytes bigint NOT NULL DEFAULT 0,
+  metadata_rows bigint NOT NULL DEFAULT 0,
+  metadata_bytes bigint NOT NULL DEFAULT 0,
+  max_journal_records bigint NOT NULL DEFAULT 100000,
+  max_journal_and_metadata_bytes bigint NOT NULL DEFAULT 1073741824,
+  max_source_metadata_rows bigint NOT NULL DEFAULT 1000000
 );
 
 CREATE TABLE IF NOT EXISTS annotation_sources (
@@ -27,6 +34,7 @@ CREATE TABLE IF NOT EXISTS annotation_receipts (
   source_id text NOT NULL,
   canonical_digest text NOT NULL,
   canonical_length integer NOT NULL,
+  receipt_bytes integer NOT NULL,
   committed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (fleet_id, sequence),
   UNIQUE (fleet_id, installation_id, source_epoch, window_ref, source_sequence),
@@ -52,6 +60,8 @@ CREATE TABLE IF NOT EXISTS annotation_consumers (
   ack_sequence bigint,
   last_gap_id text,
   lease_id text,
+  lease_connected boolean NOT NULL DEFAULT false,
+  retired_at timestamptz,
   retirement jsonb,
   PRIMARY KEY (fleet_id, consumer_id)
 );

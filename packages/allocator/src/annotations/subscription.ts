@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AnnotationJournal, Delivery, HistoryGap, Lease } from "./index.js";
 import type { Cursor } from "./records.js";
 
-type RecordEvent = Omit<Delivery, "image"> & {
+type RecordEvent = Omit<Delivery, "image" | "byteLength"> & {
   v: 1; type: "annotation.record"; eventId: string; consumerId: string; leaseId: string;
 };
 type GapEvent = HistoryGap & {
@@ -15,6 +15,8 @@ export class AnnotationSubscription {
   private changed = false;
   private closed = false;
   private delivered: Cursor | null = null;
+  private transmitting?: { cursor: Cursor; completion: Promise<void> };
+  private outstanding: { cursor: Cursor; byteLength: number }[] = [];
   private gap: HistoryGap | null = null;
   private acknowledgedGap: string | null = null;
   private next?: Cursor;
@@ -38,7 +40,17 @@ export class AnnotationSubscription {
 
   close(): void { this.closed = true; }
 
-  ack(cursor: Cursor) { return this.journal.ack(this.lease, cursor, this.delivered); }
+  async ack(cursor: Cursor) {
+    const transmitting = this.transmitting;
+    if (transmitting?.cursor.epoch === cursor.epoch && transmitting.cursor.sequence === cursor.sequence) {
+      // The reader can see the last part before its sender's callback runs.
+      await transmitting.completion;
+    }
+    const outcome = await this.journal.ack(this.lease, cursor, this.delivered);
+    const sequence = BigInt(outcome.ackCursor.sequence);
+    this.outstanding = this.outstanding.filter(item => BigInt(item.cursor.sequence) > sequence);
+    return outcome;
+  }
 
   async ackGap(gapId: string) {
     const reply = await this.journal.ackGap(this.lease, gapId, this.gap);
@@ -61,6 +73,7 @@ export class AnnotationSubscription {
     try {
       while (!this.closed && !this.gap) {
         this.changed = false;
+        if (this.outstanding.length >= 32) return;
         const item = await this.journal.read(this.lease, this.next);
         if (this.closed) return;
         const identity = {
@@ -72,9 +85,20 @@ export class AnnotationSubscription {
           return;
         }
         if (!item.record) return;
-        const { image, ...record } = item.record;
-        await this.sendRecord({ ...identity, type: "annotation.record", ...record }, image);
-        this.delivered = record.cursor;
+        const { image, byteLength, ...record } = item.record;
+        const outstandingBytes = this.outstanding.reduce((total, item) => total + item.byteLength, 0);
+        if (outstandingBytes + byteLength > 67_108_864) return;
+        const completion = Promise.resolve().then(async () => {
+          await this.sendRecord({ ...identity, type: "annotation.record", ...record }, image);
+          this.delivered = record.cursor;
+          this.outstanding.push({ cursor: record.cursor, byteLength });
+        });
+        this.transmitting = { cursor: record.cursor, completion };
+        try {
+          await completion;
+        } finally {
+          this.transmitting = undefined;
+        }
         this.next = { epoch: record.cursor.epoch, sequence: String(BigInt(record.cursor.sequence) + 1n) };
       }
     } catch (error) {

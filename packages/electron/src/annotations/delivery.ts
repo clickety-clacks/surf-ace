@@ -1,4 +1,11 @@
-import { nextPending, recordAcceptance, type AnnotationCursor, type AnnotationOutboxState } from "./outbox.js";
+import {
+  hasSealableGap, nextPending, recordAcceptance, rejectPendingFrame, sealGaps,
+  type AnnotationCursor, type AnnotationOutboxState, type RejectionCode,
+} from "./outbox.js";
+
+export class AnnotationRecordRejected extends Error {
+  constructor(readonly code: RejectionCode) { super(code); }
+}
 
 export type PendingAnnotation = NonNullable<ReturnType<typeof nextPending>>;
 export interface AnnotationSession {
@@ -38,9 +45,23 @@ export class AnnotationDelivery {
     try {
       while (this.session === session) {
         this.changed.delete(session);
+        if (hasSealableGap(this.readCommittedOutbox(), session.fleetId)) {
+          await this.withDurableOutboxEdit(state => sealGaps(state, session.fleetId));
+          if (this.session !== session) return;
+        }
         const pending = nextPending(this.readCommittedOutbox(), session.fleetId);
         if (!pending) return;
-        const reply = await session.appendAnnotation(pending);
+        let reply: { cursor: AnnotationCursor };
+        try {
+          reply = await session.appendAnnotation(pending);
+        } catch (error) {
+          if (!(error instanceof AnnotationRecordRejected) || pending.record.kind !== "frame_commit") throw error;
+          await this.withDurableOutboxEdit(state => {
+            rejectPendingFrame(state, session.fleetId, pending.record.sourceEventId, error.code);
+          });
+          this.reportFailure(error);
+          continue;
+        }
         await this.withDurableOutboxEdit(state => recordAcceptance(
           state, session.fleetId, pending.record.sourceEventId, reply.cursor,
         ));

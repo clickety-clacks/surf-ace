@@ -8,7 +8,7 @@ final class OutboundAnnotationDelivery {
         var appendAnnotation: (PendingOutboundAnnotation) async throws -> OutboundAnnotationCursor
     }
 
-    typealias DurableEdit = (@escaping (inout AnnotationOutboxState) -> Void) async throws -> Void
+    typealias DurableEdit = @MainActor (@escaping @Sendable (inout AnnotationOutboxState) -> Void) async throws -> Void
 
     private var session: Session?
     private var running: Set<String> = []
@@ -44,13 +44,27 @@ final class OutboundAnnotationDelivery {
             running.remove(started.id)
             if changed.remove(started.id) != nil && session?.id == started.id { wake() }
         }
+        let fleetId = started.fleetId
         do {
             while session?.id == started.id {
                 changed.remove(started.id)
-                guard let pending = readCommitted().nextPending(fleetId: started.fleetId) else { return }
-                let receipt = try await started.appendAnnotation(pending)
+                if readCommitted().hasSealableGap(fleetId: fleetId) {
+                    try await withDurableEdit { $0.sealGaps(fleetId: fleetId) }
+                    guard session?.id == started.id else { return }
+                }
+                guard let pending = readCommitted().nextPending(fleetId: fleetId) else { return }
+                let receipt: OutboundAnnotationCursor
+                do {
+                    receipt = try await started.appendAnnotation(pending)
+                } catch let error as OutboundAnnotationRecordRejected where pending.record.kind == "frame_commit" {
+                    try await withDurableEdit {
+                        $0.rejectPendingFrame(fleetId: fleetId, sourceEventId: pending.record.sourceEventId, error: error)
+                    }
+                    reportFailure(error)
+                    continue
+                }
                 try await withDurableEdit {
-                    $0.recordAcceptance(fleetId: started.fleetId, sourceEventId: pending.record.sourceEventId, cursor: receipt)
+                    $0.recordAcceptance(fleetId: fleetId, sourceEventId: pending.record.sourceEventId, cursor: receipt)
                 }
             }
         } catch {
