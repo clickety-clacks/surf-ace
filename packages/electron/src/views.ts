@@ -1,11 +1,11 @@
 import { join } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, WebContentsView } from "electron";
 import { current, panes, type CaptureReservation, type Entry, type PresentingSession, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import type { ProductAppliance, NativeEvent, PresentationSnapshot } from "./appliance-host.js";
-import type { EntryWitness } from "./appliance/index.js";
+import type { RendererFrame } from "./appliance/index.js";
 import type { Composition } from "@surf-ace/protocol/outbound";
 import { browserContentScaleScript } from "./renderer/browser-content-scale.js";
 
@@ -24,30 +24,6 @@ const header = 42;
 const spacing = 4;
 const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
-type RGB = readonly [number, number, number];
-const markerSize = 6;
-const markerInset = 2;
-
-async function installEntryMarker(contents: WebContents): Promise<RGB[]> {
-  const bytes = randomBytes(12);
-  const colors: RGB[] = Array.from({ length: 4 }, (_, index) =>
-    [bytes[index * 3], bytes[index * 3 + 1], bytes[index * 3 + 2]]);
-  // Paint inside this guest's Chromium surface. A root chrome marker can
-  // reach Wayland before a replacement guest's actual content arrives.
-  await contents.executeJavaScript(`(() => {
-    const host = document.createElement('span');
-    host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;pointer-events:none;left:${markerInset}px;top:${markerInset}px;forced-color-adjust:none';
-    host.setAttribute('aria-hidden', 'true');
-    const root = host.attachShadow({mode:'closed'});
-    for (const [index, rgb] of ${JSON.stringify(colors)}.entries()) {
-      const sample = document.createElement('span');
-      sample.style.cssText = 'all:initial;position:absolute;width:${markerSize}px;height:${markerSize}px;top:0;left:'+index*${markerSize}+'px;background:rgb('+rgb.join(',')+');forced-color-adjust:none';
-      root.append(sample);
-    }
-    document.documentElement.append(host);
-  })()`);
-  return colors;
-}
 
 // The packaged PDF viewer reveals its canvas and changes its toolbar in
 // one DOM update. Sample that toolbar in Chromium's actual captured frame.
@@ -105,8 +81,7 @@ type PaneView = {
   scrollOffset: { x: number; y: number };
   scale: number;
   scaleRevision: number;
-  marker?: RGB[];
-  rendererFrame?: { revision: number; witness: EntryWitness };
+  rendererFrame?: RendererFrame & { revision: number };
 };
 type Frame = {
   ref: string;
@@ -272,7 +247,7 @@ export class Views {
       ref, incarnation: randomUUID(), window, presentationRevision: 1, geometryKey: "", panes: new Map(), ready: Promise.resolve(),
     };
     if (this.appliance.configured) {
-      window.setTitle(`Surf Ace Appliance: ${frame.incarnation}`);
+      window.setTitle(`Surf Ace · ${frame.incarnation}`);
       window.on("page-title-updated", (event) => event.preventDefault());
     }
     this.installInput(frame, window.webContents);
@@ -473,12 +448,12 @@ export class Views {
       const candidate = frame.panes.get(ref)?.rendererFrame;
       return candidate?.revision === revision ? candidate : undefined;
     };
-    const key = JSON.stringify([revision, leaves.map(({ ref }) => eligible(ref)?.witness)]);
+    const key = JSON.stringify([revision, leaves.map(({ ref }) => eligible(ref)?.frameId)]);
     if (frame.projectedKey === key) return;
     frame.projectedKey = key;
     const chromeLeaves = frame.popOut ? [{ ref: frame.popOut, rect: { x: 0, y: toolbar, width: bounds.width, height: Math.max(0, bounds.height - toolbar) } }] : leaves;
     const snapshot: PresentationSnapshot = {
-      windowRef: frame.ref, windowIncarnation: frame.incarnation, revision, layoutRevision: local.topologyRevision,
+      windowRef: frame.ref, windowIncarnation: frame.incarnation, windowTitle: frame.window.getTitle(), revision, layoutRevision: local.topologyRevision,
       rootRect: { x: 0, y: 0, width: bounds.width, height: bounds.height },
       scale: screen.getDisplayMatching(frame.window.getBounds()).scaleFactor,
       panes: leaves.map(({ ref, rect }) => {
@@ -487,7 +462,7 @@ export class Views {
         const native = entry && "targetId" in entry ? pane.targets?.[entry.targetId] : undefined;
         return {
           paneRef: ref, entryId: entry?.entryId ?? null, nativeBinding: native?.launchToken,
-          entryWitness: eligible(ref)?.witness,
+          rendererFrame: eligible(ref),
           rect: { ...rect, y: rect.y + header, height: Math.max(0, rect.height - header) },
         };
       }),
@@ -572,7 +547,6 @@ export class Views {
     pane.finishPdfPaint = undefined;
     pane.pdfPaint = undefined;
     pane.pdfFrame = undefined;
-    pane.marker = undefined;
     pane.rendererFrame = undefined;
     if (entry?.kind === "pdf") this.awaitPdfPaint(pane);
     const epoch = ++pane.epoch;
@@ -597,8 +571,6 @@ export class Views {
         await contents.executeJavaScript("window.pdfReady");
       }
       if (url.startsWith(origin + "/content.html")) await contents.executeJavaScript("window.fileReady");
-      if (pane.epoch !== epoch) return;
-      if (this.appliance.configured) pane.marker = await installEntryMarker(contents);
       if (pane.epoch !== epoch) return;
       pane.phase = "loaded";
       if (entry) this.observation({ paneRef: ref, entryId: entry.entryId, phase: "loaded", presentationRevision: frame.presentationRevision });
@@ -634,22 +606,7 @@ export class Views {
         if (!hasPdfPage(image)) return;
       }
       if (this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision) {
-        if (!pane.marker) return;
-        const pixels = image.toBitmap();
-        const zoom = view.webContents.getZoomFactor();
-        const samples = pane.marker.map((rgb, index) => ({
-          x: Math.floor((markerInset + (index + 0.5) * markerSize) * zoom),
-          y: Math.floor((markerInset + markerSize / 2) * zoom), rgb,
-        }));
-        if (!samples.every(({ x, y, rgb }) => {
-          const px = Math.floor((x + 0.5) * scale), py = Math.floor((y + 0.5) * scale);
-          const at = (py * width + px) * 4;
-          return px < width && py < height && pixels[at + 2] === rgb[0] && pixels[at + 1] === rgb[1] && pixels[at] === rgb[2];
-        })) return;
-        pane.rendererFrame = {
-          revision: frame.presentationRevision,
-          witness: { entryId: entry?.entryId ?? null, samples: samples.map(({ x, y, rgb }) => ({ x: viewport.x + x, y: viewport.y + y, rgb })) },
-        };
+        this.observeRendererPixels(frame, pane, image);
         this.redraw();
       }
       if (entry?.kind === "pdf") {
@@ -675,6 +632,14 @@ export class Views {
         }
       }).catch(() => {});
     }
+  }
+
+  private observeRendererPixels(frame: Frame, pane: PaneView, image: NativeImage) {
+    const pixels = image.toBitmap();
+    for (let offset = 3; offset < pixels.length; offset += 4) pixels[offset] = 255;
+    const pixelSha256 = createHash("sha256").update(pixels).digest("hex");
+    if (pane.rendererFrame?.revision === frame.presentationRevision && pane.rendererFrame.pixelSha256 === pixelSha256) return;
+    pane.rendererFrame = { frameId: randomUUID(), pixelSha256, ...image.getSize(), revision: frame.presentationRevision };
   }
 
   private markDisplayed(frame: Frame, ref: string, pane: PaneView) {
@@ -806,6 +771,13 @@ export class Views {
       const viewport = reservation.viewport;
       if (this.appliance.configured) {
         if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
+        if (pane.phase === "displayed" && !drawing && entryId !== null && pane.entry && !("targetId" in pane.entry)) {
+          const pixels = await pane.view.webContents.capturePage(undefined, { stayAwake: true });
+          requireReservedPresentation();
+          if (!pixels.isEmpty()) this.observeRendererPixels(frame, pane, pixels);
+          await this.present();
+          requireReservedPresentation();
+        }
         const result = await this.appliance.bridge.capture({ windowRef: frame.ref, paneRef, entryId, presentationRevision });
         requireReservedPresentation();
         if (result.entryId !== entryId || result.windowIncarnation !== frame.incarnation ||

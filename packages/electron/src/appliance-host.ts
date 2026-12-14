@@ -1,7 +1,7 @@
 import { nativeImage } from "electron";
 import type { Composition, NativeObservation, NativeSpec, Rect, RestoreReason } from "@surf-ace/protocol/outbound";
 import type { Revision, TopologyRevision } from "../../protocol/src/index.js";
-import { createApplianceBridge, type ApplianceBridge, type ApplianceObservation, type EntryWitness } from "./appliance/index.js";
+import { createApplianceBridge, type ApplianceBridge, type ApplianceObservation, type RendererFrame } from "./appliance/index.js";
 import {
   compositorPaneIdForSurface,
   type CompositorOverlayRegion,
@@ -24,7 +24,8 @@ export type PresentationSnapshot = {
   layoutRevision: number;
   rootRect: Rect;
   scale: number;
-  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; entryWitness?: EntryWitness }>;
+  windowTitle: string;
+  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; rendererFrame?: RendererFrame }>;
   stacking: string[];
   popOut: { paneRef: string; viewport: Rect } | null;
   chromeHitRects: Rect[];
@@ -149,9 +150,10 @@ export class ProductAppliance {
     }
     const projection = {
       windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
+      windowTitle: snapshot.windowTitle,
       materialization: source,
-      panes: snapshot.panes.map(({ paneRef, entryId, rect, entryWitness }) => ({
-        paneRef, entryId, entryWitness, viewport: selected?.paneRef === paneRef ? selected.viewport : rect,
+      panes: snapshot.panes.map(({ paneRef, entryId, rect, rendererFrame, nativeBinding }) => ({
+        paneRef, entryId, rendererFrame, nativeBinding, viewport: selected?.paneRef === paneRef ? selected.viewport : rect,
       })),
       selected: selected ? {
         paneId: Number(selected.paneRef), paneLineageId: paneInstance(snapshot, selected.paneRef), content: selected.viewport, overlay: selected.viewport,
@@ -209,9 +211,10 @@ export class ProductAppliance {
     if (!window) throw new Error("Appliance presentation is unavailable");
     const projection = window.snapshot;
     const pane = projection.panes.find(({ paneRef }) => paneRef === input.paneRef);
-    if (!pane?.entryWitness) throw new Error("Chromium has not submitted a frame for this presentation");
+    if (!pane || (!pane.nativeBinding && !pane.rendererFrame)) throw new Error("Chromium has not submitted a frame for this presentation");
     if (pane.nativeBinding && !window.observed?.nativeGroups.some(({ launchToken, primaryWindowId }) =>
       launchToken === pane.nativeBinding && primaryWindowId !== null)) throw new Error("The requested native target has not attached");
+    await window.updating;
     const capture = await window.bridge.capture(input);
     if (!capture.ok) throw new Error(capture.message);
     const { geometry } = capture;

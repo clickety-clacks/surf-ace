@@ -563,11 +563,19 @@ try {
       assert.notEqual(replacement.paneId, extra.paneId);
       const reboundLabel = `${first.windowLabel}${replacement.paneLabel}`;
       assert.equal((await call("inspect", reboundLabel)).entryId, saved);
-      assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
       const repaired = recovered.windows.find(({ windowId }) => windowId !== first.windowId && windowId !== newerReservation.windowId);
       assert(repaired);
       assert.notEqual(repaired.panes[0].paneId, newerReservation.panes[0].paneId);
       const repairedLabel = `${repaired.windowLabel}${repaired.panes[0].paneLabel}`;
+      const idFor = async (windowLabel) => until(() => x("search", "--name", `^Surf Ace · ${windowLabel}$`)
+        .then(({ stdout }) => stdout.trim().split("\n").at(-1)).catch(() => null), Boolean);
+      const oldId = await idFor(first.windowLabel);
+      const repairedId = await idFor(repaired.windowLabel);
+      await x("windowmove", oldId, "0", "0", "windowsize", oldId, "780", "680");
+      await x("windowmove", repairedId, "800", "0", "windowsize", repairedId, "780", "680");
+      await until(() => call("read", reboundLabel), (observed) => observed.viewport?.width === 388);
+      await until(() => call("read", repairedLabel), (observed) => observed.viewport?.width === 780);
+      assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
       assert.equal((await screenshot("distinct-offline.png", ["206c9e"], repairedLabel)).entryId, newEntry.entryId);
       console.log("A rolled-back snapshot recovered its retired pane with a fresh ID. A new offline window colliding with newer live refs also kept its own content and received distinct IDs.");
     } else {
