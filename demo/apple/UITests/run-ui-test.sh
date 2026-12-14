@@ -19,8 +19,10 @@ case ${3:-} in
 esac
 
 # The copy must stay beside the original so XCTest can resolve __TESTROOT__.
-temporary=$(mktemp "${test_run%/*}/window-test.XXXXXX")
+products=$(cd "$(dirname "$test_run")" && pwd)
+temporary=$(mktemp "$products/window-test.XXXXXX")
 configured="$temporary.xctestrun"
+results=$(mktemp -d "$products/window-test-results.XXXXXX")
 mv "$temporary" "$configured"
 trap 'rm -f "$configured"' EXIT
 python3 - "$test_run" "$configured" "$window" <<'PY'
@@ -43,4 +45,5 @@ PY
 xcodebuild test-without-building -xctestrun "$configured" \
     -destination "platform=iOS Simulator,id=$simulator" \
     -parallel-testing-enabled NO \
+    -resultBundlePath "$results/Run.xcresult" \
     -only-testing:"SurfAceDemoUITests/DisplayUITests/$method"
