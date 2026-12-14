@@ -450,8 +450,8 @@ export function overlayRequestForCompositor(
       };
     }),
     revision: materialization.panes[0]?.geometry.geometryRevision ?? materialization.overlaySet.revision,
-    topologyEpoch: (options.topologyEpoch ?? materialization.panes[0]?.geometry.topologyEpoch ??
-      materialization.overlaySet.topologyEpoch) as TopologyRevision | string,
+    topologyEpoch: String(options.topologyEpoch ?? materialization.panes[0]?.geometry.topologyEpoch ??
+      materialization.overlaySet.topologyEpoch),
     type: "overlay_regions.set",
     updateReason: materialization.op === "native_pane.host" ? "initial" : "update",
   };
