@@ -494,7 +494,7 @@ struct SurfAceRegistrySettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("surf-ace-registry-url-field")
-                        .onSubmit { checkFleetURL() }
+                        .onSubmit { runtime.saveRegistryURL(text) }
                     if let error = runtime.registryURLValidationError {
                         Text(error)
                             .foregroundStyle(.red)
@@ -506,8 +506,11 @@ struct SurfAceRegistrySettingsView: View {
                     Text("When no URL is saved, Surf Ace looks for your fleet using Bonjour.")
                 }
                 Section {
-                    Button("Save") { checkFleetURL() }
-                        .disabled(checkingFleet)
+                    Button("Save") { runtime.saveRegistryURL(text) }
+                    if runtime.outboundFleetId != nil {
+                        Button("Switch fleet…") { checkFleetURL() }
+                            .disabled(checkingFleet)
+                    }
                     Button("Clear saved URL", role: .destructive) {
                         runtime.clearRegistryURL()
                         text = ""

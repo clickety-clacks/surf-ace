@@ -408,20 +408,26 @@ final class SurfAceRuntime {
     }
 
     @ObservationIgnored private lazy var outboundSession = SurfAceFleetSession(runtime: self)
-    @ObservationIgnored private lazy var outboundAnnotationDelivery = OutboundAnnotationDelivery(
-        readCommitted: { [weak self] in
-            self?.committedOutboundState?.outbound?.annotationOutbox ?? AnnotationOutboxState()
-        },
-        withDurableEdit: { [weak self] edit in
-            guard let self else { throw CancellationError() }
-            let adapter = try self.ensureLocklessAdapter()
-            try await adapter.outboundEdit { state in try state.outbound?.editAnnotations(edit) }
-            self.projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
-        },
-        reportFailure: { error in
-            runtimeFleetTrace(["type": .string("annotationDeliveryError"), "message": .string(error.localizedDescription)])
-        }
-    )
+    @ObservationIgnored private var outboundDeliveryStorage: OutboundAnnotationDelivery?
+    private var outboundAnnotationDelivery: OutboundAnnotationDelivery {
+        if let outboundDeliveryStorage { return outboundDeliveryStorage }
+        let delivery = OutboundAnnotationDelivery(
+            readCommitted: { [weak self] in
+                self?.committedOutboundState?.outbound?.annotationOutbox ?? AnnotationOutboxState()
+            },
+            withDurableEdit: { [weak self] edit in
+                guard let self else { throw CancellationError() }
+                let adapter = try self.ensureLocklessAdapter()
+                try await adapter.outboundEdit { state in try state.outbound?.editAnnotations(edit) }
+                self.projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+            },
+            reportFailure: { error in
+                runtimeFleetTrace(["type": .string("annotationDeliveryError"), "message": .string(error.localizedDescription)])
+            }
+        )
+        outboundDeliveryStorage = delivery
+        return delivery
+    }
     @ObservationIgnored private var outboundCommands: [SurfAceOutboundRequestKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var outboundPending: [SurfAceOutboundRequestKey: SurfAceOutboundRequest] = [:]
     @ObservationIgnored private var outboundForceUnname = false
@@ -841,7 +847,7 @@ final class SurfAceRuntime {
     /// that callback's set, including when it contains all currently live scenes.
     func finalizeDiscardedSceneSessions(_ discardedSceneKeys: Set<String>) async {
         for sceneKey in discardedSceneKeys {
-            detachSurfaceForScene(sceneKey: sceneKey)
+            await unregisterSurfaceForScene(sceneKey: sceneKey)
         }
     }
 
