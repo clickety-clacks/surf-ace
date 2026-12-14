@@ -211,9 +211,16 @@ export function closePane(state: State, window: LocalWindow, pane: Pane) {
 export function closeWindow(state: State, window: LocalWindow) {
   changeInventory(state);
   finalizeWindow(state.annotations, window.ref);
-  state.names = retire(state.names, state.releases, window.ref);
+  const retireTree = (names: WindowName[], releases: Release[]) => {
+    const named = names.find(({ ref }) => ref === window.ref);
+    for (const pane of panes(window.tree)) {
+      if (!named?.panes.some(({ ref }) => ref === pane.ref)) releases.push({ ref: pane.ref, assignment: null });
+    }
+    return retire(names, releases, window.ref);
+  };
+  state.names = retireTree(state.names, state.releases);
   for (const fleet of Object.values(state.parkedFleets)) {
-    fleet.names = retire(fleet.names, fleet.releases, window.ref);
+    fleet.names = retireTree(fleet.names, fleet.releases);
   }
   state.windows = state.windows.filter(({ ref }) => ref !== window.ref);
 }

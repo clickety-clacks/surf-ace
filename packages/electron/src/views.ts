@@ -21,6 +21,8 @@ const origin = "surf-view://app";
 const toolbar = 47;
 const header = 42;
 const spacing = 4;
+const drawingIdleMs = 8_000;
+const drawingMaxIntervalMs = 30_000;
 
 // The packaged PDF viewer reveals its canvas and changes its toolbar in
 // one DOM update. Sample that toolbar in Chromium's actual captured frame.
@@ -96,6 +98,16 @@ type ViewEvent = {
   paneRef: string; entryId: string; presentationRevision: number;
   phase: "loading" | "loaded" | "displayed" | "failed"; message?: string; stage?: "load" | "paint";
 };
+type Strokes = CompletedAnnotationFrame["strokes"];
+type DrawingDraft = {
+  windowRef: string;
+  frame: CompletedAnnotationFrame;
+  pending: Strokes;
+  lastFlush: number;
+  lastStroke: number;
+  timer?: ReturnType<typeof setTimeout>;
+  closing: boolean;
+};
 
 export class Views {
   private frames = new Map<string, Frame>();
@@ -106,13 +118,13 @@ export class Views {
   private lastTrace = "";
   private presenting?: PresentingSession;
   private badgesConfirmed = false;
-  private drawings = new Map<string, { windowRef: string; frame: CompletedAnnotationFrame }>();
+  private drawings = new Map<string, DrawingDraft>();
   quitting = false;
 
   constructor(
     private state: () => State,
     private local: (edit: LocalEdit) => Promise<void>,
-    private commitDrawing: (windowRef: string, paneRef: string, frame: CompletedAnnotationFrame, done: boolean) => Promise<void>,
+    private commitDrawing: (windowRef: string, paneRef: string, frame: CompletedAnnotationFrame, done: boolean, delta: Strokes) => Promise<void>,
     private appliance: { configured: boolean; bridge?: ProductAppliance },
     private observation: (event: ViewEvent) => void,
   ) {
@@ -142,14 +154,26 @@ export class Views {
       try {
         if (input.action === "begin") return await this.beginDrawing(frame, input.paneRef);
         const draft = this.drawings.get(input.paneRef);
-        if (!draft || draft.windowRef !== input.windowRef) return false;
-        if (input.action === "done" || input.action === "stroke") {
-          await this.commitDrawing(input.windowRef, input.paneRef, {
-            ...draft.frame, strokes: input.strokes ?? [], updatedAt: Date.now(),
-          }, input.action === "done");
+        if (!draft || draft.windowRef !== input.windowRef || draft.closing) return false;
+        if (input.action === "stroke") {
+          draft.pending.push(...input.strokes ?? []);
+          draft.lastStroke = Date.now();
+          this.armDrawingFlush(input.paneRef, draft);
+          return true;
         }
-        if (input.action === "stroke") return true;
-        this.drawings.delete(input.paneRef);
+        if (input.action === "done") {
+          draft.closing = true;
+          clearTimeout(draft.timer);
+          try {
+            await this.commitDrawing(input.windowRef, input.paneRef, {
+              ...draft.frame, strokes: input.strokes ?? [], updatedAt: Date.now(),
+            }, true, draft.pending);
+          } catch (error) {
+            draft.closing = false;
+            throw error;
+          }
+        }
+        this.dropDrawing(input.paneRef);
         this.redraw();
         frame.panes.get(input.paneRef)?.view.webContents.focus();
         return true;
@@ -255,13 +279,13 @@ export class Views {
     });
     window.webContents.on("render-process-gone", () => {
       if (this.quitting || window.isDestroyed()) return;
-      for (const ref of frame.panes.keys()) this.drawings.delete(ref);
+      for (const ref of frame.panes.keys()) this.dropDrawing(ref);
       loadChrome();
     });
     window.on("closed", () => {
       this.appliance.bridge?.dispose(ref, frame.incarnation, !this.quitting);
       for (const pane of frame.panes.values()) this.closeView(pane);
-      for (const ref of frame.panes.keys()) this.drawings.delete(ref);
+      for (const ref of frame.panes.keys()) this.dropDrawing(ref);
       frame.panes.clear();
     });
     return frame;
@@ -319,7 +343,7 @@ export class Views {
       for (const [ref, pane] of frame.panes) {
         if (leaves.some((leaf) => leaf.ref === ref)) continue;
         frame.panes.delete(ref);
-        this.drawings.delete(ref);
+        this.dropDrawing(ref);
         frame.window.contentView.removeChildView(pane.view);
         this.closeView(pane);
       }
@@ -334,7 +358,7 @@ export class Views {
         // confused with the previous document's ready frame.
         if (previousPane && previousPane.epoch > 0 && previousPane.entry?.entryId !== entry?.entryId) {
           frame.panes.delete(ref);
-          this.drawings.delete(ref);
+          this.dropDrawing(ref);
           frame.window.contentView.removeChildView(previousPane.view);
           this.closeView(previousPane);
         }
@@ -602,9 +626,29 @@ export class Views {
       openedAt: at, updatedAt: at, strokes: [],
       image: image.bytes.toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
     };
-    this.drawings.set(ref, { windowRef: frame.ref, frame: draft });
+    this.drawings.set(ref, { windowRef: frame.ref, frame: draft, pending: [], lastFlush: at, lastStroke: at, closing: false });
     this.redraw();
     return { frameId, image: draft.image, strokes: pane.drawings?.[draft.entryId]?.frame.strokes ?? [] };
+  }
+
+  private dropDrawing(ref: string) {
+    clearTimeout(this.drawings.get(ref)?.timer);
+    this.drawings.delete(ref);
+  }
+
+  private armDrawingFlush(ref: string, draft: DrawingDraft) {
+    clearTimeout(draft.timer);
+    if (draft.closing || !draft.pending.length || this.drawings.get(ref) !== draft) return;
+    const due = Math.min(draft.lastStroke + drawingIdleMs, draft.lastFlush + drawingMaxIntervalMs);
+    draft.timer = setTimeout(() => {
+      const delta = draft.pending.splice(0);
+      const frame = { ...draft.frame, updatedAt: Date.now() };
+      draft.lastFlush = frame.updatedAt;
+      void this.commitDrawing(draft.windowRef, ref, frame, false, delta).catch((error) => {
+        if (!draft.closing && this.drawings.get(ref) === draft) draft.pending.unshift(...delta);
+        this.setError(String(error));
+      });
+    }, Math.max(0, due - Date.now()));
   }
 
   private installInput(frame: Frame, contents: WebContents, paneRef?: string) {

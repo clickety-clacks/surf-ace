@@ -80,7 +80,8 @@ function savedDrawing(pane: Pane) {
   return pane.drawings?.[current(pane)?.entryId ?? pane.blankEntryId];
 }
 
-async function commitDrawing(windowRef: string, paneRef: string, frame: CompletedAnnotationFrame, done: boolean) {
+async function commitDrawing(windowRef: string, paneRef: string, frame: CompletedAnnotationFrame,
+  done: boolean, delta: CompletedAnnotationFrame["strokes"]) {
   await windowEdit(windowRef, () => store.order(async () => {
     const state = structuredClone(store.state);
     const found = locate(state, windowRef, paneRef);
@@ -94,15 +95,16 @@ async function commitDrawing(windowRef: string, paneRef: string, frame: Complete
       windowAssignment: window && { id: window.windowId, generation: window.windowGeneration },
       paneAssignment: pane && { id: pane.paneId, generation: pane.paneGeneration },
     };
+    if (delta.length) {
+      stageLiveDelta(state.annotations, {
+        entryId: frame.entryId, frameId: frame.frameId, viewport: frame.viewport, strokes: delta,
+        sourceTimestamp: new Date(frame.updatedAt).toISOString(),
+      }, source);
+    }
     if (done) {
       const eventId = stageDone(state.annotations, frame, source);
       found.pane.drawings ??= {};
       found.pane.drawings[frame.entryId] = { eventId, frame };
-    } else {
-      stageLiveDelta(state.annotations, {
-        entryId: frame.entryId, frameId: frame.frameId, viewport: frame.viewport, strokes: frame.strokes,
-        sourceTimestamp: new Date(frame.updatedAt).toISOString(),
-      }, source);
     }
     await store.save(state);
     if (done) {
