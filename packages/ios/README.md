@@ -34,6 +34,27 @@ jq -Rr 'fromjson? | .eventMessage? // empty | fromjson? | select(.type == "badge
 
 Stop the recording with Ctrl-C to finalize the video. The display trace includes the fleet ID and committed inventory revision at badge changes and the exact exchange ID for an announce and its assignment. Compare the ordered trace with service observations and use the continuous recording for pixel evidence.
 
+For the interaction proof against an isolated fleet service, first show content in an enrolled iPad pane with the service running. Stop the isolated service and run the UI test on that same Simulator. It opens the saved pane, exercises rotation, draws with simulated touch, commits Done while offline, and backgrounds and foregrounds the app. Restart the service, relaunch the app, and verify that a journal consumer receives and acknowledges the saved frame.
+
+```sh
+xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAceOutboundProof \
+  -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$SCRATCH/UI" \
+  -parallel-testing-enabled NO -resultBundlePath "$SCRATCH/apple-interactions.xcresult" \
+  -only-testing:SurfAceResizeUITests/SurfAceResizeUITests/testOutboundRotationBackgroundAndOfflineDone \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO test
+```
+
+The shared unsigned build checks use simulator SDKs and keep their outputs in scratch.
+
+```sh
+xcodebuild -project packages/ios/SurfAce.xcodeproj -target SurfAceSpatial -sdk xrsimulator \
+  -configuration Debug ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+  "OBJROOT=$SCRATCH/spatial-obj" "SYMROOT=$SCRATCH/spatial-products" build
+xcodebuild -project packages/ios/SurfAceTV.xcodeproj -scheme SurfAceTV \
+  -destination 'generic/platform=tvOS Simulator' -derivedDataPath "$SCRATCH/tv" \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+```
+
 ## Build provenance and attended checks
 
 Xcode Cloud embeds its source commit in the app. Builds from an exported source tree can set `SURF_ACE_SOURCE_COMMIT` to the exact checkout commit. The fleet hello reports that commit, release version, and Apple platform.

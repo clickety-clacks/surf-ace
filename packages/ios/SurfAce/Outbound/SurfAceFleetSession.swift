@@ -241,8 +241,8 @@ final class SurfAceFleetSession {
                 }
                 if runtime.outboundInventoryRevision == confirmed { return }
                 ceiling = 1
-            } catch let error as SurfAceFleetError where error.code == "service_unavailable" {
-                runtime.reportOutboundConnection(.connecting, error: error.message)
+            } catch where (error as? SurfAceFleetError)?.code == "service_unavailable" || error is CocoaError {
+                runtime.reportOutboundConnection(confirmed == nil ? .connecting : .connected, error: error.localizedDescription)
                 do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }
                 ceiling = min(30, ceiling * 2)
             } catch {

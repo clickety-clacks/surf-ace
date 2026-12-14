@@ -277,7 +277,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     }
 }
 
-struct SurfAceOutboundOwnership: Codable, Sendable {
+struct SurfAceOutboundOwnership: Codable, Equatable, Sendable {
     let binding: SurfAceFleetBinding
     var nextRef: UInt64
     var inventoryRevision: Int64
@@ -302,6 +302,7 @@ struct SurfAceOutboundOwnershipStore: Sendable {
 
     func write(_ ownership: SurfAceOutboundOwnership) throws {
         var owners = try read()
+        guard owners[ownership.binding.fleetId] != ownership else { return }
         owners[ownership.binding.fleetId] = ownership
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(owners).write(to: file, options: .atomic)
