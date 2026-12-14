@@ -431,6 +431,7 @@ final class SurfAceRuntime {
     @ObservationIgnored private var outboundCommands: [SurfAceOutboundRequestKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var outboundPending: [SurfAceOutboundRequestKey: SurfAceOutboundRequest] = [:]
     @ObservationIgnored private var outboundForceUnname = false
+    @ObservationIgnored private var outboundOwnershipReadFailed = false
     @ObservationIgnored private var lastOutboundBadgeTrace: SurfAceFleetFields?
     @ObservationIgnored private var outboundLoadedReceipts: [SurfAceOutboundRequestKey: SurfAceOutboundReceipt] = [:]
     @ObservationIgnored private var outboundPresentationRevision: Int64 = 0
@@ -580,13 +581,15 @@ final class SurfAceRuntime {
         defer { isStarting = false }
         do {
             try await restoreOutboundOwnership()
-            await restoreLocklessAuthority(reason: "process_start")
-            isSceneAuthorityReady = true
-            isStarted = true
-            observeLifecycle()
         } catch {
+            outboundForceUnname = true
+            outboundOwnershipReadFailed = true
             reportOutboundConnection(.disconnected, error: error.localizedDescription)
         }
+        await restoreLocklessAuthority(reason: "process_start")
+        isSceneAuthorityReady = true
+        isStarted = true
+        observeLifecycle()
     }
 
     func startIsolatedRegistryForTesting(_ url: URL) throws {
@@ -5327,6 +5330,10 @@ final class SurfAceRuntime {
             return
         }
 
+        if locklessAdapter?.committedRegistrationSnapshot().outbound != nil {
+            flushOutboundDrawing(surfaceId: surfaceId, paneId: paneId, pane: pane)
+            return
+        }
         let config = SurfAceDrawingFlushConfig.default
         let lastDirtyAt = pane.lastPendingStrokeAt ?? timestampNow()
         let reason: String
@@ -6756,6 +6763,11 @@ extension SurfAceRuntime {
     }
 
     func selectOutboundFleet(_ fleet: String) async throws {
+        if outboundOwnershipReadFailed {
+            try await restoreOutboundOwnership()
+            outboundOwnershipReadFailed = false
+            outboundForceUnname = false
+        }
         guard outboundFleetId != fleet else { return }
         let adapter = try ensureLocklessAdapter()
         outboundForceUnname = true
@@ -6803,6 +6815,19 @@ extension SurfAceRuntime {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in try state.outbound?.apply(reply) }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
+        await updateOutboundPresentation()
+    }
+
+    func holdOutboundNames() async {
+        outboundForceUnname = true
+        if let adapter = try? ensureLocklessAdapter() {
+            try? await adapter.outboundEdit { state in
+                guard var outbound = state.outbound, var member = outbound.current else { return }
+                member.ownershipPending = true
+                outbound.current = member
+                state.outbound = outbound
+            }
+        }
         await updateOutboundPresentation()
     }
 
@@ -7248,6 +7273,54 @@ extension SurfAceRuntime {
             state.outbound = outbound
         }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
+        for stroke in strokes {
+            if let index = pane.pendingFlushStrokes.firstIndex(where: { $0.strokeId == stroke.strokeId }) {
+                pane.pendingFlushStrokes[index] = stroke
+            } else {
+                pane.pendingFlushStrokes.append(stroke)
+            }
+        }
+        let now = timestampNow()
+        pane.firstPendingStrokeAt = pane.firstPendingStrokeAt ?? now
+        pane.lastPendingStrokeAt = now
+        scheduleDrawingFlush(surfaceId: surfaceId, paneId: pane.paneId)
+    }
+
+    private func flushOutboundDrawing(surfaceId: String, paneId: Int, pane: SurfAcePaneModel) {
+        guard let adapter = locklessAdapter else { return }
+        let key = "\(surfaceId):\(paneId)"
+        let lineage = pane.paneLineageId
+        let pending = pane.pendingFlushStrokes
+        let strokes = pending.map(Self.annotationFrameStroke)
+        let timestamp = Self.annotationSourceTimestamp()
+        pane.isDrawingFlushSending = true
+        annotationFlushTasks[key] = Task { @MainActor in
+            defer {
+                pane.isDrawingFlushSending = false
+                annotationFlushTasks.removeValue(forKey: key)
+            }
+            do {
+                try await adapter.outboundEdit { state in
+                    guard var outbound = state.outbound,
+                          let ref = outbound.windows[surfaceId]?.panes[lineage],
+                          let draft = outbound.drawingDrafts?[ref] else { return }
+                    let origin = draft.source(in: outbound)
+                    try outbound.editAnnotations { _ = try $0.stageLiveDelta(draft.delta(for: strokes, at: timestamp), source: origin) }
+                    state.outbound = outbound
+                }
+                let sent = Dictionary(uniqueKeysWithValues: pending.map { ($0.strokeId, $0) })
+                pane.pendingFlushStrokes.removeAll { sent[$0.strokeId] == $0 }
+                if pane.pendingFlushStrokes.isEmpty {
+                    pane.firstPendingStrokeAt = nil
+                    pane.lastPendingStrokeAt = nil
+                } else {
+                    scheduleDrawingFlush(surfaceId: surfaceId, paneId: paneId)
+                }
+                outboundAnnotationDelivery.wake()
+            } catch {
+                reportOutboundConnection(.connected, error: error.localizedDescription)
+            }
+        }
     }
 
     private func commitOutboundAnnotationMode(_ adapter: SurfAceLocklessRuntimeAdapter, surfaceId: String,
@@ -7267,15 +7340,7 @@ extension SurfAceRuntime {
                 if !enabled, let paneRef = outbound.windows[surfaceId]?.panes[lineage],
                    let draft = outbound.drawingDrafts?[paneRef],
                    draft.entryId == pane.history.visible.historyEntryId {
-                    let member = draft.fleetId.flatMap { outbound.memberships[$0] }
-                    func assignment(_ ref: String) -> OutboundAnnotationAssignment? {
-                        guard member?.confirmedRevision != nil, member?.ownershipPending != true else { return nil }
-                        return (member?.names[ref]?.assignment ?? member?.historicalAssignments?[ref])?.annotationAssignment
-                    }
-                    let origin = OutboundAnnotationSource(
-                        fleetId: draft.fleetId, windowRef: draft.windowRef, paneRef: draft.paneRef,
-                        windowAssignment: assignment(draft.windowRef), paneAssignment: assignment(draft.paneRef)
-                    )
+                    let origin = draft.source(in: outbound)
                     var eventId = ""
                     try outbound.editAnnotations { eventId = try $0.stageDone(draft.completed(), source: origin) }
                     var references = outbound.annotationReferences ?? [:]
@@ -7294,6 +7359,10 @@ extension SurfAceRuntime {
             pane.fingerDrawEnabled = enabled && finger
             pane.bridge?.setInteraction(annotationMode: enabled, fingerDrawEnabled: pane.fingerDrawEnabled)
             if let done {
+                pane.pendingFlushTask?.cancel()
+                pane.pendingFlushStrokes.removeAll()
+                pane.firstPendingStrokeAt = nil
+                pane.lastPendingStrokeAt = nil
                 pane.finishAnnotationDone(generation: done.generation, failed: false, localSaveProven: true)
                 projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
             }

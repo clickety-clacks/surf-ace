@@ -243,6 +243,10 @@ final class SurfAceFleetSession {
                 ceiling = min(30, ceiling * 2)
             } catch {
                 if !Task.isCancelled {
+                    if let refusal = error as? SurfAceFleetError,
+                       ["stale_inventory", "retired_ref", "unknown_installation"].contains(refusal.code) {
+                        await runtime.holdOutboundNames()
+                    }
                     runtime.reportOutboundConnection(.disconnected, error: error.localizedDescription)
                     await socket.close()
                 }

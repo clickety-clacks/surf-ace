@@ -165,9 +165,8 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     }
 
     private mutating func retire(_ ref: String) {
-        guard let selectedFleet, current != nil else {
+        if current == nil {
             unboundReleases.append(SurfAceFleetRelease(ref: ref, assignment: nil))
-            return
         }
         for fleet in memberships.keys {
             guard var member = memberships[fleet] else { continue }
@@ -327,9 +326,22 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
     let image: Data
     var strokes: [SurfAceAnnotationFrameStroke] = []
 
-    func completed() throws -> CompletedAnnotationFrame {
-        let viewport = try SurfAceLocklessJSON.object(viewport).fleetDecode(OutboundAnnotationViewport.self)
-        let samples = strokes.map { stroke in
+    func source(in state: SurfAceOutboundState) -> OutboundAnnotationSource {
+        let member = fleetId.flatMap { state.memberships[$0] }
+        func assignment(_ ref: String) -> OutboundAnnotationAssignment? {
+            guard member?.confirmedRevision != nil, member?.ownershipPending != true else { return nil }
+            return (member?.names[ref]?.assignment ?? member?.historicalAssignments?[ref])?.annotationAssignment
+        }
+        return OutboundAnnotationSource(fleetId: fleetId, windowRef: windowRef, paneRef: paneRef,
+                                        windowAssignment: assignment(windowRef), paneAssignment: assignment(paneRef))
+    }
+
+    private func wireViewport() throws -> OutboundAnnotationViewport {
+        try SurfAceLocklessJSON.object(viewport).fleetDecode(OutboundAnnotationViewport.self)
+    }
+
+    private func wireStrokes(_ strokes: [SurfAceAnnotationFrameStroke]) -> [OutboundAnnotationStroke] {
+        strokes.map { stroke in
             OutboundAnnotationStroke(
                 strokeId: stroke.strokeId,
                 points: stroke.points.map { .init(x: $0.x, y: $0.y, pressure: $0.pressure) },
@@ -337,10 +349,18 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
                 startedAt: stroke.startedAt, endedAt: stroke.endedAt
             )
         }
-        return CompletedAnnotationFrame(
+    }
+
+    func delta(for strokes: [SurfAceAnnotationFrameStroke], at date: String) throws -> OutboundAnnotationLiveDelta {
+        OutboundAnnotationLiveDelta(entryId: entryId, frameId: frameId, viewport: try wireViewport(),
+                                    strokes: wireStrokes(strokes), sourceTimestamp: date)
+    }
+
+    func completed() throws -> CompletedAnnotationFrame {
+        CompletedAnnotationFrame(
             entryId: entryId, presentationRevision: presentationRevision, frameId: frameId,
             contextKey: url ?? entryId, url: url, openedAt: openedAt, updatedAt: updatedAt,
-            viewport: viewport, strokes: samples, image: image
+            viewport: try wireViewport(), strokes: wireStrokes(strokes), image: image
         )
     }
 }
