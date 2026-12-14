@@ -3195,7 +3195,12 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     private func fetchPresentationSnapshot(includeCanvas: Bool) async -> SurfAceSurfaceSnapshot? {
-        guard canCapturePresentation, webView.isHidden || paintedWebNavigation != nil else { return nil }
+        guard canCapturePresentation else { return nil }
+        if currentEntry == nil {
+            guard let image = captureEmptyPane(includeCanvas: includeCanvas) else { return nil }
+            return SurfAceSurfaceSnapshot(viewport: lastViewport, selection: lastSelection, imageBase64: image)
+        }
+        guard webView.isHidden || paintedWebNavigation != nil else { return nil }
         let generation = presentationGeneration
         let navigation = paintedWebNavigation
         let frame = bounds
@@ -4149,7 +4154,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                   bounds == frame, webView.frame == webFrame else { return nil }
             return renderCompositeImageBase64(webImage: image, includeCanvas: includeCanvas)
         }
-        return currentEntry == nil ? captureFullScreenshotBase64() : nil
+        return nil
+    }
+
+    private func captureEmptyPane(includeCanvas: Bool) -> String? {
+        let wasHidden = canvasView.isHidden
+        if !includeCanvas { canvasView.isHidden = true }
+        defer { canvasView.isHidden = wasHidden }
+        return captureFullScreenshotBase64()
     }
 
     private func capturePDFPresentation(includeCanvas: Bool) -> String? {
