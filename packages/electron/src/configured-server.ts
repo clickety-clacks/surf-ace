@@ -280,7 +280,12 @@ export class ConfiguredServerRegistration {
       const identity = options.expectedIdentity ?? this.registryIdentity ?? await this.wire.readRegistryIdentity();
       this.assertActive();
       const committed = this.committedState?.();
-      if (committed?.binding?.clientId === this.clientId && sameRegistry(committed.binding, identity)) {
+      // Bootstrap panes must pass through buildRegistrationPayload admission
+      // before publication, including snapshots from an already bound desktop.
+      const needsAdmission = committed?.surfaces.some((surface) =>
+        surface.panes.some((pane) => Number(pane.paneId) < 1));
+      if (committed?.binding?.clientId === this.clientId &&
+          sameRegistry(committed.binding, identity) && !needsAdmission) {
         this.registryIdentity = identity;
         const pending = this.pendingRegistration?.request;
         if (pending && sameRegistry(pending.identity, identity)) {

@@ -1909,9 +1909,6 @@ export class SurfaceCore {
         surface.layout?.type === "pane" &&
         surface.layout.paneId === BOOTSTRAP_PANE_ID &&
         bootstrapPane &&
-        // Registry allocation makes even an empty pane a stable identity.
-        bootstrapPane.paneLabel === 0 &&
-        bootstrapPane.allocationGeneration === null &&
         isPristineProviderBootstrapPane(bootstrapPane, true)
       ) {
         const identity = this.locklessAuthority.allocatePaneIdentity([

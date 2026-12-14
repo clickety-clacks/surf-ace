@@ -3149,68 +3149,97 @@ test("browser navigation leaves registration and later pane mutations free to co
   }
 });
 
-// A visible, registry-allocated empty pane is already an identity, even when
-// its restored internal ID is the bootstrap value (DESIGN §3.1.2).
-test("pairing preserves a registered empty pane and its fleet label", { timeout: 20_000 }, async () => {
-  const clientId = "pair-pane-identity-fixture";
-  const core = new SurfaceCore({ clientIdentity: clientId });
-  const viewport = { height: 600, scale: 1, width: 800 };
-  const { surfaceId } = core.ensurePrimarySurface("Pair identity fixture", viewport);
-  const pane = [...core.getSurface(surfaceId).panes.values()][0]!;
-  const registeredBefore = [{
-    surfaceId, windowLabel: "a", windowGeneration: 1,
-    panes: [{ paneId: "0", paneLineageId: pane.paneLineageId, paneLabel: 700, allocationGeneration: 2 }],
-  }];
-  const registry = await automaticRegistryFixture({ seed: registeredBefore });
-  core.bindRegistryIdentity({ clientId, allocatorId: "alloc_fixture", fleetId: "fixture-fleet" });
-  core.applyWindowLabels(registeredBefore);
-  core.applyRegistryPaneLabels(registeredBefore);
-  core.confirmRegistryPaneLabels(registeredBefore);
-  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "surf-ace-pair-identity-"));
-  const persist = async () => writePersistentStateFile(stateDir, "state.json", core.getPersistentState());
-  const registration = new ConfiguredServerRegistration(registry.address, clientId, core, persist);
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const port = (probe.address() as AddressInfo).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  const server = new SurfaceWsServer({
-    bindAddress: "127.0.0.1", capturePaneImage: async () => null,
-    clientId, compositorSocketPath: null, core, endpointName: "Pair identity fixture",
-    hostName: "localhost", persistLocklessState: persist, port, viewport: () => viewport,
-  });
-  const sockets: WebSocket[] = [];
-  try {
-    await server.start();
-    assert.deepEqual(core.activePaneIds(surfaceId), [0]);
-    const before = core.topologyState(surfaceId);
-    assert.ok(registeredBefore[0].panes[0].paneLabel > 0);
-    for (const controllerInstanceId of ["first_controller", "second_controller"]) {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}${server.wsPath}`);
-      sockets.push(socket);
-      await new Promise<void>((resolve, reject) => {
-        socket.once("open", resolve);
-        socket.once("error", reject);
-      });
-      const reply = await surfaceRequest(socket, "pair.request", {
-        controllerInstanceId, controllerProductName: "Pair identity fixture",
-        projectionCapacityBytes: 5 * 1024 * 1024,
-        protocolFeatures: [SURF_ACE_LOCKLESS_V1_CAPABILITY], protocolVersion: 1, surfaceId,
-      });
-      assert.equal(reply.ok, true, JSON.stringify(reply));
-      assert.deepEqual(core.topologyState(surfaceId), before);
-      await registration.synchronize();
-      const registered = registry.responses.at(-1)!.surfaces[0];
-      assert.equal(registered.surfaceId, surfaceId);
-      assert.equal(registered.windowLabel, registeredBefore[0]!.windowLabel);
-      assert.deepEqual(registered.panes.map(({ paneId, paneLineageId, paneLabel, allocationGeneration }: any) =>
-        ({ paneId, paneLineageId, paneLabel, allocationGeneration })), registeredBefore[0]!.panes);
-      assert.deepEqual(core.topologyState(surfaceId), before);
+// Registration must assign a usable identity before pairing (DESIGN §3.1.2).
+for (const alreadyLabelled of [false, true]) {
+  test(`committed registration admits bootstrap before pairing (labelled=${alreadyLabelled})`, { timeout: 20_000 }, async () => {
+    const clientId = "pair-pane-identity-fixture";
+    const core = new SurfaceCore({ clientIdentity: clientId });
+    const viewport = { height: 600, scale: 1, width: 800 };
+    const { surfaceId } = core.ensurePrimarySurface("Pair identity fixture", viewport);
+    const pane = [...core.getSurface(surfaceId).panes.values()][0]!;
+    const registeredBefore = [{
+      surfaceId, windowLabel: "a", windowGeneration: 1,
+      panes: [{ paneId: "0", paneLineageId: pane.paneLineageId, paneLabel: 699, allocationGeneration: 2 }],
+    }];
+    const registry = await automaticRegistryFixture({ seed: alreadyLabelled ? registeredBefore : [] });
+    core.bindRegistryIdentity({ clientId, allocatorId: "alloc_fixture", fleetId: "fixture-fleet" });
+    if (alreadyLabelled) {
+      core.applyWindowLabels(registeredBefore);
+      core.applyRegistryPaneLabels(registeredBefore);
+      core.confirmRegistryPaneLabels(registeredBefore);
     }
-  } finally {
-    for (const socket of sockets) socket.close();
-    await server.stop();
-    await registration.stop();
-    await registry.close();
-    await fs.rm(stateDir, { recursive: true, force: true });
-  }
-});
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "surf-ace-pair-identity-"));
+    let committed = registryRegistrationState(core.getPersistentState());
+    const persist = async () => {
+      const state = core.getPersistentState();
+      await writePersistentStateFile(stateDir, "state.json", state);
+      committed = registryRegistrationState(state);
+    };
+    const registration = new ConfiguredServerRegistration(
+      registry.address, clientId, core, persist, undefined, null, undefined, () => committed,
+    );
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const server = new SurfaceWsServer({
+      bindAddress: "127.0.0.1", capturePaneImage: async () => null,
+      clientId, compositorSocketPath: null, core, endpointName: "Pair identity fixture",
+      hostName: "localhost", persistLocklessState: persist, port, viewport: () => viewport,
+    });
+    const sockets: WebSocket[] = [];
+    try {
+      await server.start();
+      assert.deepEqual(core.activePaneIds(surfaceId), [0]);
+      await persist();
+      await registration.synchronize();
+      const before = core.topologyState(surfaceId);
+      const paneId = core.activePaneIds(surfaceId)[0]!;
+      assert.ok(paneId > 0, "committed registration must admit the bootstrap before publishing");
+      const allocated = structuredClone(registry.responses.at(-1)!.surfaces);
+      if (alreadyLabelled) assert.notEqual(allocated[0].panes[0].paneLabel, 699,
+        "an existing zero-pane registration relabels once on admission");
+      assert.ok(registry.requests.filter(({ message }) => message.op === "client.register")
+        .every(({ message }) => message.payload.surfaces.every((surface: any) =>
+          surface.panes.every((pane: any) => Number(pane.paneId) > 0))),
+        "no registration request publishes pane zero");
+      for (const controllerInstanceId of ["first_controller", "second_controller"]) {
+        const socket = new WebSocket(`ws://127.0.0.1:${port}${server.wsPath}`);
+        sockets.push(socket);
+        await new Promise<void>((resolve, reject) => {
+          socket.once("open", resolve);
+          socket.once("error", reject);
+        });
+        const reply = await surfaceRequest(socket, "pair.request", {
+          controllerInstanceId, controllerProductName: "Pair identity fixture",
+          projectionCapacityBytes: 5 * 1024 * 1024,
+          protocolFeatures: [SURF_ACE_LOCKLESS_V1_CAPABILITY], protocolVersion: 1, surfaceId,
+        });
+        assert.equal(reply.ok, true, JSON.stringify(reply));
+        assert.deepEqual(core.topologyState(surfaceId), before);
+        await registration.synchronize();
+        assert.deepEqual(registry.responses.at(-1)!.surfaces, allocated);
+        assert.deepEqual(core.topologyState(surfaceId), before);
+        const admissionSequence = core.getPersistentState().nextAdmissionAttemptSequence;
+        for (let count = 0; count < 3; count++) {
+          const listed = await surfaceRequest(socket, "surfaces.list", {});
+          assert.equal(listed.ok, true, JSON.stringify(listed));
+          assert.equal(core.getPersistentState().nextAdmissionAttemptSequence, admissionSequence);
+        }
+        const contentId = `content_${controllerInstanceId}`;
+        const pushed = await surfaceRequest(socket, "content.set", {
+          surfaceId, paneId, contentId, contentType: "markdown",
+          content: { markdown: "# Pairing preserves a usable pane" },
+        });
+        assert.equal(pushed.ok, true, JSON.stringify(pushed));
+        assert.equal(core.captureSnapshot(surfaceId, paneId).contentId, contentId);
+      }
+    } finally {
+      for (const socket of sockets) socket.close();
+      await server.stop();
+      await registration.stop();
+      await registry.close();
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+}
