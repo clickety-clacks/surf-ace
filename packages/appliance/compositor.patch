@@ -36,10 +36,23 @@ index 74a6c62..9ed283a 100644
 -SURF_ACE_MAIN_APP_LAUNCH_INTENT_JSON='{"process":{"command":"/path/to/surf-ace","args":["--no-sandbox","--ozone-platform=wayland","--enable-features=UseOzonePlatform"],"env":{"SURF_ACE_COMPOSITOR_SOCKET":"/tmp/surf-ace-compositor.sock","SURF_ACE_PORT":"19001","SURF_ACE_WAYLAND_APP_ID":"surf-ace-electron","WAYLAND_DISPLAY":"wayland-1"}},"binding":{"kind":"app_id","app_id":"surf-ace-electron"}}'
 +SURF_ACE_MAIN_APP_LAUNCH_INTENT_JSON='{"process":{"command":"/path/to/surf-ace","args":["--no-sandbox","--ozone-platform=wayland","--enable-features=UseOzonePlatform"],"env":{"SURF_ACE_COMPOSITOR_SOCKET":"/tmp/surf-ace-compositor.sock","SURF_ACE_WAYLAND_APP_ID":"surf-ace-electron","WAYLAND_DISPLAY":"wayland-1"}},"binding":{"kind":"app_id","app_id":"surf-ace-electron"}}'
 diff --git a/scripts/package-release.sh b/scripts/package-release.sh
-index 8c0411a..5d1a107 100755
+index 8c0411a..a56a374 100755
 --- a/scripts/package-release.sh
 +++ b/scripts/package-release.sh
-@@ -26,7 +26,7 @@ staging=$(mktemp -d)
+@@ -17,16 +17,17 @@ export SOURCE_DATE_EPOCH
+ SOURCE_DATE_EPOCH=$(git -C "$source_dir" show -s --format=%ct HEAD)
+ export LC_ALL=C TZ=UTC
+ 
+-# Keep the build directory paths out of the packaged binary.
+-export RUSTFLAGS="--remap-path-prefix=$source_dir=/source --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
++# Rust source locations include generated EGL/GLES bindings from OUT_DIR.
++target_dir=$(realpath -m -- "${CARGO_TARGET_DIR:-$source_dir/target}")
++toolchain_dir=$(rustc --print sysroot)
++export RUSTFLAGS="--remap-path-prefix=$source_dir=/source --remap-path-prefix=$target_dir=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$toolchain_dir=/rust"
+ cargo build --manifest-path "$source_dir/Cargo.toml" --release --locked --target "$target" --bin surf-ace-compositor
+-target_dir=${CARGO_TARGET_DIR:-$source_dir/target}
+ 
+ staging=$(mktemp -d)
  trap 'rm -rf -- "$staging"' EXIT
  install -d -m 0755 "$staging/$archive" "$output_dir"
  install -m 0755 "$target_dir/$target/release/surf-ace-compositor" "$source_dir/scripts/launch-host-seatd.sh" "$staging/$archive/"
