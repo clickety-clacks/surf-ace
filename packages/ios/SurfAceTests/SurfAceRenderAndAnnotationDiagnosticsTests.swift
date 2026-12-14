@@ -2220,6 +2220,12 @@ final class SurfAceFrameAncestorsRenderingTests: XCTestCase {
         let host = SurfAceSurfaceHostView(frame: window.bounds)
         controller.view.addSubview(host)
         let web = try XCTUnwrap(host.subviews.compactMap { $0 as? WKWebView }.first)
+        defer {
+            web.stopLoading()
+            web.configuration.userContentController.removeAllScriptMessageHandlers()
+            web.removeFromSuperview()
+            host.removeFromSuperview()
+        }
         for name in ["browser-url", "meta-refresh", "location-replace", "framed-negative-control"] {
             let url = baseURL + name
             let html: String?

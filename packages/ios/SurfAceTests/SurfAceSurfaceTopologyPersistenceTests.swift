@@ -1986,6 +1986,9 @@ final class SurfAceHostZoomViewportTests: XCTestCase {
         guard web.url == pageURL, !web.isLoading else { return }
         let loadedDocument = try await web.evaluateJavaScript("document.getElementById('selected')?.textContent")
         XCTAssertEqual(loadedDocument as? String, "Selected text")
+        // isLoading can clear before the delayed navigation has presented its viewport.
+        // Complete a WebKit capture before sampling selection and resize coordinates.
+        _ = try await web.takeSnapshot(configuration: nil)
         let ownedWeb = ObjectIdentifier(web)
         for size in [CGSize(width: 1024, height: 820), CGSize(width: 820, height: 1024), CGSize(width: 600, height: 400)] {
             window.frame.size = size
