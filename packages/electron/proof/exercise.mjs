@@ -361,7 +361,21 @@ try {
     }
   }
 
-  const gated = await call("show", label, `http://127.0.0.1:${site.address().port}/gated`);
+  const gatedUrl = `http://127.0.0.1:${site.address().port}/gated`;
+  await call("show", label, `${gatedUrl}?paint`);
+  await until(() => gatedPage, Boolean);
+  const delayedPath = join(out, "delayed-new-entry.png");
+  const delayed = await call("capture", label, "--out", delayedPath);
+  assert.equal(delayed.state, "pending");
+  assert.equal((await call("status", delayed.requestId)).state, "pending");
+  gatedPage.writeHead(200, { "content-type": "text/html" });
+  gatedPage.end(`<!doctype html><title>Delayed entry</title><style>body{background:#356627}</style><h1>New entry</h1>`);
+  const delayedDone = await until(() => call("status", delayed.requestId), ({ state }) => state !== "pending");
+  assert.equal(delayedDone.state, "displayed");
+  pixelEvidence.inspectScreenshotPixels((await readFile(delayedPath)).toString("base64"), ["356627"]);
+  gatedPage = undefined;
+
+  const gated = await call("show", label, `${gatedUrl}?crash`);
   await until(() => gatedPage, Boolean);
   const interrupted = await call("capture", label, "--out", join(out, "interrupted.png"));
   assert.equal(interrupted.state, "pending");
@@ -378,6 +392,13 @@ try {
   gatedPage.end();
   desktop = launch(buildB, "desktop-capture-recovery.log");
   await until(() => call("list"), (value) => value.windows?.[0]?.online);
+  if (xdotool) {
+    const x = (...args) => exec(xdotool, args);
+    const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
+    await x("windowsize", id, "904", "680");
+    await until(() => call("read", label), ({ viewport }) => viewport?.width > reserved.viewport.width);
+  }
+  assert.equal((await call("inspect", label)).entryId, reserved.entryId);
   const oldCapture = await call("status", interrupted.requestId);
   assert.equal(oldCapture.state, "failed");
   assert.equal(oldCapture.code, "capture_unavailable");
