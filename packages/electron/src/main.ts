@@ -13,7 +13,7 @@ import type { BlobDescriptor } from "./transfers.js";
 import type { Capabilities, NativeSpec, RestoreReason } from "@surf-ace/protocol/outbound";
 import { configuredAppliance, type NativeIntent, type NativeTarget } from "./appliance-host.js";
 import { AnnotationDelivery } from "./annotations/delivery.js";
-import { deliveryState, stageDone, type CompletedAnnotationFrame } from "./annotations/outbox.js";
+import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { type LocalEdit, Views } from "./views.js";
 
 declare const SURF_ACE_COMMIT: string;
@@ -80,7 +80,7 @@ function savedDrawing(pane: Pane) {
   return pane.drawings?.[current(pane)?.entryId ?? pane.blankEntryId];
 }
 
-async function commitDrawing(windowRef: string, paneRef: string, frame: CompletedAnnotationFrame) {
+async function commitDrawing(windowRef: string, paneRef: string, frame: CompletedAnnotationFrame, done: boolean) {
   await windowEdit(windowRef, () => store.order(async () => {
     const state = structuredClone(store.state);
     const found = locate(state, windowRef, paneRef);
@@ -89,16 +89,26 @@ async function commitDrawing(windowRef: string, paneRef: string, frame: Complete
     }
     const window = state.names.find(({ ref }) => ref === windowRef);
     const pane = window?.panes.find(({ ref }) => ref === paneRef);
-    const eventId = stageDone(state.annotations, frame, {
+    const source = {
       fleetId: state.binding?.fleetId ?? state.selectedFleet ?? null, windowRef, paneRef,
       windowAssignment: window && { id: window.windowId, generation: window.windowGeneration },
       paneAssignment: pane && { id: pane.paneId, generation: pane.paneGeneration },
-    });
-    found.pane.drawings ??= {};
-    found.pane.drawings[frame.entryId] = { eventId, frame };
+    };
+    if (done) {
+      const eventId = stageDone(state.annotations, frame, source);
+      found.pane.drawings ??= {};
+      found.pane.drawings[frame.entryId] = { eventId, frame };
+    } else {
+      stageLiveDelta(state.annotations, {
+        entryId: frame.entryId, frameId: frame.frameId, viewport: frame.viewport, strokes: frame.strokes,
+        sourceTimestamp: new Date(frame.updatedAt).toISOString(),
+      }, source);
+    }
     await store.save(state);
-    views.setError("");
-    refresh();
+    if (done) {
+      views.setError("");
+      views.redraw();
+    }
     annotations.wake();
   }));
 }

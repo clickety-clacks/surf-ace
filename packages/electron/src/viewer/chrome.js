@@ -264,6 +264,7 @@ async function startDrawing(ref) {
     drawing.strokes.push(stroke);
     drawing.stroke = undefined;
     paintDrawing(drawing);
+    void window.draw({ action: "stroke", windowRef, paneRef: ref, strokes: [stroke] });
   };
   canvas.onpointerup = finish;
   canvas.onpointercancel = finish;

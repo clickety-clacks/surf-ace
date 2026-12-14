@@ -109,7 +109,7 @@ export class Views {
   constructor(
     private state: () => State,
     private local: (edit: LocalEdit) => Promise<void>,
-    private commitDrawing: (windowRef: string, paneRef: string, frame: CompletedAnnotationFrame) => Promise<void>,
+    private commitDrawing: (windowRef: string, paneRef: string, frame: CompletedAnnotationFrame, done: boolean) => Promise<void>,
     private appliance: { configured: boolean; bridge?: ProductAppliance },
     private observation: (event: ViewEvent) => void,
   ) {
@@ -132,7 +132,7 @@ export class Views {
       this.redraw();
     });
     ipcMain.handle("surf-ace-drawing", async (event, input: {
-      action: "begin" | "done" | "cancel"; windowRef: string; paneRef: string; strokes?: CompletedAnnotationFrame["strokes"];
+      action: "begin" | "stroke" | "done" | "cancel"; windowRef: string; paneRef: string; strokes?: CompletedAnnotationFrame["strokes"];
     }) => {
       const frame = this.frames.get(input.windowRef);
       if (frame?.window.webContents !== event.sender) return false;
@@ -140,11 +140,12 @@ export class Views {
         if (input.action === "begin") return await this.beginDrawing(frame, input.paneRef);
         const draft = this.drawings.get(input.paneRef);
         if (!draft || draft.windowRef !== input.windowRef) return false;
-        if (input.action === "done") {
+        if (input.action === "done" || input.action === "stroke") {
           await this.commitDrawing(input.windowRef, input.paneRef, {
             ...draft.frame, strokes: input.strokes ?? [], updatedAt: Date.now(),
-          });
+          }, input.action === "done");
         }
+        if (input.action === "stroke") return true;
         this.drawings.delete(input.paneRef);
         this.redraw();
         frame.panes.get(input.paneRef)?.view.webContents.focus();

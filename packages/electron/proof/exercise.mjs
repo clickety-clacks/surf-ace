@@ -252,11 +252,11 @@ try {
         const rect = canvas.getBoundingClientRect();
         return [rect.x + 45, rect.y + 125];
       })()`), Boolean);
-      await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
-        "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
       partitioned = true;
       for (const socket of desktopSockets) socket.destroy();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
+      await x("mousemove", "--window", id, String(left), String(top), "mousedown", "1",
+        "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
       await clickControl("Draw or save annotation", secondLabel);
       const statePath = join(profile, "outbound", "installation.json");
       const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
@@ -265,9 +265,12 @@ try {
         return state.annotations.windows.flatMap(({ pending }) => pending).find(({ frame }) => frame?.entryId === loaded.entryId);
       }, Boolean);
       assert.equal(queued.frame.strokes.length, 1);
+      const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
+        .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
+      assert.equal(delta.delta.strokes[0].strokeId, queued.frame.strokes[0].strokeId);
       await writeFile(join(out, "offline-done.json"), JSON.stringify({
         sourceEventId: queued.sourceEventId, sourceSequence: queued.sourceSequence, frameId: queued.frame.frameId,
-        entryId: loaded.entryId, strokeId: queued.frame.strokes[0].strokeId,
+        entryId: loaded.entryId, strokeId: queued.frame.strokes[0].strokeId, deltaEventId: delta.sourceEventId,
       }) + "\n");
       chrome.close();
       await stop(desktop);
@@ -276,13 +279,28 @@ try {
       offlineChrome.socket.close();
       const restoredQueue = (await localState()).annotations.windows.flatMap(({ pending }) => pending);
       assert(restoredQueue.some(({ sourceEventId }) => sourceEventId === queued.sourceEventId));
+      const observer = spawn(cli, ["--service", address, "--state-root", join(out, "reader"),
+        "annotations", "watch", "--consumer-id", "desktop-proof"], { stdio: ["ignore", "pipe", "pipe"] });
+      children.add(observer);
+      observer.once("exit", () => children.delete(observer));
+      observer.stderr.pipe(createWriteStream(join(out, "reader.log")));
+      const journal = [];
+      createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
+      await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
       partitioned = false;
       for (const socket of desktopSockets) socket.destroy();
       await until(() => call("list"), (value) => value.windows?.[0]?.online);
       const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
       assert.equal(delivered.entryId, loaded.entryId);
+      await until(() => journal.find(({ record }) => record?.sourceEventId === queued.sourceEventId), Boolean);
+      const records = journal.filter(({ type }) => type === "annotation.record");
+      assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
+        ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
+      ]);
+      await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
+      await stop(observer);
       await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
-      console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit with the same event and received a journal acknowledgement after reconnecting.");
+      console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit. The fleet acknowledged both IDs in order and the public reader observed them.");
     } finally {
       chrome.close();
     }
