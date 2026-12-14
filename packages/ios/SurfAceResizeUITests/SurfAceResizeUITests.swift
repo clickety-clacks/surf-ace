@@ -79,10 +79,19 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
+    func testOutboundOfflineDoneOnOriginalPane() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        drawOffline(app, sketch: app.buttons["hand.draw"].firstMatch, start: start, end: end)
+    }
+
+    @MainActor
     func testOutboundOfflineDoneInSplitPane() {
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
         app.launch()
-        let sketch = app.buttons["hand.draw"].element(boundBy: 1)
+        let sketch = app.buttons.matching(identifier: "hand.draw").element(boundBy: 1)
         XCTAssertTrue(sketch.waitForExistence(timeout: 15))
         let toolbar = sketch.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
