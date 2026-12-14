@@ -2782,6 +2782,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private let canvasView = SurfAceAnnotationCanvasView()
     private let pencilContactRecognizer = SurfAcePencilContactGestureRecognizer()
     private var currentEntry: SurfAcePaneEntry?
+    private var presentationFailed = false
     private var pendingBrowserNavigation: CheckedContinuation<SurfAceBrowserNavigationResult, Never>?
     private var pendingBrowserNavigationLoad: WKNavigation?
     private var pendingBrowserNavigationURL: String?
@@ -2846,6 +2847,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?) {
+        presentationFailed = false
         finishPendingBrowserNavigation(
             status: "failed",
             errorMessage: "browser_url navigation was superseded",
@@ -3426,7 +3428,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        let contentId = currentEntry?.contentId
+        let contentId = presentationFailed ? nil : currentEntry?.contentId
         if let contentId { onPresentation?(contentId, "loaded", nil) }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -3540,6 +3542,10 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         webView.isHidden = true
         pdfView.isHidden = false
         guard let document else {
+            presentationFailed = true
+            if let contentId = currentEntry?.contentId {
+                onPresentation?(contentId, "failed", "PDFKit could not open the document")
+            }
             pdfView.document = nil
             webView.loadHTMLString(placeholderHTML(title: "PDF unavailable", detail: "This PDF could not be rendered on iOS."), baseURL: nil)
             showWebView()
@@ -3551,9 +3557,17 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         applyPDFContentScale()
         lastViewport = pdfViewport()
         lastVisibleText = currentPDFPageText() ?? ""
+        let contentId = currentEntry?.contentId
+        if let contentId { onPresentation?(contentId, "loaded", nil) }
         DispatchQueue.main.async { [weak self] in
-            self?.applyPDFContentScale()
-            self?.notifyPDFPageChanged()
+            guard let self else { return }
+            self.applyPDFContentScale()
+            self.notifyPDFPageChanged()
+            if let contentId, self.currentEntry?.contentId == contentId,
+               self.window?.windowScene?.activationState == .foregroundActive,
+               self.captureFullScreenshotBase64() != nil {
+                self.onPresentation?(contentId, "displayed", nil)
+            }
         }
     }
 

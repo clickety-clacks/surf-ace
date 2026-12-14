@@ -6855,13 +6855,17 @@ extension SurfAceRuntime {
         guard committedOutboundState?.outbound?.inventoryRevision == outbound.inventoryRevision else { return }
         if let member = outbound.current {
             let windows: [SurfAceLocklessJSON] = surfaces.compactMap { surface in
-                guard !surface.windowLabel.isEmpty, let window = outbound.windows[surface.surfaceId] else { return nil }
+                guard !surface.windowLabel.isEmpty, let window = outbound.windows[surface.surfaceId],
+                      let windowName = member.names[window.ref] else { return nil }
                 let panes: [SurfAceLocklessJSON] = surface.panes.compactMap { pane in
-                    guard pane.paneLabel > 0, let ref = window.panes[pane.paneLineageId] else { return nil }
-                    return .object(["ref": .string(ref), "paneLabel": .integer(Int64(pane.paneLabel))])
+                    guard pane.paneLabel > 0, let ref = window.panes[pane.paneLineageId],
+                          let name = member.names[ref] else { return nil }
+                    return .object(["ref": .string(ref), "paneLabel": .integer(Int64(pane.paneLabel)),
+                                    "paneId": .string(name.assignment.id), "paneGeneration": .integer(name.assignment.generation)])
                 }
                 return .object(["ref": .string(window.ref), "windowLabel": .string(surface.windowLabel),
-                                "panes": .array(panes)])
+                                "windowId": .string(windowName.assignment.id),
+                                "windowGeneration": .integer(windowName.assignment.generation), "panes": .array(panes)])
             }
             let trace: SurfAceFleetFields = [
                 "type": .string("badgeTrace"), "fleetId": .string(member.binding.fleetId),
@@ -7012,7 +7016,8 @@ extension SurfAceRuntime {
                        pane.currentEntry.contentId == material.history.visible.contentId {
                         result["selection"] = pane.lastSelection?.text.map(SurfAceLocklessJSON.string) ?? .null
                         if let geometry = pane.geometrySnapshot {
-                            result["viewport"] = .object(Self.outboundViewport(pane.lastViewport, scale: Double(geometry.scale)))
+                            result["viewport"] = .object(Self.outboundViewport(pane.lastViewport, scale: Double(geometry.scale),
+                                                                               size: geometry.contentViewport.size))
                         }
                     }
                 }
@@ -7119,6 +7124,11 @@ extension SurfAceRuntime {
               pane.currentEntry.contentId == material.history.visible.contentId else {
             throw SurfAceFleetError("capture_unavailable", "The requested pane has no visible presentation")
         }
+        let projection = outboundObservedFrames[Self.outboundFrameKey(surface.surfaceId, material.paneLineageId)]
+        if projection?.entryId == material.history.visible.historyEntryId, projection?.phase == "failed" {
+            throw SurfAceFleetError("render_failed", projection?.message ?? "The pane could not render its entry",
+                                    details: result, stage: "load")
+        }
         let snapshot: SurfAceSurfaceSnapshot?
         if request.arguments["includeDrawings"] == .bool(true) {
             snapshot = await bridge.fetchSnapshot()
@@ -7134,7 +7144,9 @@ extension SurfAceRuntime {
         let file = outboundStorage.appendingPathComponent(fileName)
         result["width"] = .integer(Int64(image.width))
         result["height"] = .integer(Int64(image.height))
-        result["viewport"] = .object(Self.outboundViewport(snapshot.viewport, scale: Double(geometry.scale)))
+        let scale = Double(geometry.scale)
+        let size = CGSize(width: Double(image.width) / scale, height: Double(image.height) / scale)
+        result["viewport"] = .object(Self.outboundViewport(snapshot.viewport, scale: scale, size: size))
         result["state"] = .string("displayed")
         outboundPresentationRevision += 1
         result["presentationRevision"] = .integer(outboundPresentationRevision)
@@ -7165,10 +7177,11 @@ extension SurfAceRuntime {
         surface + ":" + lineage
     }
 
-    nonisolated private static func outboundViewport(_ viewport: SurfAceViewport, scale: Double) -> SurfAceFleetFields {
+    nonisolated private static func outboundViewport(_ viewport: SurfAceViewport, scale: Double,
+                                                     size: CGSize?) -> SurfAceFleetFields {
         let rect = viewport.visibleRect
-        return ["x": .double(rect.x), "y": .double(rect.y), "width": .double(rect.width),
-                "height": .double(rect.height), "scale": .double(scale),
+        return ["x": .double(0), "y": .double(0), "width": .double(size.map { Double($0.width) } ?? rect.width),
+                "height": .double(size.map { Double($0.height) } ?? rect.height), "scale": .double(scale),
                 "scrollOffset": .object(["x": .double(viewport.scrollOffset.x), "y": .double(viewport.scrollOffset.y)])]
     }
 }
@@ -7196,7 +7209,8 @@ extension SurfAceRuntime {
                 presentationRevision: Int(max(1, outboundPresentationRevision)),
                 openedAt: strokes.first?.points.first?.timestamp ?? timestampNow(), updatedAt: timestampNow(),
                 viewport: Self.outboundViewport(captured?.viewport ?? pane.lastViewport,
-                                                scale: Double(pane.geometrySnapshot?.scale ?? 1)),
+                                                scale: Double(pane.geometrySnapshot?.scale ?? 1),
+                                                size: pane.geometrySnapshot?.contentViewport.size),
                 image: image
             )
         }

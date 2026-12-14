@@ -59,8 +59,9 @@ function assign(ref, kind) {
         windowLabel: String.fromCharCode(96 + slot) }
         : { ref, paneId: "p" + generation, paneGeneration: generation, paneLabel: slot };
 }
-function target() {
-    const [{ windowId, windowGeneration, panes: [{ paneId, paneGeneration }] }] = windows;
+function target(paneIndex = 0) {
+    const [{ windowId, windowGeneration, panes }] = windows;
+    const { paneId, paneGeneration } = panes[paneIndex];
     return { fleetId, installationId, windowId, windowGeneration, paneId, paneGeneration };
 }
 
@@ -212,7 +213,8 @@ async function capture(requestId, entryId, destination) {
     }, "capture");
     assert.equal(result.state, "displayed", JSON.stringify(result));
     assert.equal(result.entryId, entryId);
-    assert(result.viewport.width > 0 && result.viewport.height > 0);
+    assert.equal(Math.round(result.viewport.width * result.viewport.scale), result.width);
+    assert.equal(Math.round(result.viewport.height * result.viewport.scale), result.height);
     const blob = result.png;
     const complete = new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(Error("No PNG for " + requestId)), 15_000);
@@ -238,7 +240,7 @@ async function stopObserver(child, signal) {
 }
 
 const { logger, rows } = startLogger();
-const recorder = spawn("xcrun", ["simctl", "io", device, "recordVideo", "--codec=h264", "proof/continuous.mp4"]);
+const recorder = spawn("xcrun", ["simctl", "io", device, "recordVideo", "--force", "--codec=h264", "proof/continuous.mp4"]);
 try {
     sim(["install", device, buildOne]);
     launch();
@@ -257,6 +259,12 @@ try {
     await capture("capture-url", shown.entryId, "proof/url-pane.png");
     assert.equal((await status("url")).state, "displayed");
     sim(["io", device, "screenshot", "proof/url-screen.png"]);
+    const previousSession = welcomeCount;
+    confirmed = 0;
+    active.terminate();
+    await until(() => confirmed && welcomeCount > previousSession, "same-fleet socket recovery");
+    assert.deepEqual(target(), originalTarget);
+    assert.equal((await invoke("read", {})).entryId, shown.entryId);
 
     const pdf = Buffer.from(makePDF());
     const transferId = randomUUID();
@@ -280,6 +288,30 @@ try {
     await capture("capture-pdf-upgrade", uploaded.entryId, "proof/pdf-upgrade.png");
     sim(["io", device, "screenshot", "proof/upgrade-screen.png"]);
     event("upgrade.verified", { originalTarget, revision: firstInventory });
+
+    const original = await invoke("inspect", {});
+    const split = await invoke("split", { expectedTopologyRevision: original.topologyRevision, direction: "vertical", count: 2 });
+    assert.equal(split.state, "committed", JSON.stringify(split));
+    await until(() => confirmed === split.inventoryRevision, "split assignment");
+    assert.equal(windows[0].panes.length, 2);
+    const retired = target(1);
+    const { paneId, paneGeneration } = retired;
+    const closer = await request("invoke", "close-pane", {
+        action: "close", args: { expectedInventoryRevision: split.inventoryRevision,
+            expectedTopologyRevision: split.topologyRevision, scope: "pane", affected: [{ paneId, paneGeneration }] }
+    }, retired);
+    assert.equal(closer.state, "committed", JSON.stringify(closer));
+    await until(() => confirmed === closer.inventoryRevision, "retirement confirmation");
+    assert.equal(windows[0].panes.length, 1);
+    const another = await invoke("split", { expectedTopologyRevision: closer.topologyRevision, direction: "vertical", count: 2 });
+    assert.equal(another.state, "committed", JSON.stringify(another));
+    await until(() => confirmed === another.inventoryRevision, "reuse confirmation");
+    assert.equal(windows[0].panes[1].paneLabel, 2);
+    assert.notEqual(target(1).paneId, retired.paneId);
+    assert.equal((await request("status", "close-pane", {}, retired)).state, "committed");
+    assert.equal((await request("invoke", "stale", { action: "read", args: {} }, retired)).code, "stale_target");
+    sim(["io", device, "screenshot", "proof/reuse-screen.png"]);
+    event("reuse.verified", { retired, replacement: target(1), releaseRevision: closer.inventoryRevision });
 } finally {
     for (const client of sockets.clients) client.terminate();
     await stopObserver(recorder, "SIGINT");

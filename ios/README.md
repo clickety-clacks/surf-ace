@@ -1,8 +1,3 @@
-# Surf Ace iOS (fresh implementation)
+# Surf Ace for Apple platforms
 
-This directory is intentionally fresh.
-
-Planned first milestone:
-- SwiftUI shell app
-- WebSocket server endpoint for provider connection
-- Basic pair handshake per DESIGN.md
+The canonical Xcode projects and Simulator proof are in [packages/ios](../packages/ios/README.md).
