@@ -276,10 +276,16 @@ async function toggleDrawing(ref) {
     await startDrawing(ref);
     return;
   }
-  if (await window.draw({ action: "done", windowRef, paneRef: ref, strokes: drawing.strokes })) {
-    drawing.canvas.remove();
-    drawings.delete(ref);
-    controls.get(ref).draw.textContent = "Draw";
+  const button = controls.get(ref).draw;
+  button.disabled = true;
+  try {
+    if (await window.draw({ action: "done", windowRef, paneRef: ref, strokes: drawing.strokes })) {
+      drawing.canvas.remove();
+      drawings.delete(ref);
+      button.textContent = "Draw";
+    }
+  } finally {
+    button.disabled = false;
   }
 }
 

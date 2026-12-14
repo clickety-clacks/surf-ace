@@ -66,6 +66,7 @@ type WindowBridge = {
   snapshot: PresentationSnapshot;
   updating?: Promise<unknown>;
   observed?: ApplianceObservation;
+  detached: Set<string>;
 };
 
 function paneInstance(snapshot: PresentationSnapshot, ref: string) {
@@ -125,29 +126,21 @@ export class ProductAppliance {
   async applyPresentation(snapshot: PresentationSnapshot) {
     let window = this.windows.get(snapshot.windowRef);
     if (window && window.snapshot.windowIncarnation !== snapshot.windowIncarnation) {
-      this.dispose(window.snapshot.windowRef, window.snapshot.windowIncarnation, true);
+      this.dispose(window.snapshot.windowRef, window.snapshot.windowIncarnation);
       window = undefined;
     }
-    const previous = window?.snapshot;
     if (!window) {
       const bridge = this.first ?? createApplianceBridge();
       this.first = null;
       if (!bridge) throw new Error("Appliance socket is unavailable");
-      window = { bridge, snapshot };
+      window = { bridge, snapshot, detached: new Set() };
       this.windows.set(snapshot.windowRef, window);
       bridge.subscribe((event) => this.report(window!, event));
     }
     window.snapshot = snapshot;
     const source = materialization(snapshot);
     const selected = snapshot.popOut;
-    const retired = previous?.panes.filter(({ paneRef, nativeBinding }) => nativeBinding &&
-      snapshot.panes.find((pane) => pane.paneRef === paneRef)?.nativeBinding !== nativeBinding) ?? [];
     const bridge = window.bridge;
-    for (const { paneRef } of retired) {
-      void bridge.releaseNativeTarget(surfaceIdentity(snapshot), paneRef).catch((error) => {
-        console.error("Native pane release:", String(error));
-      });
-    }
     const projection = {
       windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
       windowTitle: snapshot.windowTitle,
@@ -171,6 +164,19 @@ export class ProductAppliance {
     return window.updating;
   }
 
+  async detachNativeTarget(windowRef: string, paneRef: string, launchToken: string) {
+    const window = this.windows.get(windowRef);
+    if (!window) throw new Error("Native window presentation is unavailable");
+    await window.updating;
+    if (this.windows.get(windowRef) !== window ||
+      !window.snapshot.panes.some((pane) => pane.paneRef === paneRef && pane.nativeBinding === launchToken)) {
+      throw new Error("The active native binding changed before detach");
+    }
+    if (window.detached.has(launchToken)) return;
+    await window.bridge.releaseNativeTarget(surfaceIdentity(window.snapshot), paneRef);
+    window.detached.add(launchToken);
+  }
+
   private report(window: WindowBridge, value: ApplianceObservation) {
     window.observed = value;
     const { windowRef, windowIncarnation, panes } = window.snapshot;
@@ -189,7 +195,7 @@ export class ProductAppliance {
       return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable" };
     }
     await window.updating;
-    if (this.windows.get(intent.windowRef) !== window ||
+    if (this.windows.get(intent.windowRef) !== window || window.detached.has(intent.operationId) ||
         !window.snapshot.panes.some((pane) => pane.paneRef === intent.paneRef && pane.entryId === intent.entryId)) {
       return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable", message: "Native target presentation was replaced" };
     }
@@ -233,17 +239,11 @@ export class ProductAppliance {
     };
   }
 
-  dispose(windowRef: string, windowIncarnation: string, retire: boolean) {
+  dispose(windowRef: string, windowIncarnation: string) {
     const window = this.windows.get(windowRef);
     if (!window || window.snapshot.windowIncarnation !== windowIncarnation) return;
     this.windows.delete(windowRef);
-    if (!retire) return window.bridge.dispose();
-    const releases = window.snapshot.panes.filter(({ nativeBinding }) => nativeBinding).map(({ paneRef }) =>
-      window.bridge.releaseNativeTarget(surfaceIdentity(window.snapshot), paneRef));
-    void Promise.allSettled(releases).then((results) => {
-      for (const result of results) if (result.status === "rejected") console.error("Native pane release:", String(result.reason));
-      window.bridge.dispose();
-    });
+    void window.bridge.dispose();
   }
 }
 

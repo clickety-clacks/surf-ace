@@ -6,14 +6,11 @@ const status = document.querySelector("#page");
 const previous = document.querySelector("#previous");
 const next = document.querySelector("#next");
 const sheet = document.querySelector("#document");
+const paint = document.querySelector("#paint");
 let pageNumber = 1;
 let revision = 0;
 let pageCount = 0;
-
-window.presentPDF = () => {
-  status.textContent = `${pageNumber} / ${pageCount}`;
-  document.body.classList.add("ready");
-};
+let presentation;
 
 try {
   const worker = new Worker(resource("/pdfjs/pdf.worker.mjs"), { type: "module" });
@@ -33,31 +30,42 @@ try {
 
   async function render() {
     const ticket = ++revision;
+    const requested = presentation;
     const page = await pdf.getPage(pageNumber);
-    const scale = Math.min(2, Math.max(1, innerWidth - 24) / page.getViewport({ scale: 1 }).width);
+    const width = requested?.width ?? innerWidth;
+    const pixels = requested?.pixels ?? devicePixelRatio;
+    const scale = Math.min(2, Math.max(1, width - 24) / page.getViewport({ scale: 1 }).width);
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
-    canvas.width = Math.ceil(viewport.width * devicePixelRatio);
-    canvas.height = Math.ceil(viewport.height * devicePixelRatio);
+    canvas.width = Math.ceil(viewport.width * pixels);
+    canvas.height = Math.ceil(viewport.height * pixels);
     canvas.style.width = viewport.width + "px";
     await page.render({
       canvas,
       viewport,
-      transform: [devicePixelRatio, 0, 0, devicePixelRatio, 0, 0],
+      transform: [pixels, 0, 0, pixels, 0, 0],
     }).promise;
     if (ticket !== revision) return;
     sheet.replaceChildren(canvas);
-    if (document.body.classList.contains("ready")) window.presentPDF();
+    if (requested) {
+      status.textContent = `${pageNumber} / ${pageCount}`;
+      paint.style.backgroundColor = requested.color;
+      paint.style.width = paint.style.height = requested.markSize + "px";
+      document.body.classList.add("ready");
+    }
     previous.disabled = pageNumber <= 1;
     next.disabled = pageNumber >= pdf.numPages;
     window.pdfResult.resolve();
   }
 
+  window.presentPDF = (requested) => {
+    presentation = requested;
+    return render();
+  };
   await render();
   const update = () => void render().catch((error) => { status.textContent = String(error); });
   previous.onclick = () => { if (pageNumber > 1) { pageNumber--; update(); } };
   next.onclick = () => { if (pageNumber < pdf.numPages) { pageNumber++; update(); } };
-  window.addEventListener("resize", update);
 } catch (error) {
   status.textContent = String(error);
   window.pdfResult.reject(error);

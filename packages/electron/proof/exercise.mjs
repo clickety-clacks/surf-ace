@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -287,6 +287,27 @@ try {
         "mousemove", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
     }
     try {
+      const profileStore = join(profile, "outbound", "installation.json");
+      await clickControl("Increase content size");
+      await until(async () => JSON.parse(await readFile(profileStore, "utf8")).state.windows[0].tree.scale, (scale) => scale > 1);
+      const zoomed = await screenshot("zoomed-pdf.png", ["b54f1f"]);
+      assert.equal(zoomed.entryId, after.entryId);
+      assert.deepEqual([zoomed.width, zoomed.height], [after.width, after.height]);
+      assert(zoomed.presentationRevision > after.presentationRevision);
+      const beforeBody = (await readFile(join(out, "restored-pdf.png"))).toString("base64");
+      const afterBody = (await readFile(join(out, "zoomed-pdf.png"))).toString("base64");
+      const difference = await command(chrome, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+        (async () => {
+          const bodies = await Promise.all(${JSON.stringify([beforeBody, afterBody])}.map(async (data) => {
+            const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
+            const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
+            const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
+            return ctx.getImageData(0, 60, image.width, image.height - 60).data;
+          }));
+          return bodies[0].some((value, index) => value !== bodies[1][index]);
+        })()` });
+      assert.equal(difference.result.value, true);
+
       const split = await call("split", label, "--direction", "horizontal");
       assert.equal(split.state, "pending");
       const layout = await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 2);
@@ -403,6 +424,39 @@ try {
       assert.equal(deliveryGap.record.sourceSequence, rejectedFrame.sourceSequence);
       assert.equal((await screenshot("drawing-after-rejection.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings")).entryId, loaded.entryId);
       console.log("A correlated frame rejection produced a same-sequence journal gap, and read and capture still showed the saved drawing.");
+
+      if (process.env.SURF_ACE_TEST_LOCAL_SAVE_FAILURE === "1") {
+        await clickControl("Draw or save annotation", secondLabel);
+        const stroke = await strokePosition();
+        const fifo = profileStore + ".new";
+        const releasedFifo = join(out, "flush-failure-pipe");
+        await exec("mkfifo", [fifo]);
+        try {
+          await drawStroke([stroke[0], stroke[1] + 45]);
+          const taskDir = `/proc/${desktop.pid}/task`;
+          await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
+            readFile(join(taskDir, thread, "wchan"), "utf8").catch(() => ""))), (waits) => waits.includes("wait_for_partner"));
+          await clickControl("Draw or save annotation", secondLabel);
+          await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
+          await rename(fifo, releasedFifo);
+          const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
+          const [status] = await once(drain, "exit");
+          assert.equal(status, 0);
+        } finally {
+          await unlink(fifo).catch(() => {});
+          await unlink(releasedFifo).catch(() => {});
+        }
+        const staged = await until(() => journal.map(({ record }) => record).filter(Boolean)
+          .find((record) => record.kind === "frame_commit" && record.frame.strokes.length > rejectedFrame.frame.strokes.length), Boolean);
+        const deliveredRecords = journal.map(({ record }) => record).filter(Boolean);
+        const position = deliveredRecords.findIndex(({ sourceEventId }) => sourceEventId === staged.sourceEventId);
+        const preceding = deliveredRecords[position - 1];
+        assert.equal(preceding.kind, "live_delta");
+        assert.equal(preceding.frameId, staged.frame.frameId);
+        assert.equal(preceding.strokes.length, 1);
+        assert.equal(preceding.strokes[0].strokeId, staged.frame.strokes.at(-1).strokeId);
+        console.log("Done waited for a held local stroke write. After that write failed, the final live delta preceded the frame with the same stroke ID.");
+      }
 
       const beforeClose = await localState();
       const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));

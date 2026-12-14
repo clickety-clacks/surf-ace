@@ -61,8 +61,8 @@ function editHistory(state: State, pane: Pane, entry?: Entry, delta?: number) {
     pane.history.push(entry);
     pane.index = pane.history.length - 1;
   } else if (delta !== undefined) {
-    const next = pane.index === -1 && delta < 0 ? pane.history.length - 1 : pane.index + delta;
-    if (next < 0 || next >= pane.history.length || next === pane.index) return;
+    const next = historyIndex(pane, delta);
+    if (next === pane.index) return;
     pane.index = next;
   } else {
     if (pane.index === -1) return;
@@ -73,6 +73,28 @@ function editHistory(state: State, pane: Pane, entry?: Entry, delta?: number) {
     if (receipt.paneRef !== pane.ref || receipt.entryId === current(pane)?.entryId) continue;
     if ((receipt.action === "show" || receipt.action === "capture") &&
         ["pending", "committed", "loading", "loaded"].includes(receipt.state)) receipt.state = "superseded";
+  }
+}
+
+function historyIndex(pane: Pane, delta: number) {
+  const index = pane.index === -1 && delta < 0 ? pane.history.length - 1 : pane.index + delta;
+  return index >= 0 && index < pane.history.length ? index : pane.index;
+}
+
+async function detachNative(windowRef: string, candidates: readonly Pane[]) {
+  const bridge = appliance.bridge;
+  if (!bridge) return;
+  const bindings = candidates.flatMap((pane) => {
+    const entry = current(pane);
+    const token = entry && "targetId" in entry ? pane.targets?.[entry.targetId]?.launchToken : undefined;
+    return token ? [{ ref: pane.ref, token }] : [];
+  });
+  if (!bindings.length) return;
+  try {
+    await views.present();
+    for (const binding of bindings) await bridge.detachNativeTarget(windowRef, binding.ref, binding.token);
+  } catch (error) {
+    throw new EditError("native_detach_failed", error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -142,51 +164,64 @@ async function localEdit(edit: LocalEdit) {
     entry = { kind: "pdf", entryId: randomUUID(), mediaType: "application/pdf" };
     bytes = await readFile(picked.filePaths[0]);
   }
-  await windowEdit(edit.windowRef, () => store.order(async () => {
-    const state = structuredClone(store.state);
-    if (edit.action === "open") {
-      changeInventory(state);
-      createWindow(state);
-    } else if (edit.action === "closeWindow") {
-      const window = state.windows.find(({ ref }) => ref === edit.windowRef);
-      if (!window) return;
-      closeWindow(state, window);
-      finishClosedWork(state);
-    } else if (edit.action === "place") {
-      const window = state.windows.find(({ ref }) => ref === edit.windowRef);
-      if (!window || JSON.stringify(window.bounds) === JSON.stringify(edit.bounds)) return;
-      window.bounds = edit.bounds;
-    } else if ("paneRef" in edit) {
-      const target = locate(state, edit.windowRef, edit.paneRef);
-      if (!target) return;
-      const { window, pane } = target;
-      if (edit.action === "close") {
-        closePane(state, window, pane);
-        finishClosedWork(state);
-      } else if (edit.action === "split") {
-        changeInventory(state);
-        window.tree = split(state, window.tree, pane.ref, edit.direction ?? "horizontal", 2);
-        window.topologyRevision++;
-      } else if (edit.action === "resize") {
-        const node = findSplit(window.tree, edit.splitId);
-        if (!node || edit.weights.length !== node.children.length ||
-            edit.weights.some((weight) => !Number.isFinite(weight) || weight <= 0)) return;
-        node.weights = edit.weights;
-        window.topologyRevision++;
-        changeInventory(state);
-      } else if (edit.action === "scale") {
-        pane.scale = edit.scale;
-      } else if (edit.action === "clear") {
-        editHistory(state, pane);
-      } else {
-        if (entry && bytes) await store.writeAsset(entry.entryId, bytes);
-        editHistory(state, pane, entry, edit.action === "back" ? -1 : 1);
+  await windowEdit(edit.windowRef, async () => {
+    const active = store.state.windows.find(({ ref }) => ref === edit.windowRef);
+    if (edit.action === "closeWindow" && active) await detachNative(active.ref, panes(active.tree));
+    if ("paneRef" in edit) {
+      const found = locate(store.state, edit.windowRef, edit.paneRef);
+      if (found) {
+        const { pane } = found;
+        if (entry || edit.action === "clear" || edit.action === "close" ||
+          (edit.action === "back" && historyIndex(pane, -1) !== pane.index) ||
+          (edit.action === "forward" && historyIndex(pane, 1) !== pane.index)) await detachNative(edit.windowRef, [pane]);
       }
     }
-    await store.save(state);
-    views.setError("");
-    refresh();
-  }));
+    await store.order(async () => {
+      const state = structuredClone(store.state);
+      if (edit.action === "open") {
+        changeInventory(state);
+        createWindow(state);
+      } else if (edit.action === "closeWindow") {
+        const window = state.windows.find(({ ref }) => ref === edit.windowRef);
+        if (!window) return;
+        closeWindow(state, window);
+        finishClosedWork(state);
+      } else if (edit.action === "place") {
+        const window = state.windows.find(({ ref }) => ref === edit.windowRef);
+        if (!window || JSON.stringify(window.bounds) === JSON.stringify(edit.bounds)) return;
+        window.bounds = edit.bounds;
+      } else if ("paneRef" in edit) {
+        const target = locate(state, edit.windowRef, edit.paneRef);
+        if (!target) return;
+        const { window, pane } = target;
+        if (edit.action === "close") {
+          closePane(state, window, pane);
+          finishClosedWork(state);
+        } else if (edit.action === "split") {
+          changeInventory(state);
+          window.tree = split(state, window.tree, pane.ref, edit.direction ?? "horizontal", 2);
+          window.topologyRevision++;
+        } else if (edit.action === "resize") {
+          const node = findSplit(window.tree, edit.splitId);
+          if (!node || edit.weights.length !== node.children.length ||
+              edit.weights.some((weight) => !Number.isFinite(weight) || weight <= 0)) return;
+          node.weights = edit.weights;
+          window.topologyRevision++;
+          changeInventory(state);
+        } else if (edit.action === "scale") {
+          pane.scale = edit.scale;
+        } else if (edit.action === "clear") {
+          editHistory(state, pane);
+        } else {
+          if (entry && bytes) await store.writeAsset(entry.entryId, bytes);
+          editHistory(state, pane, entry, edit.action === "back" ? -1 : 1);
+        }
+      }
+      await store.save(state);
+      views.setError("");
+      refresh();
+    });
+  });
 }
 
 function keyOf(command: Command) {
@@ -301,7 +336,18 @@ async function command(message: Command, media: MediaLane) {
     let staged: string | undefined;
     try {
       staged = await transfer;
-      return await store.order(() => commitCommand(message, key, signature!, staged));
+      let detachFailure: EditError | undefined;
+      if (appliance.bridge) {
+        const found = resolve(store.state, message.target);
+        if (found) {
+          try {
+            await detachNative(found.window.ref, nativeHandoffPanes(store.state, found.window, found.pane, message, staged));
+          } catch (error) {
+            if (error instanceof EditError && error.code === "native_detach_failed") detachFailure = error;
+          }
+        }
+      }
+      return await store.order(() => commitCommand(message, key, signature!, staged, detachFailure));
     } finally {
       if (staged) await unlink(staged).catch(() => {});
     }
@@ -417,7 +463,37 @@ function topologyFields(state: State, window: LocalWindow, newPanes: Pane[]) {
   };
 }
 
-async function commitCommand(message: Command, key: string, signature: string, staged?: string) {
+function nativeHandoffPanes(state: State, window: LocalWindow, pane: Pane, message: Command, staged?: string): Pane[] {
+  const { action, args } = message;
+  const entry = current(pane);
+  if (action === "close") {
+    requireTopology(state, window, args);
+    if (args.scope !== "pane" && args.scope !== "window") return [];
+    const affected = args.scope === "window" ? panes(window.tree) : [pane];
+    requirePanes(state, window, affected, args.affected);
+    return affected;
+  }
+  if (!entry || !("targetId" in entry)) return [];
+  if (action === "show") {
+    const replacement = makeEntry({ kind: String(args.kind), url: typeof args.url === "string" ? args.url : undefined,
+      file: args.file as BlobDescriptor | undefined });
+    return !("mediaType" in replacement) || staged ? [pane] : [];
+  }
+  if (action === "clear" && pane.contentRevision === args.expectedContentRevision) return [pane];
+  if (action === "history.move" && pane.contentRevision === args.expectedContentRevision &&
+    (args.direction === "back" || args.direction === "forward")) {
+    return historyIndex(pane, args.direction === "back" ? -1 : 1) !== pane.index ? [pane] : [];
+  }
+  if (action === "native.launch") {
+    nativeSpec({ kind: "compositor_app", ...args });
+    return [pane];
+  }
+  if (action === "target.apply" && typeof args.targetId === "string" && entry.targetId !== args.targetId &&
+    pane.targets?.[args.targetId]?.targetEpoch === args.targetEpoch) return [pane];
+  return [];
+}
+
+async function commitCommand(message: Command, key: string, signature: string, staged?: string, detachFailure?: EditError) {
   const { controllerId, requestId, target, action, args } = message;
   const state = structuredClone(store.state);
   const found = resolve(state, target);
@@ -430,6 +506,7 @@ async function commitCommand(message: Command, key: string, signature: string, s
     const { pane, window } = found;
     receipt.paneRef = pane.ref;
     try {
+      if (detachFailure) throw detachFailure;
       switch (action) {
         case "target.register": {
           if (args.expectedTargetEpoch !== (pane.targetEpoch ?? null)) {
@@ -584,7 +661,10 @@ async function commitCommand(message: Command, key: string, signature: string, s
   await store.save(state);
   refresh();
   if (receipt.action === "capture" && receipt.state === "pending") void finishCapture(key, receipt);
-  if (receipt.nativeIntent) void finishNative(key, receipt.nativeIntent);
+  if (receipt.nativeIntent) {
+    const intent = receipt.nativeIntent;
+    void windowEdit(intent.windowRef, () => finishNative(key, intent));
+  }
   return receipt;
 }
 
