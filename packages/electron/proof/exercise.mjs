@@ -397,11 +397,21 @@ productExercise: try {
     let id = await windowId();
     let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
     const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
-    async function clickControl(title, paneLabel = label) {
-      const expression = `Array.from(document.querySelectorAll('.pane:not([hidden])')).filter(row =>
+    async function clickControl(title, paneLabel = label, useRenderer = false) {
+      const control = `Array.from(document.querySelectorAll('.pane:not([hidden])')).filter(row =>
         row.querySelector('.badge').textContent === ${JSON.stringify(paneLabel)}).flatMap(row =>
-        Array.from(row.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === ${JSON.stringify(title)}))
-        .map(button => {const r = button.getBoundingClientRect(); return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})[0]`;
+        Array.from(row.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === ${JSON.stringify(title)}))[0]`;
+      if (useRenderer) {
+        await until(() => evaluate(`!!(${control})`), Boolean);
+        await evaluate(`(${control}).click()`);
+        return;
+      }
+      const expression = `(() => {
+        const button = ${control};
+        if (!button) return;
+        const rect = button.getBoundingClientRect();
+        return [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)];
+      })()`;
       const [px, py] = await until(() => evaluate(expression), Boolean);
       await x("windowraise", id, "windowfocus", "--sync", id, "mousemove", "--window", id, String(px), String(py), "click", "1");
     }
@@ -413,7 +423,14 @@ productExercise: try {
         return [rect.x + 45, rect.y + 125];
       })()`), Boolean);
     }
-    async function drawStroke([left, top]) {
+    async function drawStroke([left, top], useRenderer = false) {
+      if (useRenderer) {
+        const send = (type, x, y, buttons) => command(chrome, "Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+        await send("mousePressed", left, top, 1);
+        await send("mouseMoved", left + 105, top + 35, 1);
+        await send("mouseReleased", left + 105, top + 35, 0);
+        return;
+      }
       await x("windowraise", id, "windowfocus", "--sync", id,
         "mousemove", "--sync", "--window", id, String(left), String(top), "mousedown", "1",
         "mousemove", "--sync", "--window", id, String(left + 105), String(top + 35), "mouseup", "1");
@@ -575,7 +592,7 @@ productExercise: try {
       if (primaryControl) {
         ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
         id = await windowId();
-        await clickControl("Draw or save annotation", secondLabel);
+        await clickControl("Draw or save annotation", secondLabel, true);
         const stroke = await strokePosition();
         const [joinedSocket] = desktopSockets;
         assert.equal(desktopSockets.size, 1);
@@ -584,8 +601,8 @@ productExercise: try {
         let queuedAfterLoss;
         try {
           await until(serviceLog, (log) => log.includes('"type":"storeUnavailable"'));
-          await drawStroke(stroke);
-          await clickControl("Draw or save annotation", secondLabel);
+          await drawStroke(stroke, true);
+          await clickControl("Draw or save annotation", secondLabel, true);
           queuedAfterLoss = await until(async () => (await localState()).annotations.windows.flatMap(({ pending }) => pending)
             .find(({ frame }) => frame?.entryId === loaded.entryId && frame.frameId !== queued.frame.frameId), Boolean);
         } finally {
@@ -604,9 +621,9 @@ productExercise: try {
       id = await windowId();
       let rejectedFrame;
       rejectFrame = (record) => { rejectedFrame = record; };
-      await clickControl("Draw or save annotation", secondLabel);
-      await drawStroke(await strokePosition());
-      await clickControl("Draw or save annotation", secondLabel);
+      await clickControl("Draw or save annotation", secondLabel, true);
+      await drawStroke(await strokePosition(), true);
+      await clickControl("Draw or save annotation", secondLabel, true);
       const gapRead = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "gap");
       assert(gapRead.annotation.saved);
       const deliveryGap = await until(() => journal.find(({ record }) => record?.sourceEventId === rejectedFrame.sourceEventId), Boolean);
@@ -620,20 +637,16 @@ productExercise: try {
       const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
       chrome.close();
       chrome = existingChrome.socket;
-      id = await windowId();
-      const [newX, newY] = await evaluate(`(() => {const r = document.querySelector('#open').getBoundingClientRect();
-        return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})()`);
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
-      await x("mousemove", "--window", id, String(newX), String(newY), "click", "1");
+      await evaluate('document.querySelector("#open").click()');
       const newChrome = await debugTarget(({ id, url }) => id !== existingChrome.target.id && url.endsWith("/chrome.html"));
       chrome.close();
       chrome = newChrome.socket;
-      id = await until(() => x("search", "--name", "^Surf Ace$").then(({ stdout }) => stdout.trim().split("\n").at(-1)).catch(() => null), Boolean);
-      await clickControl("Draw or save annotation", "Pending name");
-      await drawStroke(await strokePosition());
-      await clickControl("Draw or save annotation", "Pending name");
+      await clickControl("Draw or save annotation", "Pending name", true);
+      await drawStroke(await strokePosition(), true);
+      await clickControl("Draw or save annotation", "Pending name", true);
       const closedSource = await until(async () => {
         const state = await localState();
         const window = state.windows.find(({ ref }) => ref === beforeClose.nextRef);
@@ -641,7 +654,7 @@ productExercise: try {
         const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
         return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
       }, Boolean);
-      await clickControl("Close pane", "Pending name");
+      await clickControl("Close pane", "Pending name", true);
       await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
         [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
       partitioned = false;
