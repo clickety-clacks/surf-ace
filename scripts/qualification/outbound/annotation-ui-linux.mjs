@@ -35,8 +35,8 @@ function findSource(state, target) {
   const window = state.windows.find(item => item.ref === binding?.ref);
   if (!name || !window) return;
   const pane = findPane(window.tree, name.ref);
-  if ((pane?.history[pane.index]?.entryId ?? pane?.blankEntryId) === target.entryId) {
-    return { pane, windowRef: window.ref };
+  if (pane && (pane.history[pane.index]?.entryId ?? pane.blankEntryId) === target.entryId) {
+    return { pane, windowRef: window.ref, windowViewId: window.viewId ?? window.ref, paneViewId: pane.blankEntryId };
   }
 }
 
@@ -88,7 +88,7 @@ async function connectChrome(profile, selection) {
           socket.addEventListener("open", resolve, { once: true });
           socket.addEventListener("error", reject, { once: true });
         });
-        const present = await evaluate(chrome, `Boolean(${drawButton(selection)})`);
+        const present = await evaluate(chrome, `Boolean(${drawingControl(selection)})`);
         if (present) return chrome;
       } catch (error) {
         chrome.close();
@@ -105,18 +105,18 @@ async function evaluate(chrome, expression) {
   return reply.result.value;
 }
 
-function drawButton({ windowRef: localWindow, pane }) {
-  // Restored windows retain their private refs while their public badge is pending.
+function drawingControl({ windowViewId, paneViewId }) {
+  // Chrome uses stable view IDs while the inventory refs and public names can change.
   return `(() => {
-    if (typeof windowRef === "undefined" || windowRef !== ${JSON.stringify(localWindow)}) return;
-    const control = controls.get(${JSON.stringify(pane.ref)});
-    if (control?.row.isConnected && !control.row.hidden && control.draw.getClientRects().length) return control.draw;
+    if (typeof windowRef === "undefined" || windowRef !== ${JSON.stringify(windowViewId)}) return;
+    const control = controls.get(${JSON.stringify(paneViewId)});
+    if (control?.row.isConnected && !control.row.hidden && control.draw.getClientRects().length) return control;
   })()`;
 }
 
 async function clickDrawButton(chrome, xdo, window, selection, caption) {
   const point = await observeWhen(`the ${caption} drawing control`, () => evaluate(chrome, `(() => {
-    const button = ${drawButton(selection)};
+    const button = (${drawingControl(selection)})?.draw;
     if (button?.textContent !== ${JSON.stringify(caption)} || button.disabled) return null;
     const rect = button.getBoundingClientRect();
     return [Math.round((rect.x + rect.width / 2) * devicePixelRatio),
@@ -190,13 +190,19 @@ async function main(phase, contextPath) {
       const drawing = located?.pane.drawings?.[target.entryId];
       if (!drawing || (phase !== "observe-upgrade-offline" && drawing.eventId === savedBefore)) return;
       const pending = state.annotations.windows.some(window => window.windowRef === selection.windowRef &&
-        window.pending.some(item => item.kind === "frame_commit" && item.sourceEventId === drawing.eventId));
+        window.pending.some(item => item.kind === "frame_commit" && item.paneRef === selection.pane.ref &&
+          item.sourceEventId === drawing.eventId));
       return { frame: drawing.frame, pending };
     });
     assert.ok(saved.frame.strokes.some(stroke => stroke.points.length >= 2), "Committed drawing has no pointer stroke");
     if (phase !== "seed-first") assert.ok(saved.pending, "The offline frame is missing its pending delivery intent");
-    await observeWhen("the drawing tool to close", () => evaluate(chrome,
-      `(${drawButton(selection)})?.textContent === "Draw"`));
+    const offlineObservation = phase === "observe-upgrade-offline";
+    await observeWhen(offlineObservation ? "the restored Draw control with Pending name" : "the drawing tool to close",
+      () => evaluate(chrome, `(() => {
+        const control = ${drawingControl(selection)};
+        return control?.draw.textContent === "Draw" &&
+          (${!offlineObservation} || control.badge.textContent === "Pending name");
+      })()`));
     const screenshotPath = join(evidence, "annotation-ui.png");
     await screenshot(chrome, screenshotPath);
     const { frame } = saved;
