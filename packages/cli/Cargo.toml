@@ -3,23 +3,18 @@ name = "surf-ace-cli"
 version = "0.1.0"
 edition = "2021"
 license = "UNLICENSED"
-description = "General standalone native controller CLI for Surf Ace"
+description = "Standalone Surf Ace fleet CLI"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false }
+dirs = "6"
 fs2 = "0.4"
+mdns-sd = "0.17"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = "1"
 sha2 = "0.10"
-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
-uuid = { version = "1", features = ["v4"] }
-
-[dev-dependencies]
 tempfile = "3"
-
-[lib]
-name = "surf_ace_cli"
-path = "src/lib.rs"
+tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [[bin]]
 name = "surf-ace"

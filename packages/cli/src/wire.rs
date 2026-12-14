@@ -1,915 +1,498 @@
+use crate::state::{self, Fleet};
+use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::sync::{mpsc, Mutex, OnceLock};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tungstenite::client::{client_with_config, uri_mode, IntoClientRequest};
-use tungstenite::protocol::WebSocketConfig;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::stream::Mode;
-use tungstenite::{client_tls_with_config, Message, WebSocket};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashSet, VecDeque},
+    env,
+    fs::File,
+    io::{self, Read, Write},
+    net::TcpStream,
+    path::Path,
+};
+use tungstenite::{
+    client::{connect_with_config, IntoClientRequest},
+    protocol::WebSocketConfig,
+    stream::MaybeTlsStream,
+    Message, WebSocket,
+};
+use uuid::Uuid;
 
-const WEBSOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SERVICE_TYPE: &str = "_surf-ace-fleet._tcp.local.";
+pub const PART_SIZE: usize = 64 * 1024;
+pub type Result<T> = std::result::Result<T, Value>;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct Envelope {
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Blob {
+    pub transfer_id: Uuid,
+    pub byte_length: String,
+    pub media_type: String,
+    pub sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    pub op: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub payload: Option<Value>,
-    #[serde(rename = "type")]
-    pub envelope_type: String,
-    pub v: u8,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ok: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<Value>,
-    #[serde(rename = "sentAt", skip_serializing_if = "Option::is_none")]
-    pub sent_at: Option<u64>,
+    pub name: Option<String>,
 }
 
-impl Envelope {
-    pub fn request(id: String, op: &str, payload: Value, sent_at: u64) -> Self {
-        Self {
-            id: Some(id),
-            op: op.into(),
-            payload: Some(payload),
-            envelope_type: "request".into(),
-            v: 1,
-            ok: None,
-            error: None,
-            sent_at: Some(sent_at),
+impl Blob {
+    pub fn read(value: &Value) -> Result<Self> {
+        let blob: Self = serde_json::from_value(value.clone()).map_err(protocol)?;
+        decimal(&blob.byte_length)?;
+        if blob.sha256.len() != 64
+            || !blob
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(protocol("Invalid blob digest"));
+        }
+        Ok(blob)
+    }
+}
+
+pub fn failure(code: &str, message: impl ToString) -> Value {
+    json!({"v":1,"type":"error","code":code,"message":message.to_string()})
+}
+
+pub fn protocol(message: impl ToString) -> Value {
+    failure("protocol_error", message)
+}
+
+pub fn local(message: impl ToString) -> Value {
+    failure("local_state_error", message)
+}
+
+fn transport(message: impl ToString) -> Value {
+    failure("service_unavailable", message)
+}
+
+pub fn expect_type(message: Value, expected: &str) -> Result<Value> {
+    match message["type"].as_str() {
+        Some(kind) if kind == expected => Ok(message),
+        Some("error") => Err(message),
+        _ => Err(protocol(format!("Expected {expected} reply"))),
+    }
+}
+
+pub fn decimal(value: &str) -> Result<u64> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|number| number.to_string() == value)
+        .ok_or_else(|| protocol("Expected canonical unsigned decimal"))
+}
+
+fn decimal_field(message: &Value, field: &str) -> Result<u64> {
+    decimal(
+        message[field]
+            .as_str()
+            .ok_or_else(|| protocol(format!("Missing {field}")))?,
+    )
+}
+
+enum Input {
+    Text(Value),
+    Binary(Vec<u8>),
+}
+
+pub struct Connection {
+    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    inbox: VecDeque<Value>,
+    pub fleet: Fleet,
+}
+
+impl Connection {
+    pub fn probe(url: &str, controller: &str) -> Result<Self> {
+        Self::join(url, controller, None)
+    }
+
+    pub fn join(url: &str, controller: &str, fleet: Option<&str>) -> Result<Self> {
+        let config = WebSocketConfig::default()
+            .max_message_size(None)
+            .max_frame_size(None);
+        let (socket, _) = connect_with_config(url, Some(config), 0).map_err(transport)?;
+        let mut connection = Self {
+            socket,
+            inbox: VecDeque::new(),
+            fleet: Fleet {
+                id: String::new(),
+                url: url.to_owned(),
+            },
+        };
+        let welcome = expect_type(connection.exchange(json!({
+            "type":"hello","role":"agent","controllerId":controller,"fleetId":fleet,
+            "build":{
+                "version":env!("SURF_ACE_BUILD_VERSION"),
+                "commit":env!("SURF_ACE_BUILD_COMMIT"),
+                "platform":std::env::consts::OS,
+            },
+            "capabilities":{"actions":[],"contentKinds":[],"annotations":["consume"],"binaryParts":true},
+        }))?, "welcome")?;
+        connection.fleet.id = welcome["fleetId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| protocol("Welcome omitted fleetId"))?
+            .to_owned();
+        Ok(connection)
+    }
+
+    fn send_json(&mut self, mut message: Value) -> Result<()> {
+        message["v"] = json!(1);
+        self.socket
+            .send(Message::text(message.to_string()))
+            .map_err(transport)
+    }
+
+    pub fn send_request(&mut self, mut request: Value) -> Result<String> {
+        let id = Uuid::new_v4().to_string();
+        request["id"] = json!(id);
+        self.send_json(request)?;
+        Ok(id)
+    }
+
+    fn frame(&mut self, frame: Message) -> Result<Option<Input>> {
+        match frame {
+            Message::Text(text) => {
+                let message: Value = serde_json::from_str(&text).map_err(protocol)?;
+                if message["v"] != 1 || !message["type"].is_string() {
+                    return Err(protocol("Invalid wire envelope"));
+                }
+                Ok(Some(Input::Text(message)))
+            }
+            Message::Binary(bytes) => Ok(Some(Input::Binary(bytes.to_vec()))),
+            Message::Ping(_) => {
+                self.socket.flush().map_err(transport)?;
+                Ok(None)
+            }
+            Message::Close(_) => {
+                let _ = self.socket.flush();
+                Err(transport("Fleet connection closed"))
+            }
+            _ => Ok(None),
         }
     }
-}
 
-pub struct WireResponse {
-    pub response: Envelope,
-    pub events: Vec<Envelope>,
-}
-
-pub trait DirectWire {
-    fn request(
-        &mut self,
-        id: &str,
-        op: &str,
-        payload: Value,
-        sent: &mut dyn FnMut() -> Result<(), String>,
-    ) -> Result<WireResponse, WireFailure>;
-
-    fn close(&mut self) -> Result<(), WireFailure>;
-}
-
-pub struct WebSocketWire<S: Read + Write = DeadlineTcpStream> {
-    socket: WebSocket<MaybeTlsStream<S>>,
-    deadline: Option<Instant>,
-    max_response_bytes: Option<usize>,
-    last_operation_block: Option<Value>,
-    connection_closed: bool,
-}
-
-impl WebSocketWire<DeadlineTcpStream> {
-    pub fn connect_direct(endpoint: &str) -> Result<Self, WireFailure> {
-        Self::connect_direct_with_presence(endpoint).0
-    }
-
-    pub(crate) fn connection_closed(&self) -> bool {
-        self.connection_closed
-    }
-
-    pub(crate) fn connect_direct_with_presence(endpoint: &str) -> (Result<Self, WireFailure>, bool) {
-        let mut unreachable = false;
-        let result = Self::connect_with_bounds(endpoint, WEBSOCKET_CONNECT_TIMEOUT, None, None, &mut unreachable);
-        (result, unreachable)
-    }
-
-    pub fn connect_direct_bounded(
-        endpoint: &str,
-        response_timeout: Duration,
-        max_response_bytes: usize,
-    ) -> Result<Self, WireFailure> {
-        Self::connect_with_bounds(endpoint, WEBSOCKET_CONNECT_TIMEOUT, Some(response_timeout), Some(max_response_bytes), &mut false)
-    }
-
-    fn connect_with_bounds(
-        endpoint: &str,
-        connect_timeout: Duration,
-        response_timeout: Option<Duration>,
-        max_response_bytes: Option<usize>,
-        unreachable: &mut bool,
-    ) -> Result<Self, WireFailure> {
-        let deadline =
-            Instant::now()
-                .checked_add(connect_timeout)
-                .ok_or_else(|| WireFailure::BeforeSend {
-                    code: "reachability:deadline_exhausted".into(),
-                })?;
-        let request = endpoint
-            .into_client_request()
-            .map_err(|error| WireFailure::BeforeSend {
-                code: format!("reachability:{error}"),
-            })?;
-        let uri = request.uri();
-        let mode = uri_mode(uri).map_err(|error| WireFailure::BeforeSend {
-            code: format!("reachability:{error}"),
-        })?;
-        let host = uri.host().ok_or_else(|| WireFailure::BeforeSend {
-            code: "reachability:missing_host".into(),
-        })?;
-        let host = host
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-            .unwrap_or(host);
-        let port = uri.port_u16().unwrap_or(match mode {
-            Mode::Plain => 80,
-            Mode::Tls => 443,
-        });
-        *unreachable = true;
-        let addresses = resolve_addresses_bounded(host, port, deadline).map_err(|error| {
-            WireFailure::BeforeSend {
-                code: format!("reachability:{error}"),
+    fn receive(&mut self) -> Result<Input> {
+        loop {
+            let frame = self.socket.read().map_err(transport)?;
+            if let Some(input) = self.frame(frame)? {
+                return Ok(input);
             }
-        })?;
-        let mut last_connect_error = None;
-        let mut stream = None;
-        for address in addresses {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+        }
+    }
+
+    fn queued_text(&mut self, id: Option<&str>) -> Option<Value> {
+        match id {
+            None => self.inbox.pop_front(),
+            Some(id) => {
+                let index = self.inbox.iter().position(|message| message["id"] == id)?;
+                self.inbox.remove(index)
+            }
+        }
+    }
+
+    fn read_text(&mut self, id: Option<&str>) -> Result<Value> {
+        if let Some(message) = self.queued_text(id) {
+            return Ok(message);
+        }
+        loop {
+            match self.receive()? {
+                Input::Text(message) if id.is_none_or(|id| message["id"] == id) => {
+                    return Ok(message)
+                }
+                Input::Text(message) => self.inbox.push_back(message),
+                Input::Binary(_) => {
+                    return Err(protocol("Unexpected binary part before transfer credit"))
+                }
+            }
+        }
+    }
+
+    pub fn reply(&mut self, id: &str) -> Result<Value> {
+        self.read_text(Some(id))
+    }
+
+    pub fn event(&mut self) -> Result<Value> {
+        self.read_text(None)
+    }
+
+    pub fn exchange(&mut self, request: Value) -> Result<Value> {
+        let id = self.send_request(request)?;
+        self.reply(&id)
+    }
+
+    fn nonblocking(&mut self, setting: bool) -> io::Result<()> {
+        let stream = match self.socket.get_mut() {
+            MaybeTlsStream::Plain(stream) => stream,
+            MaybeTlsStream::Rustls(stream) => &stream.sock,
+            _ => return Err(io::Error::other("Unsupported WebSocket stream")),
+        };
+        stream.set_nonblocking(setting)
+    }
+
+    fn yield_to_control(&mut self) -> Result<()> {
+        self.nonblocking(true).map_err(transport)?;
+        let received = self.socket.read();
+        self.nonblocking(false).map_err(transport)?;
+        match received {
+            Ok(message) => match self.frame(message)? {
+                Some(Input::Text(message)) => self.inbox.push_back(message),
+                Some(Input::Binary(_)) => return Err(protocol("Unexpected incoming transfer")),
+                None => (),
+            },
+            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.socket.flush().map_err(transport)?;
+            }
+            Err(error) => return Err(transport(error)),
+        }
+        Ok(())
+    }
+
+    pub fn upload(&mut self, exchange: &str, blob: &Blob, path: &Path) -> Result<()> {
+        let length = decimal(&blob.byte_length)?;
+        let transfer = blob.transfer_id.to_string();
+        let mut file = File::open(path).map_err(local)?;
+        let mut offset = 0;
+        let mut part = vec![0; PART_SIZE + 24];
+        part[..16].copy_from_slice(blob.transfer_id.as_bytes());
+        loop {
+            let index = self.inbox.iter().position(|message| {
+                message["transferId"] == transfer
+                    || (message["id"] == exchange && message["type"] == "error")
+            });
+            let flow = match index.and_then(|index| self.inbox.remove(index)) {
+                Some(message) => message,
+                None => match self.receive()? {
+                    Input::Text(message)
+                        if message["transferId"] == transfer
+                            || (message["id"] == exchange && message["type"] == "error") =>
+                    {
+                        message
+                    }
+                    Input::Text(message) => {
+                        self.inbox.push_back(message);
+                        continue;
+                    }
+                    Input::Binary(_) => return Err(protocol("Unexpected incoming transfer")),
+                },
+            };
+            match flow["type"].as_str() {
+                Some("error" | "transfer.abort") => return Err(flow),
+                Some("transfer.complete")
+                    if offset == length && decimal_field(&flow, "byteLength")? == length =>
+                {
+                    return Ok(())
+                }
+                Some("transfer.ready") if decimal_field(&flow, "nextOffset")? == offset => {
+                    let credit = decimal_field(&flow, "bytes")?.min(length - offset);
+                    let end = offset + credit;
+                    while offset < end {
+                        let count = (end - offset).min(PART_SIZE as u64) as usize;
+                        part[16..24].copy_from_slice(&offset.to_be_bytes());
+                        file.read_exact(&mut part[24..24 + count]).map_err(local)?;
+                        self.socket
+                            .send(Message::binary(part[..24 + count].to_vec()))
+                            .map_err(transport)?;
+                        offset += count as u64;
+                        self.yield_to_control()?;
+                        if self.inbox.iter().any(|message| {
+                            (message["transferId"] == transfer
+                                && message["type"] == "transfer.abort")
+                                || (message["id"] == exchange && message["type"] == "error")
+                        }) {
+                            break;
+                        }
+                    }
+                }
+                _ => return Err(protocol("Invalid upload flow message")),
+            }
+        }
+    }
+
+    pub fn download(
+        &mut self,
+        blob: &Blob,
+        path: &Path,
+        geometry: Option<(u64, u64)>,
+    ) -> Result<()> {
+        let length = decimal(&blob.byte_length)?;
+        let mut file = state::temporary(path).map_err(local)?;
+        let mut digest = Sha256::new();
+        let mut png_header = Vec::new();
+        let mut offset = 0;
+        loop {
+            let credit = (length - offset).min(PART_SIZE as u64);
+            self.send_json(json!({
+                "type":"transfer.ready","transferId":blob.transfer_id,
+                "nextOffset":offset.to_string(),"bytes":credit.to_string(),
+            }))?;
+            let end = offset + credit;
+            while offset < end {
+                match self.receive()? {
+                    Input::Binary(part) => {
+                        if part.len() <= 24
+                            || &part[..16] != blob.transfer_id.as_bytes()
+                            || part[16..24] != offset.to_be_bytes()
+                            || (part.len() - 24) as u64 > end - offset
+                        {
+                            return Err(protocol("Invalid binary transfer part"));
+                        }
+                        if geometry.is_some() && png_header.len() < 24 {
+                            let count = (24 - png_header.len()).min(part.len() - 24);
+                            png_header.extend_from_slice(&part[24..24 + count]);
+                        }
+                        file.write_all(&part[24..]).map_err(local)?;
+                        digest.update(&part[24..]);
+                        offset += (part.len() - 24) as u64;
+                    }
+                    Input::Text(message)
+                        if message["type"] == "transfer.abort"
+                            && message["transferId"] == blob.transfer_id.to_string() =>
+                    {
+                        return Err(message)
+                    }
+                    Input::Text(message) => self.inbox.push_back(message),
+                }
+            }
+            if offset == length {
                 break;
             }
-            match TcpStream::connect_timeout(&address, remaining) {
-                Ok(connected) => {
-                    stream = Some(connected);
-                    break;
-                }
-                Err(error) => last_connect_error = Some(error),
-            }
         }
-        let stream = stream.ok_or_else(|| WireFailure::BeforeSend {
-            code: format!(
-                "reachability:{}",
-                last_connect_error
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "deadline_exceeded".into())
-            ),
-        })?;
-        if Instant::now() >= deadline {
-            return Err(WireFailure::BeforeSend {
-                code: "reachability:deadline_exceeded".into(),
-            });
-        }
-        let stream = DeadlineTcpStream::new(stream, deadline);
-        let config = max_response_bytes.map(|limit| WebSocketConfig::default()
-            .max_message_size(Some(limit))
-            .max_frame_size(Some(limit)));
-        let mut socket = match mode {
-            Mode::Plain => client_with_config(request, MaybeTlsStream::Plain(stream), config)
-                .map(|(socket, _)| socket)
-                .map_err(|error| {
-                    *unreachable = match &error {
-                        tungstenite::HandshakeError::Failure(error) => transport_lost(error, true),
-                        tungstenite::HandshakeError::Interrupted(_) => true,
-                    };
-                    WireFailure::BeforeSend { code: format!("reachability:{error}") }
-                })?,
-            Mode::Tls => client_tls_with_config(request, stream, config, None)
-                .map(|(socket, _)| socket)
-                .map_err(|error| {
-                    *unreachable = match &error {
-                        tungstenite::HandshakeError::Failure(error) => transport_lost(error, true),
-                        tungstenite::HandshakeError::Interrupted(_) => true,
-                    };
-                    WireFailure::BeforeSend { code: format!("reachability:{error}") }
-                })?,
+        let integrity_error = if format!("{:x}", digest.finalize()) != blob.sha256 {
+            Some("Transfer SHA-256 mismatch")
+        } else if geometry.is_some_and(|(width, height)| {
+            let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            let width = u32::try_from(width).unwrap_or(0);
+            let height = u32::try_from(height).unwrap_or(0);
+            header.extend_from_slice(&width.to_be_bytes());
+            header.extend_from_slice(&height.to_be_bytes());
+            width == 0 || height == 0 || png_header != header
+        }) {
+            Some("PNG geometry does not match the capture receipt")
+        } else {
+            None
         };
-        if Instant::now() >= deadline {
-            return Err(WireFailure::BeforeSend {
-                code: "reachability:deadline_exceeded".into(),
-            });
+        if let Some(message) = integrity_error {
+            let _ = self.send_json(json!({
+                "type":"transfer.abort","transferId":blob.transfer_id,
+                "code":"transfer_integrity","message":message,
+            }));
+            return Err(failure("transfer_integrity", message));
         }
-        let response_deadline = response_timeout.map(|timeout| Instant::now() + timeout);
-        let transport = match socket.get_mut() {
-            MaybeTlsStream::Plain(stream) => stream,
-            MaybeTlsStream::Rustls(stream) => &mut stream.sock,
-            _ => unreachable!("only plain and rustls WebSockets are enabled"),
-        };
-        transport.deadline = response_deadline;
-        Ok(Self {
-            socket,
-            deadline: response_deadline,
-            max_response_bytes,
-            last_operation_block: None,
-            connection_closed: false,
-        })
-    }
-}
-
-fn transport_lost(error: &tungstenite::Error, connecting: bool) -> bool {
-    use io::ErrorKind;
-    match error {
-        tungstenite::Error::AlreadyClosed | tungstenite::Error::ConnectionClosed |
-        tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake) => true,
-        tungstenite::Error::Io(error) => matches!(error.kind(),
-            ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted |
-            ErrorKind::NotConnected | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof |
-            ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable)
-            || connecting && matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
-        _ => false,
-    }
-}
-
-pub struct DeadlineTcpStream {
-    stream: TcpStream,
-    deadline: Option<Instant>,
-}
-
-impl DeadlineTcpStream {
-    fn new(stream: TcpStream, deadline: Instant) -> Self {
-        Self { stream, deadline: Some(deadline) }
-    }
-
-    fn remaining_timeout(&self) -> io::Result<Option<Duration>> {
-        let Some(deadline) = self.deadline else { return Ok(None) };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline_exceeded"));
-        }
-        Ok(Some(remaining))
-    }
-
-}
-
-impl Read for DeadlineTcpStream {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(self.remaining_timeout()?)?;
-        self.stream.read(buffer)
-    }
-}
-
-impl Write for DeadlineTcpStream {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(self.remaining_timeout()?)?;
-        self.stream.write(buffer)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.set_write_timeout(self.remaining_timeout()?)?;
-        self.stream.flush()
-    }
-}
-
-impl<S: Read + Write> WebSocketWire<S> {
-    fn check_deadline(&self) -> io::Result<()> {
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "deadline_exceeded"));
-        }
+        state::finish_file(file, path).map_err(local)?;
+        // The verified file remains available if the peer loses our receipt.
+        let _ = self.send_json(json!({"type":"transfer.complete","transferId":blob.transfer_id,"byteLength":blob.byte_length}));
         Ok(())
     }
 }
 
-impl<S: Read + Write> WebSocketWire<S> {
-    pub(crate) fn operation_block(&self) -> Option<&Value> {
-        self.last_operation_block.as_ref()
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _ = self.socket.close(None);
     }
 }
 
-impl<S: Read + Write> DirectWire for WebSocketWire<S> {
-    fn request(
-        &mut self,
-        id: &str,
-        op: &str,
-        payload: Value,
-        sent: &mut dyn FnMut() -> Result<(), String>,
-    ) -> Result<WireResponse, WireFailure> {
-        self.last_operation_block = None;
-        self.check_deadline()
-            .map_err(|error| WireFailure::BeforeSend {
-                code: format!("deadline:{error}"),
-            })?;
-        let sent_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| WireFailure::BeforeSend {
-                code: format!("request_clock:{error}"),
-            })?
-            .as_millis()
-            .try_into()
-            .map_err(|error| WireFailure::BeforeSend {
-                code: format!("request_clock:{error}"),
-            })?;
-        let request = Envelope::request(id.to_owned(), op, payload, sent_at);
-        let serialized =
-            serde_json::to_string(&request).map_err(|error| WireFailure::BeforeSend {
-                code: format!("request_encode:{error}"),
-            })?;
-        self.socket
-            .send(Message::Text(serialized.into()))
-            .map_err(|error| {
-                self.connection_closed = transport_lost(&error, false);
-                WireFailure::AfterSend { code: format!("request_send:{error}") }
-            })?;
-        sent().map_err(|code| WireFailure::AfterSend { code })?;
-        let mut events = vec![];
-        let mut received_bytes = 0usize;
-        loop {
-            self.check_deadline()
-                .map_err(|error| WireFailure::AfterSend {
-                    code: format!("deadline:{error}"),
-                })?;
-            let message = self.socket.read().map_err(|error| {
-                self.connection_closed = transport_lost(&error, false);
-                WireFailure::AfterSend { code: format!("response_read:{error}") }
-            })?;
-            self.check_deadline()
-                .map_err(|error| WireFailure::AfterSend {
-                    code: format!("deadline:{error}"),
-                })?;
-            if let Some(maximum) = self.max_response_bytes {
-                let bytes = match &message {
-                    Message::Text(text) => text.len(),
-                    Message::Binary(bytes) => bytes.len(),
-                    Message::Ping(bytes) | Message::Pong(bytes) => bytes.len(),
-                    Message::Close(_) | Message::Frame(_) => 0,
-                };
-                received_bytes = received_bytes.saturating_add(bytes);
-                if received_bytes > maximum {
-                    return Err(WireFailure::AfterSend {
-                        code: "response_too_large".into(),
-                    });
-                }
-            }
-            let Message::Text(text) = message else {
+pub fn service_url(url: &str) -> Result<String> {
+    let request = url
+        .into_client_request()
+        .map_err(|error| failure("invalid_service_url", error))?;
+    if !matches!(request.uri().scheme_str(), Some("ws" | "wss")) || request.uri().host().is_none() {
+        return Err(failure(
+            "invalid_service_url",
+            "Use an absolute ws:// or wss:// URL",
+        ));
+    }
+    Ok(request.uri().to_string())
+}
+
+pub fn locate(
+    hint: Option<&str>,
+    controller: &str,
+    desired_fleet: Option<&str>,
+    saved: &[&str],
+) -> Result<Connection> {
+    let env_hint = env::var("SURF_ACE_URL").ok();
+    let mut urls = hint
+        .or(env_hint.as_deref())
+        .into_iter()
+        .chain(saved.iter().copied())
+        .map(service_url)
+        .collect::<Result<Vec<_>>>()?;
+    let mut seen = HashSet::new();
+    let mut saw_other = false;
+    let mut last_error = transport("No fleet service was discovered");
+    let mut discovery = None;
+    let mut search_started = false;
+    loop {
+        for url in urls.drain(..) {
+            if !seen.insert(url.clone()) {
                 continue;
-            };
-            let envelope: Envelope =
-                serde_json::from_str(&text).map_err(|error| WireFailure::AfterSend {
-                    code: format!("response_decode:{error}"),
-                })?;
-            if envelope.envelope_type == "event" {
-                if envelope.op == "event.operation_blocked" {
-                    if let Some(payload) = envelope.payload.filter(|payload| {
-                        envelope.v == 1
-                            && payload.get("requestId").and_then(Value::as_str) == Some(id)
-                            && payload.get("message").and_then(Value::as_str).is_some()
-                            && payload.get("openChanges").and_then(Value::as_array).is_some_and(|changes| !changes.is_empty())
-                    }) {
-                        if self.last_operation_block.is_none() {
-                            let notice = serde_json::json!({ "event": "operation_blocked", "payload": payload });
-                            let _ = writeln!(io::stderr().lock(), "{notice}");
-                            self.last_operation_block = Some(payload);
+            }
+            match Connection::probe(&url, controller) {
+                Ok(connection) if desired_fleet.is_none_or(|id| id == connection.fleet.id) => {
+                    return Ok(connection)
+                }
+                Ok(_) => saw_other = true,
+                Err(error) if error["code"] == "fleet_mismatch" => saw_other = true,
+                Err(error) => last_error = error,
+            }
+        }
+        let (_, receiver) = discovery.get_or_insert_with(|| {
+            let daemon = ServiceDaemon::new().ok();
+            let events = daemon
+                .as_ref()
+                .and_then(|daemon| daemon.browse(SERVICE_TYPE).ok());
+            (daemon, events)
+        });
+        if let Some(events) = receiver {
+            for event in events.iter() {
+                match event {
+                    ServiceEvent::SearchStarted(_) => {
+                        // First retransmission ends the first browse round.
+                        if search_started {
+                            break;
                         }
+                        search_started = true;
                     }
-                    continue;
-                }
-                events.push(envelope);
-                continue;
-            }
-            if envelope.envelope_type == "response" && envelope.id.as_deref() == Some(id) {
-                if self
-                    .deadline
-                    .is_some_and(|deadline| Instant::now() > deadline)
-                {
-                    return Err(WireFailure::AfterSend {
-                        code: "deadline_exceeded".into(),
-                    });
-                }
-                return Ok(WireResponse {
-                    response: envelope,
-                    events,
-                });
-            }
-        }
-    }
-
-    fn close(&mut self) -> Result<(), WireFailure> {
-        self.socket
-            .close(None)
-            .map_err(|error| WireFailure::AfterSend {
-                code: format!("disconnect:{error}"),
-            })
-    }
-}
-
-fn resolve_addresses_bounded(
-    host: &str,
-    port: u16,
-    deadline: Instant,
-) -> io::Result<Vec<SocketAddr>> {
-    if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        return Ok(vec![SocketAddr::new(address, port)]);
-    }
-    let reaper = resolver_reaper_sender()?;
-    let executable = std::env::current_exe()?;
-    let child = ProcessCommand::new(executable)
-        .arg("--_surf_ace_internal_resolve_dns")
-        .arg(host)
-        .arg(port.to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    wait_for_resolver_process(
-        &mut ChildResolverProcess {
-            child: Some(child),
-            reaper,
-        },
-        deadline,
-    )
-}
-
-trait ResolverProcess {
-    fn try_wait_success(&mut self) -> io::Result<Option<bool>>;
-    fn read_addresses(&mut self) -> io::Result<Vec<SocketAddr>>;
-    fn kill(&mut self) -> io::Result<()>;
-    fn retain_for_background_reaping(&mut self) -> io::Result<()>;
-}
-
-struct ChildResolverProcess {
-    child: Option<Child>,
-    reaper: &'static mpsc::Sender<Child>,
-}
-
-impl ResolverProcess for ChildResolverProcess {
-    fn try_wait_success(&mut self) -> io::Result<Option<bool>> {
-        self.child
-            .as_mut()
-            .ok_or_else(|| io::Error::other("dns_helper_ownership_transferred"))?
-            .try_wait()
-            .map(|status| status.map(|status| status.success()))
-    }
-
-    fn read_addresses(&mut self) -> io::Result<Vec<SocketAddr>> {
-        let mut output = String::new();
-        self.child
-            .as_mut()
-            .ok_or_else(|| io::Error::other("dns_helper_ownership_transferred"))?
-            .stdout
-            .as_mut()
-            .ok_or_else(|| io::Error::other("dns_helper_stdout_missing"))?
-            .read_to_string(&mut output)?;
-        output
-            .lines()
-            .map(|line| {
-                line.parse()
-                    .map_err(|error| io::Error::other(format!("dns_helper_output:{error}")))
-            })
-            .collect()
-    }
-
-    fn kill(&mut self) -> io::Result<()> {
-        self.child
-            .as_mut()
-            .ok_or_else(|| io::Error::other("dns_helper_ownership_transferred"))?
-            .kill()
-    }
-
-    fn retain_for_background_reaping(&mut self) -> io::Result<()> {
-        let child = self
-            .child
-            .take()
-            .ok_or_else(|| io::Error::other("dns_helper_ownership_already_transferred"))?;
-        match self.reaper.send(child) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                // The worker is intended to live for the process lifetime. If it
-                // nevertheless exits, keep the Child handle owned and report the
-                // failure instead of silently dropping an unreaped helper.
-                resolver_reaper_stalled_children()
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push(error.0);
-                Err(io::Error::other("dns_reaper_unavailable_child_retained"))
-            }
-        }
-    }
-}
-
-// Keep resolver work inside the common request deadline while reserving time to
-// terminate and reap its owned helper.
-const RESOLVER_CLEANUP_RESERVE_MAX: Duration = Duration::from_millis(100);
-
-fn wait_for_resolver_process(
-    process: &mut impl ResolverProcess,
-    deadline: Instant,
-) -> io::Result<Vec<SocketAddr>> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let cleanup_reserve = if remaining.is_zero() {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(1)
-            .max(remaining / 10)
-            .min(RESOLVER_CLEANUP_RESERVE_MAX)
-    };
-    let work_deadline = deadline
-        .checked_sub(cleanup_reserve)
-        .unwrap_or_else(Instant::now);
-    loop {
-        if Instant::now() >= work_deadline {
-            let timeout = io::Error::new(io::ErrorKind::TimedOut, "dns_deadline_exceeded");
-            return Err(cleanup_after_failure(process, timeout, deadline));
-        }
-        let status = match process.try_wait_success() {
-            Ok(status) => status,
-            Err(primary) => return Err(cleanup_after_failure(process, primary, deadline)),
-        };
-        if Instant::now() >= work_deadline {
-            let timeout = io::Error::new(io::ErrorKind::TimedOut, "dns_deadline_exceeded");
-            return Err(cleanup_after_failure(process, timeout, deadline));
-        }
-        if let Some(success) = status {
-            if !success {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "dns_resolution_failed",
-                ));
-            }
-            let addresses = process.read_addresses()?;
-            if addresses.is_empty() {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "dns_no_addresses"));
-            }
-            return Ok(addresses);
-        }
-        thread::sleep(
-            Duration::from_millis(5).min(work_deadline.saturating_duration_since(Instant::now())),
-        );
-    }
-}
-
-fn cleanup_after_failure(
-    process: &mut impl ResolverProcess,
-    primary: io::Error,
-    cleanup_deadline: Instant,
-) -> io::Error {
-    match kill_and_reap_bounded(process, cleanup_deadline) {
-        Ok(()) => primary,
-        Err(cleanup) => io::Error::new(
-            primary.kind(),
-            format!("{primary}; dns_helper_cleanup_failed: {cleanup}"),
-        ),
-    }
-}
-
-fn kill_and_reap_bounded(
-    process: &mut impl ResolverProcess,
-    cleanup_deadline: Instant,
-) -> io::Result<()> {
-    let mut cleanup_errors = Vec::new();
-    match process.try_wait_success() {
-        Ok(Some(_)) => return Ok(()),
-        Ok(None) => {}
-        Err(error) => cleanup_errors.push(format!("poll:{error}")),
-    }
-    if let Err(error) = process.kill() {
-        cleanup_errors.push(format!("kill:{error}"));
-    }
-
-    loop {
-        match process.try_wait_success() {
-            Ok(Some(_)) => {
-                return if cleanup_errors.is_empty() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(cleanup_errors.join("; ")))
-                };
-            }
-            Ok(None) => {}
-            Err(error) => cleanup_errors.push(format!("poll:{error}")),
-        }
-        let remaining = cleanup_deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            match process.retain_for_background_reaping() {
-                Ok(()) => cleanup_errors.push("ownership transferred to background reaper".into()),
-                Err(error) => cleanup_errors.push(format!("ownership retention:{error}")),
-            }
-            cleanup_errors.push("dns_reap_deadline_exceeded".into());
-            return Err(io::Error::other(cleanup_errors.join("; ")));
-        }
-        thread::sleep(Duration::from_millis(5).min(remaining));
-    }
-}
-
-static RESOLVER_REAPER: OnceLock<Result<mpsc::Sender<Child>, String>> = OnceLock::new();
-static RESOLVER_REAPER_STALLED_CHILDREN: Mutex<Vec<Child>> = Mutex::new(Vec::new());
-
-fn resolver_reaper_sender() -> io::Result<&'static mpsc::Sender<Child>> {
-    // Initialize ownership transfer before spawning a helper, so deadline
-    // cleanup never has to drop an unresolved Child handle.
-    RESOLVER_REAPER
-        .get_or_init(|| {
-            let (sender, receiver) = mpsc::channel::<Child>();
-            thread::Builder::new()
-                .name("surf-ace-dns-reaper".into())
-                .spawn(move || {
-                    while let Ok(mut child) = receiver.recv() {
-                        loop {
-                            match child.try_wait() {
-                                Ok(Some(_)) => break,
-                                Ok(None) | Err(_) => {}
+                    ServiceEvent::ServiceResolved(service) => {
+                        if service.get_property_val_str("v") != Some("1") {
+                            continue;
+                        }
+                        let scheme = service.get_property_val_str("scheme").unwrap_or("ws");
+                        let path = service.get_property_val_str("path").unwrap_or("/ws");
+                        for address in service.get_addresses() {
+                            let addr = address.to_string();
+                            let authority = if addr.contains(':') {
+                                format!("[{addr}]")
+                            } else {
+                                addr
+                            };
+                            if let Ok(url) = service_url(&format!(
+                                "{scheme}://{authority}:{}{path}",
+                                service.get_port()
+                            )) {
+                                urls.push(url);
                             }
-                            let _ = child.kill();
-                            thread::sleep(Duration::from_millis(50));
+                        }
+                        if !urls.is_empty() {
+                            break;
                         }
                     }
-                })
-                .map_err(|error| error.to_string())?;
-            Ok(sender)
-        })
-        .as_ref()
-        .map_err(|error| io::Error::other(error.clone()))
-}
-
-fn resolver_reaper_stalled_children() -> &'static Mutex<Vec<Child>> {
-    &RESOLVER_REAPER_STALLED_CHILDREN
-}
-
-/// Entry point used only by the CLI's isolated DNS helper process.
-pub fn run_internal_dns_resolver(arguments: &[String]) -> Option<i32> {
-    if arguments.first().map(String::as_str) != Some("--_surf_ace_internal_resolve_dns") {
-        return None;
-    }
-    if arguments.len() != 3 {
-        return Some(2);
-    }
-    let Ok(port) = arguments[2].parse::<u16>() else {
-        return Some(2);
-    };
-    let Ok(addresses) = (arguments[1].as_str(), port).to_socket_addrs() else {
-        return Some(1);
-    };
-    let mut count = 0;
-    for address in addresses {
-        println!("{address}");
-        count += 1;
-    }
-    Some(if count == 0 { 1 } else { 0 })
-}
-
-#[cfg(test)]
-mod deadline_tests {
-    use super::{
-        wait_for_resolver_process, DirectWire, ResolverProcess, WebSocketWire, WireFailure,
-    };
-    use serde_json::json;
-    use std::io::{self, Read, Write};
-    use std::net::{SocketAddr, TcpListener};
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn resolver_deadline_kills_and_reaps_the_blocked_helper() {
-        struct PendingResolver {
-            killed: bool,
-            reaped: bool,
-        }
-        impl ResolverProcess for PendingResolver {
-            fn try_wait_success(&mut self) -> io::Result<Option<bool>> {
-                if self.killed {
-                    self.reaped = true;
-                    Ok(Some(false))
-                } else {
-                    Ok(None)
+                    ServiceEvent::SearchStopped(_) => break,
+                    _ => (),
                 }
             }
-            fn read_addresses(&mut self) -> io::Result<Vec<SocketAddr>> {
-                unreachable!()
-            }
-            fn kill(&mut self) -> io::Result<()> {
-                self.killed = true;
-                Ok(())
-            }
-            fn retain_for_background_reaping(&mut self) -> io::Result<()> {
-                unreachable!("the local kill should reap before the cleanup deadline")
+            if !urls.is_empty() {
+                continue;
             }
         }
-        let mut resolver = PendingResolver {
-            killed: false,
-            reaped: false,
-        };
-        let start = Instant::now();
-        let result = wait_for_resolver_process(&mut resolver, start + Duration::from_millis(40));
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert!(resolver.killed);
-        assert!(resolver.reaped);
-        assert!(start.elapsed() < Duration::from_millis(250));
-    }
-
-    #[test]
-    fn resolver_poll_failure_attempts_cleanup_and_preserves_the_primary_error() {
-        struct PollFailureResolver {
-            polls: usize,
-            killed: bool,
-            reaped: bool,
-            cleanup_poll_failed: bool,
-        }
-        impl ResolverProcess for PollFailureResolver {
-            fn try_wait_success(&mut self) -> io::Result<Option<bool>> {
-                self.polls += 1;
-                if self.killed {
-                    if !self.cleanup_poll_failed {
-                        self.cleanup_poll_failed = true;
-                        return Err(io::Error::other("reap_poll_failure"));
-                    }
-                    self.reaped = true;
-                    Ok(Some(false))
-                } else {
-                    Err(io::Error::new(io::ErrorKind::BrokenPipe, "poll_failure"))
-                }
-            }
-            fn read_addresses(&mut self) -> io::Result<Vec<SocketAddr>> {
-                unreachable!()
-            }
-            fn kill(&mut self) -> io::Result<()> {
-                self.killed = true;
-                Ok(())
-            }
-            fn retain_for_background_reaping(&mut self) -> io::Result<()> {
-                unreachable!("cleanup should reap after the poll error")
-            }
-        }
-
-        let mut resolver = PollFailureResolver {
-            polls: 0,
-            killed: false,
-            reaped: false,
-            cleanup_poll_failed: false,
-        };
-        let result =
-            wait_for_resolver_process(&mut resolver, Instant::now() + Duration::from_millis(100))
-                .unwrap_err();
-        assert_eq!(result.kind(), io::ErrorKind::BrokenPipe);
-        assert!(result.to_string().contains("poll_failure"));
-        assert!(result.to_string().contains("reap_poll_failure"));
-        assert!(resolver.killed);
-        assert!(resolver.reaped);
-        assert!(resolver.polls >= 2);
-    }
-
-    #[test]
-    fn resolver_cleanup_bounds_delayed_reap_and_retains_the_child_after_kill_error() {
-        struct DelayedReapResolver {
-            killed_at: Option<Instant>,
-            retained: bool,
-        }
-        impl ResolverProcess for DelayedReapResolver {
-            fn try_wait_success(&mut self) -> io::Result<Option<bool>> {
-                Ok(self.killed_at.and_then(|killed_at| {
-                    (killed_at.elapsed() >= Duration::from_millis(150)).then_some(false)
-                }))
-            }
-            fn read_addresses(&mut self) -> io::Result<Vec<SocketAddr>> {
-                unreachable!()
-            }
-            fn kill(&mut self) -> io::Result<()> {
-                self.killed_at = Some(Instant::now());
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "kill_failure",
-                ))
-            }
-            fn retain_for_background_reaping(&mut self) -> io::Result<()> {
-                self.retained = true;
-                Ok(())
-            }
-        }
-
-        let mut resolver = DelayedReapResolver {
-            killed_at: None,
-            retained: false,
-        };
-        let start = Instant::now();
-        let result = wait_for_resolver_process(&mut resolver, start + Duration::from_millis(40))
-            .unwrap_err();
-        assert_eq!(result.kind(), io::ErrorKind::TimedOut);
-        assert!(result.to_string().contains("dns_deadline_exceeded"));
-        assert!(result.to_string().contains("kill_failure"));
-        assert!(
-            resolver.retained,
-            "bounded cleanup must transfer unresolved ownership"
-        );
-        assert!(start.elapsed() < Duration::from_millis(120));
-    }
-
-    #[test]
-    fn fragmented_response_reads_share_one_absolute_deadline_and_drop_the_socket() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut socket = tungstenite::accept(stream).unwrap();
-            assert!(matches!(
-                socket.read().unwrap(),
-                tungstenite::Message::Text(_)
-            ));
-            let response = json!({
-                "id": "rq_deadline_test", "op": "surface.describe", "type": "response",
-                "v": 1, "ok": true, "payload": {}
-            })
-            .to_string()
-            .into_bytes();
-            let chunks = 8;
-            for index in 0..chunks {
-                let start = response.len() * index / chunks;
-                let end = response.len() * (index + 1) / chunks;
-                let fin = index + 1 == chunks;
-                let opcode = if index == 0 { 0x01 } else { 0x00 };
-                let first = opcode | if fin { 0x80 } else { 0x00 };
-                let payload = &response[start..end];
-                let stream = socket.get_mut();
-                if stream.write_all(&[first, payload.len() as u8]).is_err()
-                    || stream.write_all(payload).is_err()
-                    || stream.flush().is_err()
-                {
-                    return true;
-                }
-                if !fin {
-                    thread::sleep(Duration::from_millis(70));
-                }
-            }
-            let stream = socket.get_mut();
-            let mut bytes = [0; 64];
-            loop {
-                match stream.read(&mut bytes) {
-                    Ok(0) => return true,
-                    Ok(_) => continue,
-                    Err(_) => return false,
-                }
-            }
+        return Err(if saw_other {
+            failure(
+                "fleet_mismatch",
+                "No reachable service belongs to the saved fleet",
+            )
+        } else {
+            last_error
         });
-
-        let started = Instant::now();
-        let timeout = Duration::from_millis(220);
-        let mut wire =
-            WebSocketWire::connect_direct_bounded(&format!("ws://{address}"), timeout, 65_536)
-                .unwrap();
-        let mut sent = || Ok(());
-        let result = wire.request("rq_deadline_test", "surface.describe", json!({}), &mut sent);
-        assert!(matches!(result, Err(WireFailure::AfterSend { .. })));
-        assert!(
-            started.elapsed() < timeout + Duration::from_millis(180),
-            "operation exceeded its absolute deadline: {:?}",
-            started.elapsed()
-        );
-        drop(wire);
-        assert!(server.join().unwrap(), "timed-out socket must be closed");
-    }
-
-    #[test]
-    fn websocket_handshake_obeys_the_connection_deadline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_millis(500));
-            stream
-                .set_read_timeout(Some(Duration::from_millis(500)))
-                .unwrap();
-            let mut bytes = [0; 64];
-            loop {
-                match stream.read(&mut bytes) {
-                    Ok(0) => return true,
-                    Ok(_) => continue,
-                    Err(_) => return false,
-                }
-            }
-        });
-        let timeout = Duration::from_millis(180);
-        let started = Instant::now();
-        let result =
-            WebSocketWire::connect_with_bounds(&format!("ws://{address}"), timeout, None, Some(65_536), &mut false);
-        assert!(result.is_err());
-        assert!(
-            started.elapsed() < timeout + Duration::from_millis(140),
-            "handshake exceeded its absolute deadline: {:?}",
-            started.elapsed()
-        );
-        assert!(
-            server.join().unwrap(),
-            "timed-out handshake socket must be closed"
-        );
     }
 }
-
-#[derive(Debug, PartialEq)]
-pub enum WireFailure {
-    BeforeSend { code: String },
-    AfterSend { code: String },
-}
-
-impl std::fmt::Display for WireFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::BeforeSend { code } => write!(formatter, "before_send:{code}"),
-            Self::AfterSend { code } => write!(formatter, "after_send:{code}"),
-        }
-    }
-}
-
-impl std::error::Error for WireFailure {}

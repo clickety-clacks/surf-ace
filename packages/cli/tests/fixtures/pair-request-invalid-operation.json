@@ -1,1 +1,0 @@
-{"error":{"code":"invalid_operation","details":{"requestId":"rq_fixture_invalid_operation","surfaceId":"sf_87464578d919"},"message":"Pair request cannot be completed for this input"},"id":"rq_fixture_invalid_operation","ok":false,"op":"pair.request","sentAt":1787683966073,"type":"response","v":1}
