@@ -80,7 +80,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            iproute2 libpq-dev postgresql-16 postgresql-client-16 xauth xvfb
+            iproute2 libpq-dev postgresql-16 postgresql-client-16 xauth xdotool xvfb
           echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Install both candidates and verify in-place state preservation
         env:

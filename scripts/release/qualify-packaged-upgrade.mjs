@@ -174,6 +174,18 @@ async function recordDisplayProcesses(appPid, phase) {
   }
 }
 
+async function arrangeFreshLinuxDisplays() {
+  if (mac || desktops.length < 2) return;
+  const size = await capture("xdotool", ["getdisplaygeometry"]);
+  const [width, height] = size.split(/\s+/).map(Number);
+  const tile = Math.floor(width / desktops.length);
+  for (const [index, desktop] of desktops.entries()) {
+    const windows = await capture("xdotool", ["search", "--all", "--onlyvisible", "--pid", String(desktop.pid), "--name", "Surf Ace"]);
+    const [window] = windows.split("\n");
+    await run("xdotool", ["windowmove", window, String(index * tile), "0", "windowsize", window, String(tile), String(height)]);
+  }
+}
+
 async function snapshot(context, directory) {
   const windows = [];
   for (const window of directory.windows.filter(({ online }) => online)) {
@@ -422,13 +434,17 @@ async function verifyPostUpgradeEdit(saved) {
   const pane = window.panes.find(({ history }) => history.length);
   const address = `${window.windowLabel}${pane.paneLabel}`;
   const file = evidence("post-upgrade.html");
-  await fs.writeFile(file, "<main>Surf Ace post-upgrade edit</main>");
-  const show = await complete(context, await cliJson(context, ["show", address, "--html", file]), ["displayed"]);
+  await fs.writeFile(file, '<main style="position:fixed;inset:0;background:#246bce">Surf Ace post-upgrade edit</main>');
+  const show = await complete(context, await cliJson(context, ["show", address, "--html", file]), ["loaded", "displayed"]);
   const history = await cliJson(context, ["history", address]);
   assert.notEqual(show.entryId, pane.entryId);
   assert.deepEqual(history.history.slice(0, -1), pane.history);
   assert.equal(history.history.at(-1).entryId, show.entryId);
-  await writeCanonicalJson(evidence("post-upgrade-edit.json"), { address, show, history });
+  const image = evidence("post-upgrade-edit.png");
+  const capture = await complete(context, await cliJson(context, ["capture", address, "--out", image]), ["displayed"]);
+  assert.equal(capture.entryId, show.entryId);
+  const pixelsObserved = pixels.inspectScreenshotPixels((await fs.readFile(image)).toString("base64"), ["246bce"]);
+  await writeCanonicalJson(evidence("post-upgrade-edit.json"), { address, show, history, capture, pixels: pixelsObserved });
 }
 
 async function packagedSmoke(packages) {
@@ -446,10 +462,10 @@ async function packagedSmoke(packages) {
     const window = directory.windows.find(({ online, panes }) => online && panes.length);
     const address = `${window.windowLabel}${window.panes[0].paneLabel}`;
     const before = await snapshot(context, directory);
-    const urlShow = await complete(context, await cliJson(context, ["show", address, targetUrl]), ["displayed"]);
+    const urlShow = await complete(context, await cliJson(context, ["show", address, targetUrl]), ["loaded", "displayed"]);
     const html = evidence("authored.html");
     await fs.writeFile(html, '<main style="background:#d93636;color:white">Surf Ace authored content</main>');
-    const authored = await complete(context, await cliJson(context, ["show", address, "--html", html]), ["displayed"]);
+    const authored = await complete(context, await cliJson(context, ["show", address, "--html", html]), ["loaded", "displayed"]);
     assert.notEqual(authored.entryId, urlShow.entryId, "distinct shows must have distinct entries");
     await complete(context, await cliJson(context, ["history", address, "back"]), ["committed", "displayed"]);
     const current = await cliJson(context, ["read", address]);
@@ -489,6 +505,7 @@ try {
   } else {
     const secondPackages = await unpackCandidate(second, path.join(scratch, "second"), mac);
     await waitForDisplays(context);
+    await arrangeFreshLinuxDisplays();
     await scenario("seed-first");
     const baseline = JSON.parse(await fs.readFile(evidence("seed/baseline.json"), "utf8"));
     assert.equal(baseline.fleetId, listening.fleetId, "scenario seed fleet");
@@ -526,6 +543,7 @@ try {
     assert.notEqual(fresh.fleetId, listening.fleetId, "fresh candidate must start its own fleet");
     await launchDesktops(secondPackages, freshState, "fresh-second", `ws://127.0.0.1:${fresh.port}/ws`, 2);
     await waitForDisplays(context);
+    await arrangeFreshLinuxDisplays();
     await scenario("fresh-second");
     const clean = JSON.parse(await fs.readFile(evidence("outbound-fresh-second/fresh.json"), "utf8"));
     assert.equal(clean.fleetId, fresh.fleetId, "fresh B evidence must come from its new fleet");
