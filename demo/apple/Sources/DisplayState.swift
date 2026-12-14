@@ -186,14 +186,25 @@ struct StateStore {
         root = URL.applicationSupportDirectory.appendingPathComponent("OutboundDisplay", isDirectory: true)
     }
 
-    struct LocalOwnership: Codable {
+    private struct OwnershipStamp: Codable {
         let enrollment: Enrollment
         let revision: Int
     }
 
+    private struct LocalOwnership: Codable {
+        let enrollment: Enrollment
+        let revision: Int
+        var previous: OwnershipStamp?
+
+        func revision(for enrollment: Enrollment) -> Int? {
+            if self.enrollment == enrollment { return revision }
+            return previous?.enrollment == enrollment ? previous?.revision : nil
+        }
+    }
+
     private var ownershipFile: URL { root.appendingPathComponent("local-ownership.json") }
 
-    func ownership() throws -> LocalOwnership? {
+    private func ownership() throws -> LocalOwnership? {
         do {
             return try JSONDecoder().decode(LocalOwnership.self, from: Data(contentsOf: ownershipFile))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -201,12 +212,30 @@ struct StateStore {
         }
     }
 
-    func reservePublication(_ value: LocalOwnership) throws {
-        let previous = try ownership()
-        if previous?.enrollment == value.enrollment, let revision = previous?.revision {
-            guard value.revision >= revision else { throw DemoError("Local inventory was rolled back") }
-            if value.revision == revision { return }
+    func ownershipRevision(for enrollment: Enrollment) throws -> Int? {
+        try ownership()?.revision(for: enrollment)
+    }
+
+    func recordEnrollment(_ enrollment: Enrollment, revision: Int, replacing current: Enrollment?) throws {
+        let existing = try ownership()
+        // A crash before display.json is replaced must still recognize the current enrollment.
+        let previous = current.flatMap { current in
+            existing?.revision(for: current).map { OwnershipStamp(enrollment: current, revision: $0) }
         }
+        try writeOwnership(LocalOwnership(enrollment: enrollment, revision: revision, previous: previous))
+    }
+
+    func reservePublication(_ enrollment: Enrollment, revision: Int) throws {
+        let existing = try ownership()
+        guard let ownedRevision = existing?.revision(for: enrollment) else {
+            throw DemoError("Local enrollment ownership is unavailable")
+        }
+        guard revision >= ownedRevision else { throw DemoError("Local inventory was rolled back") }
+        if existing?.enrollment == enrollment, existing?.revision == revision, existing?.previous == nil { return }
+        try writeOwnership(LocalOwnership(enrollment: enrollment, revision: revision))
+    }
+
+    private func writeOwnership(_ value: LocalOwnership) throws {
         try JSONEncoder().encode(value).write(to: ownershipFile, options: .atomic)
         var excluded = URLResourceValues()
         excluded.isExcludedFromBackup = true
