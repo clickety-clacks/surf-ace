@@ -11,7 +11,11 @@ Run against the demo fleet service. The CLI browses for
 `_surf-ace-demo._tcp.local.` and connects on `/ws`. Set
 `SURF_ACE_DEMO_URL` to the demo service's WebSocket URL to use a deployment
 hint. The CLI also remembers the last successful location and fleet ID.
-A fresh CLI with no usable location waits for the demo advertisement.
+When neither location reaches the expected fleet, the CLI browses for one
+Bonjour query round, including on a fresh invocation. If the round yields
+no usable service, the CLI reports `service_unavailable`. A later command
+browses again. An unresolved request can still be checked with `status`
+using the same state directory.
 
 Use `SURF_ACE_DEMO_STATE` to select the controller's state directory, or use
 the platform's local data directory under `surf-ace-demo`. Use separate
@@ -46,5 +50,15 @@ It drives separate CLI processes through real WebSocket connections to
 check label resolution, concurrent invocations, fragmented PDF upload,
 offline and failed receipts, capture completion, lost replies, killed
 callers, and status recovery after reassignment. It supports component
-verification. Service forwarding, Bonjour discovery, rendering and physical
-screen evidence are covered by the integrated demonstration.
+verification. Service forwarding, rendering and screen evidence are
+covered by the integrated demonstration.
+
+On an isolated Bonjour-capable network with no other demo advertisements,
+run the CLI discovery exercise:
+
+```sh
+cargo test --locked --test discovery -- --ignored --nocapture
+```
+
+It checks empty browse rounds with and without a remembered location, fresh
+discovery with a live advertisement, and fallback from an unreachable hint.

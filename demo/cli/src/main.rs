@@ -23,7 +23,8 @@ Usage:
   surf-ace status REQUEST_ID
 
 ADDRESS is a pane number (114) or full label (bg114).
-SURF_ACE_DEMO_URL supplies the fleet WebSocket URL when Bonjour is unavailable.
+SURF_ACE_DEMO_URL supplies a fleet WebSocket URL. If the hinted or saved
+location cannot connect, the CLI browses Bonjour for one discovery round.
 SURF_ACE_DEMO_STATE selects the directory for controller identity and requests.
 Without it, the platform's local data directory is used for surf-ace-demo.
 
