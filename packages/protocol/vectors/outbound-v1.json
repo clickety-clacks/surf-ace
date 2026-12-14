@@ -1,0 +1,843 @@
+[
+  [
+    {
+      "v": 1,
+      "type": "hello",
+      "id": "probe1",
+      "role": "agent",
+      "controllerId": "ctl-a",
+      "fleetId": null,
+      "build": {
+        "version": "1.0.0",
+        "commit": "49ee2747fe1d7f6c75d33725ca43399207b2d723",
+        "platform": "linux"
+      },
+      "capabilities": {
+        "actions": [],
+        "contentKinds": [],
+        "annotations": [
+          "consume"
+        ],
+        "binaryParts": true
+      }
+    },
+    {
+      "v": 1,
+      "type": "welcome",
+      "id": "probe1",
+      "fleetId": "F",
+      "sessionId": "S-probe",
+      "build": {
+        "version": "1.0.0",
+        "commit": "49ee2747fe1d7f6c75d33725ca43399207b2d723",
+        "platform": "linux"
+      },
+      "capabilities": {
+        "actions": [],
+        "contentKinds": [],
+        "annotations": [
+          "append",
+          "consume"
+        ],
+        "binaryParts": true
+      }
+    },
+    {
+      "v": 1,
+      "type": "hello",
+      "id": "join1",
+      "role": "display",
+      "installationId": null,
+      "fleetId": null,
+      "build": {
+        "version": "1.0.0",
+        "commit": "49ee2747fe1d7f6c75d33725ca43399207b2d723",
+        "platform": "ipados"
+      },
+      "capabilities": {
+        "actions": [
+          "show",
+          "split",
+          "open",
+          "close",
+          "inspect",
+          "capture",
+          "resize",
+          "rename",
+          "history",
+          "history.move",
+          "clear",
+          "read",
+          "annotations.remove"
+        ],
+        "contentKinds": [
+          "url",
+          "html",
+          "pdf",
+          "image",
+          "markdown"
+        ],
+        "annotations": [
+          "append"
+        ],
+        "binaryParts": true
+      }
+    },
+    {
+      "v": 1,
+      "type": "welcome",
+      "id": "join1",
+      "fleetId": "F",
+      "sessionId": "S1",
+      "installationId": "I1",
+      "highestRef": "0",
+      "build": {
+        "version": "1.0.0",
+        "commit": "49ee2747fe1d7f6c75d33725ca43399207b2d723",
+        "platform": "linux"
+      },
+      "capabilities": {
+        "actions": [],
+        "contentKinds": [],
+        "annotations": [
+          "append",
+          "consume"
+        ],
+        "binaryParts": true
+      }
+    },
+    {
+      "v": 1,
+      "type": "error",
+      "id": "join2",
+      "code": "fleet_mismatch",
+      "message": "The location belongs to a different fleet",
+      "details": {
+        "fleetId": "G"
+      }
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "announce",
+      "id": "a1",
+      "revision": 4,
+      "windows": [
+        {
+          "ref": "7",
+          "panes": [
+            {
+              "ref": "8",
+              "assignment": null
+            }
+          ],
+          "assignment": null
+        }
+      ],
+      "releases": []
+    },
+    {
+      "v": 1,
+      "type": "assign",
+      "id": "a1",
+      "revision": 4,
+      "windows": [
+        {
+          "ref": "7",
+          "windowId": "w13",
+          "windowLabel": "a",
+          "windowGeneration": 13,
+          "panes": [
+            {
+              "ref": "8",
+              "paneId": "p14",
+              "paneLabel": 1,
+              "paneGeneration": 14
+            }
+          ]
+        }
+      ],
+      "released": []
+    },
+    {
+      "v": 1,
+      "type": "confirm",
+      "id": "c1",
+      "revision": 4
+    },
+    {
+      "v": 1,
+      "type": "confirmed",
+      "id": "c1",
+      "revision": 4
+    },
+    {
+      "v": 1,
+      "type": "list",
+      "id": "l1"
+    },
+    {
+      "v": 1,
+      "type": "directory",
+      "id": "l1",
+      "fleetId": "F",
+      "revision": 17,
+      "windows": [
+        {
+          "installationId": "I1",
+          "online": true,
+          "windowId": "w13",
+          "windowLabel": "a",
+          "windowGeneration": 13,
+          "panes": [
+            {
+              "paneId": "p14",
+              "paneLabel": 1,
+              "paneGeneration": 14
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "announce",
+      "id": "a2",
+      "revision": 5,
+      "windows": [],
+      "releases": [
+        {
+          "ref": "7",
+          "assignment": {
+            "id": "w13",
+            "generation": 13
+          }
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "assign",
+      "id": "a2",
+      "revision": 5,
+      "windows": [],
+      "released": [
+        {
+          "ref": "7"
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "confirm",
+      "id": "c2",
+      "revision": 5
+    },
+    {
+      "v": 1,
+      "type": "confirmed",
+      "id": "c2",
+      "revision": 5
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "agent1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-a",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "show",
+      "args": {
+        "kind": "url",
+        "url": "https://example.com/card"
+      }
+    },
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "display1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-a",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "show",
+      "args": {
+        "kind": "url",
+        "url": "https://example.com/card"
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "agent1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-a",
+      "state": "pending"
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "display1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-a",
+      "state": "committed",
+      "entryId": "e8",
+      "contentRevision": 8
+    },
+    {
+      "v": 1,
+      "type": "status",
+      "id": "agent2",
+      "controllerId": "ctl-a",
+      "requestId": "rq-a",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "agent2",
+      "controllerId": "ctl-a",
+      "requestId": "rq-a",
+      "state": "displayed",
+      "entryId": "e8",
+      "contentRevision": 8,
+      "presentationRevision": 12
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "transfer.ready",
+      "transferId": "00000000-0000-4000-8000-000000000001",
+      "nextOffset": "0",
+      "bytes": "3"
+    },
+    {
+      "v": 1,
+      "type": "transfer.complete",
+      "transferId": "00000000-0000-4000-8000-000000000001",
+      "byteLength": "3"
+    },
+    {
+      "v": 1,
+      "type": "transfer.abort",
+      "transferId": "00000000-0000-4000-8000-000000000001",
+      "code": "transfer_interrupted",
+      "message": "Connection ended before the complete file"
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "result",
+      "id": "cap-status",
+      "controllerId": "ctl-a",
+      "requestId": "cap-1",
+      "state": "displayed",
+      "entryId": "e8",
+      "presentationRevision": 12,
+      "width": 1,
+      "height": 1,
+      "viewport": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1,
+        "scale": 1,
+        "scrollOffset": {
+          "x": 0,
+          "y": 0
+        }
+      },
+      "png": {
+        "transferId": "00000000-0000-4000-8000-000000000003",
+        "byteLength": "70",
+        "mediaType": "image/png",
+        "sha256": "ca9cf2a6ea27541264c4fc55257fd9ebb835f204d73e66bda409d02a7c4474e9"
+      }
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "announce",
+      "id": "offline1",
+      "revision": 6,
+      "windows": [],
+      "releases": [
+        {
+          "ref": "9",
+          "assignment": null
+        },
+        {
+          "ref": "10",
+          "assignment": null
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "assign",
+      "id": "offline1",
+      "revision": 6,
+      "windows": [],
+      "released": [
+        {
+          "ref": "9"
+        },
+        {
+          "ref": "10"
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "confirm",
+      "id": "offline-confirm",
+      "revision": 6
+    },
+    {
+      "v": 1,
+      "type": "confirmed",
+      "id": "offline-confirm",
+      "revision": 6
+    },
+    {
+      "v": 1,
+      "type": "annotation.append",
+      "id": "ann1",
+      "record": {
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "entryId": "e8",
+        "sourceSequence": "1",
+        "sourceEventId": "stroke-frame-1",
+        "kind": "frame_commit",
+        "frame": {
+          "frameId": "frame-1",
+          "contextKey": "ctx-1",
+          "openedAt": 1797200000000,
+          "updatedAt": 1797200000100,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 1,
+            "height": 1,
+            "scale": 1,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          "strokes": [
+            {
+              "strokeId": "ink-1",
+              "points": [
+                {
+                  "x": 0.25,
+                  "y": 0.5,
+                  "pressure": 0.6
+                }
+              ],
+              "bbox": {
+                "x": 0.25,
+                "y": 0.5,
+                "width": 0,
+                "height": 0
+              },
+              "startedAt": 1797200000000,
+              "endedAt": 1797200000100
+            }
+          ],
+          "image": {
+            "transferId": "00000000-0000-4000-8000-000000000002",
+            "byteLength": "70",
+            "mediaType": "image/png",
+            "sha256": "ca9cf2a6ea27541264c4fc55257fd9ebb835f204d73e66bda409d02a7c4474e9"
+          }
+        },
+        "source": {
+          "windowRef": "9",
+          "paneRef": "10",
+          "windowAssignment": null,
+          "paneAssignment": null
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "annotation.appended",
+      "id": "ann1",
+      "sourceId": "journal-source-9",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      },
+      "duplicate": false,
+      "committedAt": "2026-12-14T20:00:00Z"
+    },
+    {
+      "v": 1,
+      "type": "annotation.append",
+      "id": "ann1-retry",
+      "record": {
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "entryId": "e8",
+        "sourceSequence": "1",
+        "sourceEventId": "stroke-frame-1",
+        "kind": "frame_commit",
+        "frame": {
+          "frameId": "frame-1",
+          "contextKey": "ctx-1",
+          "openedAt": 1797200000000,
+          "updatedAt": 1797200000100,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 1,
+            "height": 1,
+            "scale": 1,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          "strokes": [
+            {
+              "strokeId": "ink-1",
+              "points": [
+                {
+                  "x": 0.25,
+                  "y": 0.5,
+                  "pressure": 0.6
+                }
+              ],
+              "bbox": {
+                "x": 0.25,
+                "y": 0.5,
+                "width": 0,
+                "height": 0
+              },
+              "startedAt": 1797200000000,
+              "endedAt": 1797200000100
+            }
+          ],
+          "image": {
+            "transferId": "00000000-0000-4000-8000-000000000004",
+            "byteLength": "70",
+            "mediaType": "image/png",
+            "sha256": "ca9cf2a6ea27541264c4fc55257fd9ebb835f204d73e66bda409d02a7c4474e9"
+          }
+        },
+        "source": {
+          "windowRef": "9",
+          "paneRef": "10",
+          "windowAssignment": null,
+          "paneAssignment": null
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "annotation.appended",
+      "id": "ann1-retry",
+      "sourceId": "journal-source-9",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      },
+      "duplicate": true,
+      "committedAt": "2026-12-14T20:00:00Z"
+    },
+    {
+      "v": 1,
+      "type": "annotation.watch",
+      "id": "watch1",
+      "consumerId": "reader-a"
+    },
+    {
+      "v": 1,
+      "type": "annotation.watching",
+      "id": "watch1",
+      "consumerId": "reader-a",
+      "leaseId": "lease-a1",
+      "ackCursor": null,
+      "initialFromCursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      },
+      "availableFromCursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      },
+      "headCursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      },
+      "historyCompleteSinceStart": true
+    },
+    {
+      "v": 1,
+      "type": "annotation.record",
+      "eventId": "annotation-event-1",
+      "consumerId": "reader-a",
+      "leaseId": "lease-a1",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      },
+      "installationId": "I1",
+      "record": {
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "entryId": "e8",
+        "sourceSequence": "1",
+        "sourceEventId": "stroke-frame-1",
+        "kind": "frame_commit",
+        "frame": {
+          "frameId": "frame-1",
+          "contextKey": "ctx-1",
+          "openedAt": 1797200000000,
+          "updatedAt": 1797200000100,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 1,
+            "height": 1,
+            "scale": 1,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          },
+          "strokes": [
+            {
+              "strokeId": "ink-1",
+              "points": [
+                {
+                  "x": 0.25,
+                  "y": 0.5,
+                  "pressure": 0.6
+                }
+              ],
+              "bbox": {
+                "x": 0.25,
+                "y": 0.5,
+                "width": 0,
+                "height": 0
+              },
+              "startedAt": 1797200000000,
+              "endedAt": 1797200000100
+            }
+          ],
+          "image": {
+            "transferId": "00000000-0000-4000-8000-000000000005",
+            "byteLength": "70",
+            "mediaType": "image/png",
+            "sha256": "ca9cf2a6ea27541264c4fc55257fd9ebb835f204d73e66bda409d02a7c4474e9"
+          }
+        },
+        "source": {
+          "sourceId": "journal-source-9",
+          "windowId": null,
+          "paneId": null
+        }
+      },
+      "committedAt": "2026-12-14T20:00:00Z"
+    },
+    {
+      "v": 1,
+      "type": "annotation.ack",
+      "id": "ack1",
+      "consumerId": "reader-a",
+      "leaseId": "lease-a1",
+      "throughCursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      }
+    },
+    {
+      "v": 1,
+      "type": "annotation.acked",
+      "id": "ack1",
+      "consumerId": "reader-a",
+      "ackCursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "1"
+      }
+    },
+    {
+      "v": 1,
+      "type": "annotation.resume",
+      "id": "resume1",
+      "consumerId": "reader-b"
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "native1",
+      "controllerId": "ctl-a",
+      "requestId": "native-list",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "native.list",
+      "args": {}
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "native1",
+      "controllerId": "ctl-a",
+      "requestId": "native-list",
+      "state": "committed",
+      "targets": [
+        {
+          "appId": "org.example.Editor",
+          "kind": "native_app",
+          "launchModes": [
+            "new_instance"
+          ]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "native2",
+      "controllerId": "ctl-b",
+      "requestId": "native-status",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "native.status",
+      "args": {
+        "targetId": "registered-target"
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "native2",
+      "controllerId": "ctl-b",
+      "requestId": "native-status",
+      "state": "committed",
+      "targetId": "registered-target",
+      "targetEpoch": 2,
+      "registrationState": "before_attach"
+    },
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "native3",
+      "controllerId": "ctl-b",
+      "requestId": "native-apply",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "target.apply",
+      "args": {
+        "targetId": "registered-target",
+        "targetEpoch": 2,
+        "restoreReason": "initial_apply"
+      }
+    }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "annotation.append",
+      "id": "source-gap-append",
+      "record": {
+        "kind": "source_gap",
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "sourceSequence": "4",
+        "sourceEventId": "source-gap-1",
+        "source": {
+          "windowRef": "9",
+          "windowAssignment": null
+        },
+        "lostFromSequence": "2",
+        "lostThroughSequence": "3",
+        "reason": "source_retention_overflow"
+      }
+    },
+    {
+      "v": 1,
+      "type": "annotation.appended",
+      "id": "source-gap-append",
+      "sourceId": "journal-source-9",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "2"
+      },
+      "duplicate": false,
+      "committedAt": "2026-12-14T20:00:05Z"
+    },
+    {
+      "v": 1,
+      "type": "annotation.record",
+      "eventId": "annotation-event-2",
+      "consumerId": "reader-a",
+      "leaseId": "lease-a1",
+      "cursor": {
+        "epoch": "11111111111111111111111111111111",
+        "sequence": "2"
+      },
+      "installationId": "I1",
+      "record": {
+        "kind": "source_gap",
+        "sourceEpoch": "0123456789abcdef0123456789abcdef",
+        "sourceSequence": "4",
+        "sourceEventId": "source-gap-1",
+        "source": {
+          "sourceId": "journal-source-9",
+          "windowId": null,
+          "paneId": null
+        },
+        "lostFromSequence": "2",
+        "lostThroughSequence": "3",
+        "reason": "source_retention_overflow"
+      },
+      "committedAt": "2026-12-14T20:00:05Z"
+    }
+  ]
+]

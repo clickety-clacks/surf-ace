@@ -10,6 +10,7 @@ const send = WebSocket.prototype.send;
 const enrollments = new WeakMap();
 const fragments = new WeakMap();
 let request;
+let ack;
 
 function decode(data) {
   try {
@@ -26,8 +27,32 @@ function trace(fields) {
 
 function wire(socket, direction, message) {
   const enrollment = enrollments.get(socket);
-  if (enrollment) {
+  if (enrollment?.installationId) {
     trace({ type: 'wireTrace', direction, ...enrollment, message });
+  }
+}
+
+function transferPart(socket, direction, data) {
+  const session = enrollments.get(socket);
+  if (!session || !(data instanceof Uint8Array) || data.byteLength < 24) return;
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  trace({
+    type: 'transferTrace', direction, ...session, phase: 'part',
+    uuidHex: bytes.subarray(0, 16).toString('hex'), offset: bytes.readBigUInt64BE(16).toString(),
+    payloadBytes: bytes.byteLength - 24,
+  });
+}
+
+function control(socket, direction, message) {
+  const session = enrollments.get(socket);
+  if (!session || !message) return;
+  if (message.type === 'transfer.ready' || message.type === 'transfer.complete' ||
+      message.type === 'transfer.abort') {
+    trace({ type: 'transferTrace', direction, ...session, phase: message.type, message });
+  } else if (message.type === 'list' || message.type === 'directory' ||
+             message.type === 'invoke' || message.type === 'status' || message.type === 'result') {
+    trace({ type: 'controlTrace', direction, ...session, exchangeId: message.id,
+            operation: message.type, action: message.action, requestId: message.requestId });
   }
 }
 
@@ -38,9 +63,28 @@ function hold(message) {
   });
 }
 
+function loseAck(socket, message) {
+  trace({
+    type: 'ackFault', boundary, ...enrollments.get(socket),
+    exchangeId: message.id, consumerId: ack.message.consumerId, leaseId: ack.message.leaseId,
+    cursor: boundary === 'before-consumer-ack' ? ack.message.throughCursor : message.ackCursor,
+  });
+  socket.terminate();
+}
+
 WebSocket.prototype.emit = function (event, data, binary) {
+  if (event === 'message' && binary) transferPart(this, 'received', data);
   if (event === 'message' && !binary) {
     const message = decode(data);
+    control(this, 'received', message);
+    if (!ack && message?.type === 'annotation.ack' && message.consumerId === marker &&
+        (boundary === 'before-consumer-ack' || boundary === 'after-consumer-ack')) {
+      ack = { socket: this, message };
+      if (boundary === 'before-consumer-ack') {
+        loseAck(this, message);
+        return true;
+      }
+    }
     if (message?.type === 'announce') {
       wire(this, 'received', { type: 'announce', id: message.id, revision: message.revision,
                               releases: message.releases });
@@ -59,6 +103,10 @@ WebSocket.prototype.emit = function (event, data, binary) {
 };
 
 WebSocket.prototype.send = function (data, options) {
+  if (options?.binary ?? typeof data !== 'string') {
+    transferPart(this, 'sent', data);
+    return send.apply(this, arguments);
+  }
   const parts = fragments.get(this);
   if (options?.fin === false) {
     if (parts) parts.push(data);
@@ -67,10 +115,18 @@ WebSocket.prototype.send = function (data, options) {
   }
   if (parts) fragments.delete(this);
   const message = decode(parts ? Buffer.concat([...parts, data]) : data);
-  if (message?.type === 'welcome' && message.installationId) {
-    enrollments.set(this, { fleetId: message.fleetId, installationId: message.installationId });
+  if (message?.type === 'welcome') {
+    enrollments.set(this, {
+      fleetId: message.fleetId, sessionId: message.sessionId, installationId: message.installationId,
+    });
   }
   if (message?.type === 'assign') wire(this, 'sent', message);
+  control(this, 'sent', message);
+  if (boundary === 'after-consumer-ack' && ack && this === ack.socket &&
+      message?.type === 'annotation.acked' && message.id === ack.message.id) {
+    loseAck(this, message);
+    return;
+  }
   if (boundary && !request && message?.type === 'invoke' && message.action === 'show' &&
       message.args?.url === marker) {
     request = { ...message, socket: this };
