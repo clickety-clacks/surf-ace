@@ -221,7 +221,10 @@ export class ApplianceBridge {
     const binding = pane.nativeBinding ??
       snapshot.materialization.panes.find(({ id }) => String(id) === pane.paneRef)?.binding_id;
     if (binding) return { entry_id: pane.entryId, native_launch_token: binding };
-    if (pane.rendererFrame) return { entry_id: pane.entryId, renderer_frame: pane.rendererFrame };
+    if (pane.rendererFrame) {
+      const { frameId, pixelSha256, width, height } = pane.rendererFrame;
+      return { entry_id: pane.entryId, renderer_frame: { frameId, pixelSha256, width, height } };
+    }
     return undefined;
   }
 

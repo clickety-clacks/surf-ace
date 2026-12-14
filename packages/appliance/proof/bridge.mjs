@@ -48,7 +48,7 @@ function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut, conte
     },
     panes: [{
       paneRef: "8", entryId, viewport: content,
-      rendererFrame: { frameId: entryId + "-frame", pixelSha256, width, height },
+      rendererFrame: { frameId: entryId + "-frame", pixelSha256, width, height, revision: 1 },
     }],
     selected: poppedOut ? { paneId: 8, paneLineageId: "8", content, overlay: content } : null,
     overlays: [],
