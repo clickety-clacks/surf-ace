@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run only on a disposable test target with PostgreSQL's client and server binaries available.
 pg_bin="$(pg_config --bindir)"
-pg_scratch="$(mktemp -d /tmp/sapg.XXXXXX)"
+pg_scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sapg.XXXXXX")"
 cleanup() {
   for cluster in witness primary; do
     if [[ -f "$pg_scratch/$cluster/postmaster.pid" ]]; then

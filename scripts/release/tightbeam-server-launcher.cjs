@@ -41,7 +41,7 @@ async function main(argv) {
     } catch {
       return;
     }
-    if (message?.event !== "listening") return;
+    if (message?.type !== "listening") return;
     notified = true;
     notify("/usr/bin/systemd-notify", ["--ready"]).catch(() => {
       process.stderr.write('{"event":"systemd_ready_notification_failed"}\n');

@@ -3,6 +3,11 @@ name: Qualify packaged Surf Ace upgrade
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Platform to qualify with the packaged pair
+        required: true
+        type: choice
+        options: [linux, macos]
       first_commit:
         description: First complete redesign candidate commit
         required: true
@@ -41,8 +46,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  macos-install-and-upgrade:
-    runs-on: macos-15
+  install-and-upgrade:
+    runs-on: ${{ inputs.platform == 'linux' && 'ubuntu-24.04' || 'macos-15' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -64,11 +69,19 @@ jobs:
           run-id: ${{ inputs.second_run }}
           name: ${{ inputs.second_artifact }}
           path: candidates/second
-      - name: Prepare isolated PostgreSQL tooling
+      - name: Prepare isolated macOS PostgreSQL tooling
+        if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
           brew install postgresql@16
           echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+      - name: Prepare isolated Linux display and PostgreSQL tooling
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            iproute2 libpq-dev postgresql-16 postgresql-client-16 xauth xvfb
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
       - name: Install both candidates and verify in-place state preservation
         env:
           FIRST_COMMIT: ${{ inputs.first_commit }}
@@ -80,7 +93,9 @@ jobs:
           first=(candidates/first/surf-ace-*-manifest.json)
           second=(candidates/second/surf-ace-*-manifest.json)
           [[ "${#first[@]}" = 1 && "${#second[@]}" = 1 ]]
-          bash scripts/release/with-qualification-postgres.sh \
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a); fi
+          bash scripts/release/with-qualification-postgres.sh "${display[@]}" \
             node scripts/release/qualify-packaged-upgrade.mjs \
             --first-manifest "${first[0]}" --first-commit "$FIRST_COMMIT" \
             --second-manifest "${second[0]}" --second-commit "$SECOND_COMMIT" \
@@ -89,5 +104,5 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: macos-packaged-upgrade
+          name: ${{ inputs.platform }}-packaged-upgrade
           path: packaged-upgrade-evidence/

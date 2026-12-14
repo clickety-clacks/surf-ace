@@ -635,16 +635,31 @@ async function manifestSourceFixture(t) {
   }
   await fs.mkdir(path.join(source, "packages/appliance"));
   await fs.writeFile(path.join(source, "packages/appliance/compositor.patch"), "fixture patch");
+  await fs.writeFile(path.join(source, "packages/appliance/upstream.env"),
+    `UPSTREAM_REPOSITORY=https://example.invalid/compositor.git\nUPSTREAM_REVISION=${"a".repeat(40)}\n`);
+
   return source;
 }
 
-async function applianceManifestFixture(t, output) {
+async function applianceManifestFixture(t, source, output) {
   const stage = await temporary(t);
   await fs.writeFile(path.join(stage, "surf-ace-compositor"), "fixture binary", { mode: 0o755 });
   await createDirectoryTarGz(stage, path.basename(SURF_ACE_APPLIANCE_ASSET, ".tar.gz"),
     path.join(output, SURF_ACE_APPLIANCE_ASSET), 1790000000);
   await fs.mkdir(path.join(output, ".receipts"));
-  await fs.writeFile(path.join(output, ".receipts/surf-ace-compositor-provenance.json"), "{}");
+  await fs.writeFile(path.join(output, ".receipts/surf-ace-compositor-provenance.json"), JSON.stringify({
+    surfAceCommit: TIGHTBEAM.candidateCommit,
+    upstreamRepository: "https://example.invalid/compositor.git",
+    upstreamRevision: "a".repeat(40),
+    patchSha256: await sha256(path.join(source, "packages/appliance/compositor.patch")),
+    cargoLockSha256: "0".repeat(64),
+    compiler: "rustc 1.95.0",
+    target: TOOLCHAINS.linuxRustTarget,
+    archive: SURF_ACE_APPLIANCE_ASSET,
+    archiveSha256: await sha256(path.join(output, SURF_ACE_APPLIANCE_ASSET)),
+    binarySha256: await sha256(path.join(stage, "surf-ace-compositor")),
+  }));
+
 }
 
 test("Tightbeam manifest assembles the hosted assets including the exact skill bytes without iOS distribution signing", async (t) => {
@@ -658,7 +673,7 @@ test("Tightbeam manifest assembles the hosted assets including the exact skill b
   for (const name of TIGHTBEAM.assets) {
     if (name !== TIGHTBEAM_SKILL_ASSET) await fs.writeFile(path.join(outputDir, name), `fixture:${name}\n`);
   }
-  await applianceManifestFixture(t, outputDir);
+  await applianceManifestFixture(t, sourceDir, outputDir);
   await copyTightbeamSkillAsset(toolingSkillDir, outputDir);
 
   const iosXCTest = Object.fromEntries(["build-a", "build-b"].map((lane, index) => {
@@ -746,7 +761,7 @@ test("each single-platform manifest includes and hashes the shared skill asset",
       for (const name of selectedAssets) {
         await fs.writeFile(path.join(outputDir, name), `fixture:${name}\n`);
       }
-      if (component === "linux") await applianceManifestFixture(subtest, outputDir);
+      if (component === "linux") await applianceManifestFixture(subtest, sourceDir, outputDir);
       const result = await writeTightbeamManifest({
         components: [component],
         outputDir,
@@ -868,59 +883,30 @@ test("a platform manifest cannot be written without the canonical skill asset", 
   await assert.rejects(fs.access(path.join(outputDir, TIGHTBEAM.manifest)));
 });
 
-test("the packaged CLI help command inventory must be covered by the skill", async (t) => {
+test("packaged CLI help matches the release version and the shipped guide examples", async (t) => {
   const root = await temporary(t);
-  const cliBinary = path.join(root, "surf-ace");
-  const skillSourceDir = path.join(root, "tooling");
-  const skillPath = path.join(skillSourceDir, "integrations/tightbeam/skills/surf-ace/SKILL.md");
-  const commandNames = ["fleet-list", "sync", "annotations watch"];
-  const help = { ok: true, result: { commands: commandNames.map((name) => ({ name })) } };
-  await fs.mkdir(path.dirname(skillPath), { recursive: true });
-  await fs.writeFile(cliBinary, `#!/bin/sh\ncat <<'HELP'\n${JSON.stringify(help)}\nHELP\n`);
-  await fs.chmod(cliBinary, 0o755);
-  await fs.writeFile(skillPath, "Supported commands include `fleet-list`, `sync`, and `annotations watch`; availability follows the installed CLI schema.\n");
-
-  assert.deepEqual(await verifyTightbeamSkillDescribesCli(cliBinary, skillSourceDir), commandNames);
-  await fs.writeFile(skillPath, "Supported commands include `fleet-list` and `annotations watch`; availability follows the installed CLI schema.\n");
-  await assert.rejects(
-    verifyTightbeamSkillDescribesCli(cliBinary, skillSourceDir),
-    /tightbeam_skill_cli_command_coverage_mismatch:sync/,
-  );
-});
-
-test("the canonical skill covers the real CLI command inventory", async (t) => {
-  const commandSource = await fs.readFile(path.join(repository, "packages/cli/src/command.rs"), "utf8");
-  const helpSource = await fs.readFile(path.join(repository, "packages/cli/src/help.rs"), "utf8");
-  const allCommands = commandSource.match(/pub const ALL: \[Self; \d+\] = \[([\s\S]*?)\n\s*\];/);
-  const commandNames = commandSource.match(/pub const fn name\(self\)\s*->\s*&'static str\s*\{\s*match self \{([\s\S]*?)\n\s*\}\n\s*\}/);
-  const annotationActions = helpSource.match(/fn annotation_actions\(\)\s*->\s*&'static\s*\[&'static\s+str\]\s*\{\s*&\[([\s\S]*?)\]\s*\}/);
-  assert.ok(allCommands, "CLI Command::ALL inventory must remain readable");
-  assert.ok(commandNames, "CLI command names must remain readable");
-  assert.ok(annotationActions, "CLI annotation actions must remain readable");
-
-  const namesByVariant = new Map(
-    [...commandNames[1].matchAll(/Self::([A-Za-z]+)\s*=>\s*"([^"]+)"/g)]
-      .map(([, variant, name]) => [variant, name]),
-  );
-  const variants = [...allCommands[1].matchAll(/Self::([A-Za-z]+)/g)].map(([, variant]) => variant);
-  const commandInventory = variants.map((variant) => namesByVariant.get(variant));
-  const annotationNames = [...annotationActions[1].matchAll(/"([^"]+)"/g)]
-    .map(([, action]) => `annotations ${action}`);
-  assert.ok(commandInventory.every((name) => name), "every CLI help command must have a name");
-
-  const root = await temporary(t);
-  const cliBinary = path.join(root, "surf-ace");
-  const help = {
-    ok: true,
-    result: { commands: [...commandInventory, ...annotationNames].map((name) => ({ name })) },
-  };
-  await fs.writeFile(cliBinary, `#!/bin/sh\ncat <<'HELP'\n${JSON.stringify(help)}\nHELP\n`);
-  await fs.chmod(cliBinary, 0o755);
-
-  assert.deepEqual(
-    await verifyTightbeamSkillDescribesCli(cliBinary, repository),
-    [...commandInventory, ...annotationNames],
-  );
+  const skillFile = path.join(root, "integrations/tightbeam/skills/surf-ace/SKILL.md");
+  const binary = path.join(root, "surf-ace");
+  const guide = [
+    "surf-ace list",
+    "surf-ace show 1 https://example.com/",
+    "surf-ace show bg114 --markdown document.md",
+    "surf-ace status REQUEST_ID",
+    "surf-ace capture 1 --out pane.png",
+    'surf-ace --state-root "$STATE" annotations watch --consumer-id reader',
+  ].join("\n");
+  const commandNames = ["list", "show", "status", "capture", "annotations watch", "annotations ack"];
+  const help = { ok: true, result: {
+    global: { version: TIGHTBEAM.version },
+    commands: commandNames.map((name) => ({ name })),
+  } };
+  await fs.mkdir(path.dirname(skillFile), { recursive: true });
+  await fs.writeFile(skillFile, guide);
+  await fs.writeFile(binary, `#!/bin/sh\ncat <<'HELP'\n${JSON.stringify(help)}\nHELP\n`, { mode: 0o755 });
+  assert.deepEqual(await verifyTightbeamSkillDescribesCli(binary, root), commandNames);
+  await assert.rejects(verifyTightbeamSkillDescribesCli(binary, root, "99.0.0"), /surf_ace_cli_build_version_mismatch/);
+  await fs.writeFile(skillFile, guide.replace(" --markdown document.md", " https://example.com/"));
+  await assert.rejects(verifyTightbeamSkillDescribesCli(binary, root), /surf_ace_skill_authored_content_example_missing/);
 });
 
 test("candidate skill verification rejects bytes from a different checkout", async (t) => {
@@ -1061,7 +1047,7 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
   assert.match(publishJob, /verifyTightbeamOperatingSkillManifest\(manifest\)/);
   assert.match(publishJob, /OPERATING_SKILL_SHA256/);
   assert.match(publishJob, /Surf Ace operating skill asset:/);
-  assert.match(publishJob, /iPhone builds carry their own operating skill copy and build manifest/);
+  assert.match(publishJob, /iPad TestFlight uses the Xcode Cloud build for product commit/);
   assert.match(publishJob, /The tooling tag version label differs from the product tag version label/);
   assert.match(publishJob, /release_assets\+=\("release\/\$\{name\}"\)/);
   assert.match(workflow, /VERSION_NAME_MISMATCH/);

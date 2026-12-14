@@ -93,7 +93,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends \
-            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config jq
       - name: Run the Linux CLI product tests
         run: cargo test --manifest-path source/packages/cli/Cargo.toml --locked
       - name: Build Linux packages for qualification

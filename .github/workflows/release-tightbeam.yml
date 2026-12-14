@@ -143,7 +143,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends \
-            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config jq
       - name: Install checksum-pinned Node and pnpm
         run: |
           set -euo pipefail
@@ -237,6 +237,7 @@ jobs:
         run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling" "${GITHUB_WORKSPACE}/build"
 
   build-macos:
+    if: ${{ !inputs.run_linux_smoke_only }}
     needs: guard
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
@@ -577,7 +578,7 @@ jobs:
   test-ios:
     name: iOS XCTest (${{ matrix.lane }})
     needs: guard
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
+    if: ${{ !inputs.run_linux_smoke_only && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
@@ -675,7 +676,7 @@ jobs:
             exit "$tee_exit_code"
           fi
       - name: Verify checked-out source and tooling remain unchanged
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         run: |
           set -euo pipefail
           cd "$IOS_JOB_PATH"
@@ -686,7 +687,7 @@ jobs:
           git -C source diff --exit-code HEAD -- .
           git -C source diff --cached --exit-code HEAD -- .
       - name: Retain iOS XCTest evidence
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: surf-ace-ios-xctest-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.lane }}
@@ -695,7 +696,7 @@ jobs:
           include-hidden-files: true
           retention-days: 30
       - name: Delete the job simulator
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         run: |
           set -euo pipefail
           if [[ -s "$IOS_JOB_PATH/simulator-id.txt" ]]; then
@@ -704,11 +705,11 @@ jobs:
             xcrun simctl delete "$simulator_id"
           fi
       - name: Remove job-owned paths
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         run: rm -rf -- "$GITHUB_WORKSPACE/$IOS_JOB_PATH" "$IOS_EVIDENCE_DIR"
 
   summarize-ios-tests:
-    if: ${{ always() && needs.guard.result == 'success' }}
+    if: ${{ !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
     needs: [guard, test-ios]
     outputs:
       state: ${{ steps.summarize.outputs.state }}
@@ -727,7 +728,7 @@ jobs:
           path: ios-test-evidence
       - name: Report both required iOS XCTest outcomes
         id: summarize
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         shell: bash
         env:
           EVIDENCE_DIR: ${{ github.workspace }}/ios-test-evidence
@@ -778,7 +779,7 @@ jobs:
           printf 'provenance=%s\nstate=%s\n' "$provenance" "$state" >> "$GITHUB_OUTPUT"
 
   retain-macos-job-logs:
-    if: always()
+    if: ${{ always() && !inputs.run_linux_smoke_only }}
     needs: [build-macos]
     continue-on-error: true
     permissions:
@@ -912,7 +913,7 @@ jobs:
           PY
       - name: Retain macOS job logs and size/SHA manifest
         id: retain-macos-logs
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ${{ env.JOB_LOG_ARTIFACT }}
@@ -921,7 +922,7 @@ jobs:
           include-hidden-files: true
           retention-days: 30
       - name: Report optional macOS job-log evidence gaps
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
           DOWNLOAD_OUTCOME: ${{ steps.download-macos-logs.outcome }}
           VERIFY_OUTCOME: ${{ steps.verify-macos-logs.outcome }}
@@ -942,7 +943,7 @@ jobs:
     env:
       PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
       BUILD_RESULT: ${{ needs.build-linux.result }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable tooling
         if: needs.build-linux.result == 'success'
@@ -1010,14 +1011,14 @@ jobs:
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
   compare-macos:
-    if: ${{ always() && needs.guard.result == 'success' }}
+    if: ${{ !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
     needs: [build-linux, build-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
       PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
       BUILD_RESULT: ${{ needs.build-macos.result }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable tooling
         if: needs.build-macos.result == 'success'
@@ -1075,7 +1076,7 @@ jobs:
           done
       - name: Report macOS comparison gate
         id: finalize
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
           BUILD_RESULT: ${{ needs.build-macos.result }}
           LINUX_BUILD_RESULT: ${{ needs.build-linux.result }}
@@ -1103,14 +1104,14 @@ jobs:
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
   compare-all-assets:
-    if: always()
+    if: ${{ always() && !inputs.run_linux_smoke_only }}
     needs: [build-linux, build-macos, guard]
     continue-on-error: true
     outputs:
       state: ${{ steps.report.outputs.state }}
     env:
       PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable tooling
         if: ${{ needs.build-linux.result == 'success' && needs.build-macos.result == 'success' }}
@@ -1158,7 +1159,7 @@ jobs:
             > all-asset-comparison.json
       - name: Report all-asset comparison warning
         id: report
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
           BUILD_LINUX_RESULT: ${{ needs.build-linux.result }}
           BUILD_MACOS_RESULT: ${{ needs.build-macos.result }}
@@ -1184,7 +1185,7 @@ jobs:
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
       PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable tooling
         id: checkout-tooling
@@ -1266,13 +1267,13 @@ jobs:
 
   assemble-macos:
     needs: [compare-macos, guard]
-    if: ${{ needs.guard.result == 'success' && needs.compare-macos.outputs.gate_state == 'passed' }}
+    if: ${{ !inputs.run_linux_smoke_only && needs.guard.result == 'success' && needs.compare-macos.outputs.gate_state == 'passed' }}
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
       PRODUCT_VERSION: ${{ needs.guard.outputs.product_version }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable tooling
         id: checkout-tooling
@@ -1325,7 +1326,7 @@ jobs:
           retention-days: 30
       - name: Report macOS candidate eligibility
         id: finalize
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
           TOOLING_OUTCOME: ${{ steps.checkout-tooling.outcome }}
           SOURCE_OUTCOME: ${{ steps.checkout-source.outcome }}
@@ -1390,7 +1391,7 @@ jobs:
           node tooling/scripts/release/write-smoke-receipt.mjs \
             --channel tightbeam-linux \
             --manifest "build/release/tightbeam/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "build/release/tightbeam/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,build/release/tightbeam/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,build/release/tightbeam/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip,build/release/tightbeam/surf-ace-compositor-v${PRODUCT_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            --files "build/release/tightbeam/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,build/release/tightbeam/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,build/release/tightbeam/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
             --output linux-smoke-receipt.json
       - name: Retain Linux smoke result and receipt
         id: retain-linux-smoke
@@ -1443,7 +1444,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   smoke-macos:
-    if: ${{ inputs.run_smoke && needs.assemble-macos.outputs.gate_state == 'passed' && needs.assemble-linux.outputs.gate_state == 'passed' }}
+    if: ${{ !inputs.run_linux_smoke_only && inputs.run_smoke && needs.assemble-macos.outputs.gate_state == 'passed' && needs.assemble-linux.outputs.gate_state == 'passed' }}
     needs: [assemble-linux, assemble-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1509,7 +1510,7 @@ jobs:
             --output macos-smoke-receipt.json
       - name: Retain macOS smoke result and receipt
         id: retain-macos-smoke
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -1524,7 +1525,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Report optional macOS smoke evidence gaps
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
           UPLOAD_OUTCOME: ${{ steps.retain-macos-smoke.outcome }}
         shell: bash
@@ -1536,7 +1537,7 @@ jobs:
           fi
       - name: Report macOS smoke gate result
         id: finalize
-        if: always()
+        if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
           ACCEPTANCE_OUTCOME: ${{ steps.macos-acceptance.outcome }}
         shell: bash
@@ -1596,7 +1597,7 @@ jobs:
       IOS_TEST_STATE: ${{ needs.summarize-ios-tests.outputs.state }}
       ALL_ASSETS_COMPARE_STATE: ${{ needs.compare-all-assets.outputs.state }}
       VERSION_NAME_MISMATCH: ${{ needs.guard.outputs.version_name_mismatch }}
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out immutable tooling
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -1815,7 +1816,7 @@ jobs:
       ALL_ASSETS_COMPARE_STATE: ${{ needs.compare-all-assets.outputs.state }}
       VERSION_NAME_MISMATCH: ${{ needs.guard.outputs.version_name_mismatch }}
     environment: tightbeam-release
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
@@ -1892,7 +1893,7 @@ jobs:
           node tooling/scripts/release/write-smoke-receipt.mjs \
             --channel tightbeam-linux \
             --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip,release/surf-ace-compositor-v${PRODUCT_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
             --output release/.receipts/linux-smoke-receipt.json
       - name: Create macOS smoke receipt
         id: create-macos-receipt
@@ -1915,7 +1916,7 @@ jobs:
           node tooling/scripts/release/write-smoke-receipt.mjs \
             --channel tightbeam-linux \
             --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip,release/surf-ace-compositor-v${PRODUCT_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
             --receipt release/.receipts/linux-smoke-receipt.json
       - name: Verify macOS smoke receipt
         id: verify-macos-receipt
@@ -1969,7 +1970,7 @@ jobs:
           Shared skill asset: ${SKILL_STATUS}
           iOS app: not included in this release. The iOS XCTest lanes were build-a=${IOS_TEST_BUILD_A:-unavailable} and build-b=${IOS_TEST_BUILD_B:-unavailable} (${IOS_TEST_STATE:-unavailable}).
           Surf Ace operating skill asset: ${OPERATING_SKILL_ASSET} (version ${OPERATING_SKILL_VERSION}, SHA-256 ${OPERATING_SKILL_SHA256}); published with this desktop/CLI release for agents operating those clients.
-          iPhone builds carry their own operating skill copy and build manifest, which records the matching skill version and SHA-256 alongside the Xcode Cloud build identity.
+          iPad TestFlight uses the Xcode Cloud build for product commit ${PRODUCT_COMMIT}. The release owner records the exact Cloud run, processed build and embedded operating skill identity alongside the two-candidate upgrade evidence.
 
           The informational all-asset comparison state was ${ALL_ASSETS_COMPARE_STATE:-unavailable}; per-platform comparisons determine asset eligibility.
           EOF

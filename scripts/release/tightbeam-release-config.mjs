@@ -103,6 +103,7 @@ export const TIGHTBEAM_BUILD_COMMANDS = Object.freeze([
   `rustup run ${TOOLCHAINS.rust} cargo build --manifest-path source/packages/cli/Cargo.toml --target-dir source/packages/cli/target --release --locked --target ${TOOLCHAINS.linuxRustTarget}`,
   "pnpm --dir source --filter @surf-ace/protocol build",
   "pnpm --dir source --filter @surf-ace/allocator build",
+  'bash packages/appliance/build.sh "v$PRODUCT_VERSION" "$OUTPUT_DIR"',
   "pnpm --dir source --filter @surf-ace/electron build",
   "pnpm --dir source --filter @surf-ace/electron exec electron-builder --linux dir --x64 --publish never --config.executableName surf-ace",
   `rustup run ${TOOLCHAINS.rust} cargo build --manifest-path source/packages/cli/Cargo.toml --target-dir source/packages/cli/target --release --locked --target ${TOOLCHAINS.macosRustTarget}`,

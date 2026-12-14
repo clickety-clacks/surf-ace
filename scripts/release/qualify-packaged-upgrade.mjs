@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
@@ -51,6 +52,7 @@ async function unpackCandidate(candidate, directory, mac, serverCandidate = cand
   await run("tar", ["-xzf", cli, "-C", directory]);
   return {
     version: candidate.version,
+    commit: candidate.commit,
     app: await unpackElectronArchive(desktop, directory, mac),
     cli: path.join(directory, "surf-ace-cli/bin/surf-ace"),
     server: path.join(directory, "surf-ace-server/bin/surf-ace-server"),
@@ -231,7 +233,7 @@ async function readUpgradeCandidate() {
 
 const second = args["second-manifest"] ? await readUpgradeCandidate() : undefined;
 
-const scratch = await fs.mkdtemp(path.join(process.env.RUNNER_TEMP ?? "/tmp", "surf-ace-upgrade-"));
+const scratch = await fs.mkdtemp(path.join(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? "/tmp", "surf-ace-upgrade-"));
 const app = mac ? "/Applications/Surf Ace.app" : path.join(scratch, "Surf Ace");
 const state = path.join(scratch, "state");
 const freshState = path.join(scratch, "fresh-state");
@@ -299,6 +301,40 @@ async function launchDesktops(packages, home, phase, url, count) {
   }
 }
 
+async function verifyServiceBuild(packages, listening) {
+  const connection = new WebSocket(`ws://127.0.0.1:${listening.port}/ws`);
+  const id = randomUUID();
+  try {
+    const welcome = await new Promise((resolve, reject) => {
+      connection.addEventListener("error", () => reject(new Error("service identity probe failed")), { once: true });
+      connection.addEventListener("close", () => reject(new Error("service closed before welcome")), { once: true });
+      connection.addEventListener("open", () => {
+        connection.send(JSON.stringify({
+          v: 1, type: "hello", id, role: "agent",
+          controllerId: randomUUID(), fleetId: listening.fleetId,
+          build: { version: packages.version, commit: packages.commit, platform: process.platform },
+          capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true },
+        }));
+      }, { once: true });
+      connection.addEventListener("message", ({ data }) => {
+        try {
+          resolve(JSON.parse(data));
+        } catch (error) {
+          reject(error);
+        }
+      }, { once: true });
+    });
+    assert.equal(welcome.type, "welcome", JSON.stringify(welcome));
+    assert.equal(welcome.id, id);
+    assert.equal(welcome.fleetId, listening.fleetId);
+    assert.equal(welcome.build?.commit, packages.commit, "running service source commit");
+    assert.equal(welcome.build?.version, packages.version, "running service version");
+    return welcome.build;
+  } finally {
+    connection.close();
+  }
+}
+
 async function launchService(packages, phase, port, fresh = false) {
   const env = {
     ...process.env,
@@ -308,9 +344,10 @@ async function launchService(packages, phase, port, fresh = false) {
     WITNESS_DATABASE_URL: fresh ? process.env.SURF_ACE_FRESH_WITNESS_DATABASE_URL : process.env.WITNESS_DATABASE_URL,
   };
   service = await start(packages.server, [], env, evidence(`${phase}-service.log`),
-    ({ event, fleetId, port: actualPort }) => event === "listening" && fleetId && Number.isInteger(actualPort));
+    ({ type, fleetId, port: actualPort }) => type === "listening" && fleetId && Number.isInteger(actualPort));
   const listening = await service.listening;
-  await writeCanonicalJson(evidence(`${phase}-service-listening.json`), listening);
+  const build = await verifyServiceBuild(packages, listening);
+  await writeCanonicalJson(evidence(`${phase}-service-listening.json`), { ...listening, build });
   return listening;
 }
 
@@ -323,6 +360,7 @@ async function scenario(phase) {
     displays: profiles.length,
     evidenceDir: evidenceRoot,
     baseline: evidence("seed/baseline.json"),
+    observation: evidence("observe/observation.json"),
     annotationMode: checkpoints ? "checkpoints" : "unattended",
     ...(checkpoints ? { annotationCheckpoints: path.resolve(checkpoints) } : {}),
   });
@@ -361,6 +399,20 @@ async function captureSavedEntries(context, saved) {
       });
     }
   }
+}
+
+async function verifyPostUpgradeEdit(saved) {
+  const window = saved.windows.find(({ panes }) => panes.some(({ history }) => history.length));
+  const pane = window.panes.find(({ history }) => history.length);
+  const address = `${window.windowLabel}${pane.paneLabel}`;
+  const file = evidence("post-upgrade.html");
+  await fs.writeFile(file, "<main>Surf Ace post-upgrade edit</main>");
+  const show = await complete(context, await cliJson(context, ["show", address, "--html", file]), ["displayed"]);
+  const history = await cliJson(context, ["history", address]);
+  assert.notEqual(show.entryId, pane.entryId);
+  assert.deepEqual(history.history.slice(0, -1), pane.history);
+  assert.equal(history.history.at(-1).entryId, show.entryId);
+  await writeCanonicalJson(evidence("post-upgrade-edit.json"), { address, show, history });
 }
 
 async function packagedSmoke(packages) {
@@ -422,6 +474,9 @@ try {
     const secondPackages = await unpackCandidate(second, path.join(scratch, "second"), mac);
     await waitForDisplays(context);
     await scenario("seed-first");
+    const baseline = JSON.parse(await fs.readFile(evidence("seed/baseline.json"), "utf8"));
+    assert.equal(baseline.fleetId, listening.fleetId, "scenario seed fleet");
+    assert.ok(baseline.windows.length >= 2 && Object.keys(baseline.views).length >= 2, "scenario must record both displays");
     const expected = await snapshot(context, await cliJson(context, ["list"]));
     assert.equal(expected.fleetId, listening.fleetId);
     assert.ok(expected.windows.some(({ panes }) => panes.some(({ history }) => history.length > 0)),
@@ -442,6 +497,11 @@ try {
     assert.deepEqual(actual, expected, "upgraded fleet addresses, topology and readable work");
     await captureSavedEntries(context, actual);
     await scenario("verify-upgrade");
+    const observation = JSON.parse(await fs.readFile(evidence("observe/observation.json"), "utf8"));
+    for (const field of ["fleetId", "windows", "views"]) {
+      assert.deepEqual(observation[field], baseline[field], `shared scenario ${field} before the first B edit`);
+    }
+    await verifyPostUpgradeEdit(actual);
     await stopDesktops(true);
     await stopService();
 

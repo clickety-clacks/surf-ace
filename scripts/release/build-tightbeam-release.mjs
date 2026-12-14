@@ -45,6 +45,8 @@ export const TIGHTBEAM_LINUX_SERVER_FILES = Object.freeze([
   "bin/surf-ace",
   ...SERVICE_SCHEMAS.map((name) => `server/sql/${name}`),
   "server/dist/main.mjs",
+  "server/build.json",
+  "server/schema.json",
   "service/surf-ace-server@.service",
 ]);
 export const TIGHTBEAM_LINUX_RUNTIME_FILES = TIGHTBEAM_LINUX_SERVER_FILES;
@@ -79,6 +81,10 @@ export async function verifyTightbeamLinuxStage(stageDir) {
   if ((binary.mode & 0o111) === 0) throw new Error("tightbeam_linux_runtime_cli_not_executable");
   const launcher = await fs.stat(path.join(result.stageDir, "bin/surf-ace-server"));
   if ((launcher.mode & 0o111) === 0) throw new Error("tightbeam_linux_server_launcher_not_executable");
+  const identity = JSON.parse(await fs.readFile(path.join(result.stageDir, "server/build.json"), "utf8"));
+  if (identity.commit !== TIGHTBEAM.candidateCommit || identity.version !== TIGHTBEAM.version) {
+    throw new Error("surf_ace_server_build_identity_mismatch");
+  }
   const unit = await fs.readFile(path.join(result.stageDir, "service/surf-ace-server@.service"), "utf8");
   for (const line of [
     "Type=notify",
@@ -166,6 +172,7 @@ export async function assembleTightbeamLinuxStage({ sourceDir, stageDir, target 
       `server/sql/${name}`, path.join(source, "packages/allocator/sql", name),
     ])),
     "service/surf-ace-server@.service": path.join(toolingRoot, "scripts/release/templates/surf-ace-server@.service"),
+    "server/schema.json": path.join(source, "packages/protocol/schema.json"),
   };
   await removeIfExists(stage);
   await fs.mkdir(stage, { recursive: true });
@@ -184,6 +191,10 @@ export async function assembleTightbeamLinuxStage({ sourceDir, stageDir, target 
     "--external:pg-native", "--external:bufferutil", "--external:utf-8-validate",
     `--outfile=${path.join(stage, "server/dist/main.mjs")}`,
   ]);
+  await writeCanonicalJson(path.join(stage, "server/build.json"), {
+    version: TIGHTBEAM.version,
+    commit: TIGHTBEAM.candidateCommit,
+  });
   await fs.chmod(path.join(stage, "bin/surf-ace-server"), 0o755);
   await fs.writeFile(path.join(stage, "README.md"), linuxServerReadme);
   return verifyTightbeamLinuxStage(stage);
@@ -266,7 +277,7 @@ export function verifyTightbeamOperatingSkillManifest(manifest) {
   return operatingSkill;
 }
 
-export async function verifyTightbeamSkillDescribesCli(binaryPath, skillSourceDir) {
+export async function verifyTightbeamSkillDescribesCli(binaryPath, skillSourceDir, version = TIGHTBEAM.version) {
   let help;
   try {
     help = JSON.parse(await capture(path.resolve(binaryPath), ["--help"]));
@@ -278,17 +289,21 @@ export async function verifyTightbeamSkillDescribesCli(binaryPath, skillSourceDi
       commands.some((command) => typeof command?.name !== "string" || !command.name.trim())) {
     throw new Error("tightbeam_cli_help_command_list_missing");
   }
+  if (help.result.global?.version !== version) throw new Error("surf_ace_cli_build_version_mismatch");
 
   const skill = await fs.readFile(path.resolve(skillSourceDir, TIGHTBEAM_SKILL_SOURCE), "utf8");
-  const catalogStart = skill.indexOf("Supported commands include ");
-  const catalogEnd = catalogStart >= 0 ? skill.indexOf("\n\n", catalogStart) : -1;
-  const catalog = catalogStart < 0 ? "" : skill.slice(catalogStart, catalogEnd < 0 ? skill.length : catalogEnd);
-  const documentedCommands = new Set([...catalog.matchAll(/`([^`]+)`/g)].map((match) => match[1]));
-  const missing = commands.map(({ name }) => name).filter((name) => !documentedCommands.has(name));
-  if (missing.length > 0) {
-    throw new Error(`tightbeam_skill_cli_command_coverage_mismatch:${missing.join(",")}`);
+  const examples = [...skill.matchAll(/^surf-ace (.+)$/gm)].map(([, example]) =>
+    example.replace(/^--state-root "\$STATE" /, ""));
+  const names = commands.map(({ name }) => name);
+  for (const command of ["list", "show", "status", "capture", "annotations watch"]) {
+    if (!names.includes(command) || !examples.some((example) => example === command || example.startsWith(`${command} `))) {
+      throw new Error(`surf_ace_skill_example_missing_from_guide_or_cli:${command}`);
+    }
   }
-  return commands.map(({ name }) => name);
+  if (!examples.some((example) => /^show \S+ --(?:html|markdown) \S+/.test(example))) {
+    throw new Error("surf_ace_skill_authored_content_example_missing");
+  }
+  return names;
 }
 
 const APPLIANCE_PROVENANCE = ".receipts/surf-ace-compositor-provenance.json";
@@ -302,6 +317,32 @@ async function applianceBinarySha256(archive) {
   } finally {
     await removeIfExists(directory);
   }
+}
+
+async function readApplianceProvenance(source, output, asset) {
+  const packageRoot = path.join(source, "packages/appliance");
+  const upstream = Object.fromEntries(
+    (await fs.readFile(path.join(packageRoot, "upstream.env"), "utf8")).trim().split("\n")
+      .map((line) => line.split("=")),
+  );
+  const expected = {
+    surfAceCommit: TIGHTBEAM.candidateCommit,
+    upstreamRepository: upstream.UPSTREAM_REPOSITORY,
+    upstreamRevision: upstream.UPSTREAM_REVISION,
+    patchSha256: await sha256(path.join(packageRoot, "compositor.patch")),
+    target: TOOLCHAINS.linuxRustTarget,
+    archive: asset.name,
+    archiveSha256: asset.sha256,
+    binarySha256: await applianceBinarySha256(path.join(output, asset.name)),
+  };
+  const provenance = JSON.parse(await fs.readFile(path.join(output, APPLIANCE_PROVENANCE), "utf8"));
+  for (const [name, value] of Object.entries(expected)) {
+    if (!value || provenance[name] !== value) throw new Error(`surf_ace_appliance_provenance_mismatch:${name}`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(provenance.cargoLockSha256 ?? "") || !provenance.compiler?.startsWith("rustc ")) {
+    throw new Error("surf_ace_appliance_dependency_provenance_missing");
+  }
+  return provenance;
 }
 
 async function buildAppliance(source, output) {
@@ -447,22 +488,20 @@ export async function writeTightbeamManifest({
   }
   const skillAsset = assetDetails.find(({ name }) => name === TIGHTBEAM_SKILL_ASSET);
   if (!skillAsset) throw new Error("tightbeam_skill_asset_missing_from_manifest");
-  const nodeDependencies = await workspaceProductionInventory(path.join(source, "pnpm-lock.yaml"), "packages/electron");
-  const cargoDependencies = await cargoLockedPackages(path.join(source, "packages/cli/Cargo.lock"));
+  const lockfile = path.join(source, "pnpm-lock.yaml");
   const includesServer = assetNames.includes(TIGHTBEAM.assets[0]);
+  const desktopDependencies = await workspaceProductionInventory(lockfile, "packages/electron");
+  const serviceDependencies = includesServer ? await workspaceProductionInventory(lockfile, "packages/allocator") : [];
+  const nodeDependencies = [...new Map([...desktopDependencies, ...serviceDependencies]
+    .map((dependency) => [`${dependency.name}@${dependency.version}`, dependency])).values()]
+    .sort((left, right) => left.name.localeCompare(right.name) || left.version.localeCompare(right.version));
+  const cargoDependencies = await cargoLockedPackages(path.join(source, "packages/cli/Cargo.lock"));
   const freshSchemas = includesServer ? await Promise.all(SERVICE_SCHEMAS.map(async (name) => {
     const input = path.join(source, "packages/allocator/sql", name);
     return { path: `server/sql/${name}`, sha256: await sha256(input), sizeBytes: (await fs.stat(input)).size };
   })) : [];
   const appliance = assetDetails.find(({ name }) => name === SURF_ACE_APPLIANCE_ASSET);
-  const appliancePackage = appliance ? {
-    asset: appliance.name,
-    archiveSha256: appliance.sha256,
-    binarySha256: await applianceBinarySha256(path.join(output, appliance.name)),
-    sourceCommit: TIGHTBEAM.candidateCommit,
-    patchSha256: await sha256(path.join(source, "packages/appliance/compositor.patch")),
-    provenance: JSON.parse(await fs.readFile(path.join(output, APPLIANCE_PROVENANCE), "utf8")),
-  } : undefined;
+  const appliancePackage = appliance ? await readApplianceProvenance(source, output, appliance) : undefined;
   const manifestPath = path.join(output, TIGHTBEAM.manifest);
   await writeCanonicalJson(manifestPath, {
     acceptance: {

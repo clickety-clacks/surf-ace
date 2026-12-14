@@ -1,6 +1,8 @@
 name: Build Surf Ace packages for qualification
 
 on:
+  push:
+    branches: ["qualification/surf-ace/v*"]
   workflow_dispatch:
     inputs:
       product_commit:
@@ -19,13 +21,36 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  PRODUCT_COMMIT: ${{ inputs.product_commit }}
-  PRODUCT_TAG: surf-ace-v${{ inputs.version }}-r1
-  TOOLING_TAG: surf-ace-release-tooling-v${{ inputs.version }}-r1
-
 jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.identity.outputs.commit }}
+      version: ${{ steps.identity.outputs.version }}
+    steps:
+      - name: Select the exact candidate commit and version
+        id: identity
+        env:
+          DISPATCH_COMMIT: ${{ inputs.product_commit }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            commit="$GITHUB_SHA"
+            version="${GITHUB_REF_NAME#qualification/surf-ace/v}"
+          else
+            commit="$DISPATCH_COMMIT"
+            version="$DISPATCH_VERSION"
+          fi
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?$ ]]
+          printf 'commit=%s\nversion=%s\n' "$commit" "$version" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: identity
+    env:
+      PRODUCT_COMMIT: ${{ needs.identity.outputs.commit }}
+      PRODUCT_TAG: surf-ace-v${{ needs.identity.outputs.version }}-r1
+      TOOLING_TAG: surf-ace-release-tooling-v${{ needs.identity.outputs.version }}-r1
     strategy:
       matrix:
         include:
@@ -54,7 +79,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+            libegl1 libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config jq
       - name: Build exact candidate packages
         env:
           COMPONENT: ${{ matrix.component }}
@@ -76,7 +101,11 @@ jobs:
           if-no-files-found: error
 
   assemble:
-    needs: package
+    needs: [identity, package]
+    env:
+      PRODUCT_COMMIT: ${{ needs.identity.outputs.commit }}
+      PRODUCT_TAG: surf-ace-v${{ needs.identity.outputs.version }}-r1
+      TOOLING_TAG: surf-ace-release-tooling-v${{ needs.identity.outputs.version }}-r1
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
