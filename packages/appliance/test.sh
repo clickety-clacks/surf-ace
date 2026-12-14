@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mode=${1:?Usage: test.sh nested|routes COMPOSITOR EVIDENCE_DIR | product CLI ADDRESS EVIDENCE_DIR}
+mode=${1:?Usage: test.sh nested|routes COMPOSITOR EVIDENCE_DIR | product|product-held CLI ADDRESS EVIDENCE_DIR}
 package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${XDG_RUNTIME_DIR:?Set the job-owned runtime directory before running appliance proof}"
 fixture=$(mktemp -d "$XDG_RUNTIME_DIR/surf-ace-proof.XXXXXXXX")
@@ -27,10 +27,13 @@ case "$mode" in
   routes)
     python3 "$package_dir/proof/routes.py" --compositor "$2" --window "$fixture/window" --scratch "$3"
     ;;
-  product)
+  product|product-held)
     app_args=()
+    if [[ $mode == product-held ]]; then
+      app_args+=(--hold-attachment)
+    fi
     if [[ -n ${SURF_ACE_PROOF_APP_ID:-} ]]; then
-      app_args=(--app-id "$SURF_ACE_PROOF_APP_ID")
+      app_args+=(--app-id "$SURF_ACE_PROOF_APP_ID")
     fi
     python3 "$package_dir/proof/product.py" --cli "$2" --address "$3" --window "$fixture/window" \
       --evidence "$4" "${app_args[@]}"

@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -163,8 +164,28 @@ static void create_window(struct window *window, const char *app_id, const char 
     wl_surface_commit(window->surface);
 }
 
+static bool await_attachment_release(const char *ready, const char *release_path) {
+    FILE *marker = fopen(ready, "w");
+    if (!marker) {
+        perror("open native fixture readiness marker");
+        return false;
+    }
+    fprintf(marker, "%ld\n", (long)getpid());
+    if (fclose(marker) != 0) return false;
+    while (access(release_path, F_OK) != 0) {
+        if (errno != ENOENT) {
+            perror("check native fixture release");
+            return false;
+        }
+        poll(NULL, 0, 40);
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
+    const bool held_attachment = argc == 5 && strcmp(argv[2], "--hold-attachment") == 0;
+    if (held_attachment && !await_attachment_release(argv[3], argv[4])) return 1;
     struct wl_display *display = wl_display_connect(NULL);
     if (!display) {
         perror("connect proof client to Wayland");
@@ -183,7 +204,7 @@ int main(int argc, char **argv) {
         second = (struct window){ .name = "second", .color = 0x28a563, .width = 320, .height = 240 };
         create_window(&second, argv[1], second_title, NULL);
     }
-    if (argc > 2) {
+    if (argc > 2 && !held_attachment) {
         accessory = (struct window){ .name = "accessory", .color = 0xcf481c, .width = 180, .height = 120 };
         create_window(&accessory, argv[1], accessory.name, primary.toplevel);
     }
