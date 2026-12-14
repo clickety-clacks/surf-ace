@@ -318,7 +318,9 @@ productExercise: try {
         createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
         await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
 
-        await clickControl("Draw or save annotation");
+        const drawingButton = `document.querySelector('.pane:not([hidden]) button[aria-label="Draw or save annotation"]')`;
+        await evaluate(`${drawingButton}.click()`);
+        console.log("Opened the drawing tool for the held-write proof.");
         const stroke = await strokePosition();
         const fifo = profileStore + ".new";
         const releasedFifo = join(out, "flush-failure-pipe");
@@ -329,7 +331,8 @@ productExercise: try {
           await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
             readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
           (waits) => waits.includes("wait_for_partner"));
-          await clickControl("Draw or save annotation");
+          console.log("The stroke flush is blocked on the private staging pipe.");
+          await evaluate(`${drawingButton}.click()`);
           await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
           await rename(fifo, releasedFifo);
           const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
