@@ -24,16 +24,33 @@ export type Frame = {
   strokes: Stroke[];
   image: FrameImage;
 };
-type Source = { sourceEpoch: string; windowId: string; sourceSequence: string; sourceEventId: string };
-type Origin = { paneId: string; entryId: string };
-export type AnnotationRecord = Source & (
-  | (Origin & { kind: "frame_commit"; frame: Frame })
-  | (Origin & { kind: "live_delta"; frameId: string; viewport: Viewport; strokes: Stroke[]; sourceTimestamp: string })
-  | { kind: "source_gap"; lostFromSequence: string; lostThroughSequence: string;
-      reason: "source_retention_overflow" | "source_record_rejected" }
-);
+export type Assignment = { id: string; generation: number };
+export type AnnotationOrigin = {
+  windowRef: string;
+  windowAssignment: Assignment | null;
+  paneRef?: string;
+  paneAssignment?: Assignment | null;
+};
+export type HistoricalOrigin = { windowId: string | null; paneId: string | null };
+export type JournalSource = HistoricalOrigin & { sourceId: string };
+type Source = { sourceEpoch: string; sourceSequence: string; sourceEventId: string };
+type PaneOrigin = AnnotationOrigin & { paneRef: string; paneAssignment: Assignment | null };
+type WindowOrigin = Omit<AnnotationOrigin, "paneRef" | "paneAssignment">;
+type FrameCommit = Source & { entryId: string; kind: "frame_commit"; frame: Frame };
+type LiveDelta = Source & {
+  entryId: string; kind: "live_delta"; frameId: string; viewport: Viewport; strokes: Stroke[]; sourceTimestamp: string;
+};
+type SourceGap = Source & {
+  kind: "source_gap"; lostFromSequence: string; lostThroughSequence: string;
+  reason: "source_retention_overflow" | "source_record_rejected";
+};
+export type AnnotationRecord =
+  | ((FrameCommit | LiveDelta) & { source: PaneOrigin })
+  | (SourceGap & { source: WindowOrigin });
+export type DeliveredRecord = (FrameCommit | LiveDelta | SourceGap) & { source: JournalSource };
+type StoredFrame = Omit<Frame, "image"> & { image: Omit<FrameImage, "transferId"> };
 export type StoredRecord = Exclude<AnnotationRecord, { kind: "frame_commit" }> |
-  (Source & Origin & { kind: "frame_commit"; frame: Omit<Frame, "image"> & { image: Omit<FrameImage, "transferId"> } });
+  (Omit<FrameCommit, "frame"> & { source: PaneOrigin; frame: StoredFrame });
 
 export class JournalError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -65,7 +82,7 @@ export function canonicalRecord(record: AnnotationRecord, image?: Buffer) {
   return { stored, canonicalDigest: digest(canonical), canonicalLength: Buffer.byteLength(canonical) };
 }
 
-export function recordForDelivery(record: StoredRecord): AnnotationRecord {
-  if (record.kind !== "frame_commit") return record;
-  return { ...record, frame: { ...record.frame, image: { ...record.frame.image, transferId: randomUUID() } } };
+export function recordForDelivery(record: StoredRecord, source: JournalSource): DeliveredRecord {
+  if (record.kind !== "frame_commit") return { ...record, source };
+  return { ...record, source, frame: { ...record.frame, image: { ...record.frame.image, transferId: randomUUID() } } };
 }

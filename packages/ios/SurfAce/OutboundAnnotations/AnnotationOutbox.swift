@@ -54,24 +54,24 @@ struct CompletedAnnotationFrame: Codable, Sendable {
     var image: Data
 }
 
+struct OutboundAnnotationAssignment: Codable, Sendable {
+    var id: String
+    var generation: Int
+}
+
 struct OutboundAnnotationSource: Sendable {
     var fleetId: String?
     var windowRef: String
     var paneRef: String
-    var windowId: String?
-    var paneId: String?
+    var windowAssignment: OutboundAnnotationAssignment?
+    var paneAssignment: OutboundAnnotationAssignment?
 }
 
 struct AnnotationSourceOutcome: Sendable {
     var fleetId: String
     var windowRef: String
-    var windowId: String
-    var panes: [String: String]
-}
-
-struct ClosedAnnotationSource: Codable, Sendable {
-    var windowRef: String
-    var paneRefs: [String]
+    var windowAssignment: OutboundAnnotationAssignment
+    var panes: [String: OutboundAnnotationAssignment]
 }
 
 struct PendingOutboundAnnotation: Sendable {
@@ -94,9 +94,27 @@ struct PendingOutboundAnnotation: Sendable {
             var image: Image
         }
 
+        struct Origin: Encodable, Sendable {
+            var windowRef: String
+            var windowAssignment: OutboundAnnotationAssignment?
+            var paneRef: String
+            var paneAssignment: OutboundAnnotationAssignment?
+
+            private enum CodingKeys: String, CodingKey {
+                case windowRef, windowAssignment, paneRef, paneAssignment
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(windowRef, forKey: .windowRef)
+                try container.encode(windowAssignment, forKey: .windowAssignment)
+                try container.encode(paneRef, forKey: .paneRef)
+                try container.encode(paneAssignment, forKey: .paneAssignment)
+            }
+        }
+
         var sourceEpoch: String
-        var windowId: String
-        var paneId: String
+        var source: Origin
         var entryId: String
         var sourceSequence: String
         var sourceEventId: String
@@ -116,18 +134,28 @@ struct AnnotationOutboxState: Codable, Sendable {
 
     enum Failure: Error { case sequenceExhausted }
 
+    private enum Attribution: Codable, Sendable {
+        case assigned(OutboundAnnotationAssignment)
+        case retired
+
+        var assignment: OutboundAnnotationAssignment? {
+            if case let .assigned(value) = self { return value }
+            return nil
+        }
+    }
+
     private struct Pending: Codable, Sendable {
         var sourceEventId: String
         var sequence: String
         var paneRef: String
-        var paneId: String?
+        var paneAttribution: Attribution?
         var frame: CompletedAnnotationFrame
     }
 
     private struct SourceWindow: Codable, Sendable {
         var fleetId: String?
         var windowRef: String
-        var windowId: String?
+        var windowAttribution: Attribution?
         var sourceEpoch: String
         var nextSequence: Int64 = 1
         var pending: [Pending] = []
@@ -149,16 +177,19 @@ struct AnnotationOutboxState: Codable, Sendable {
         if let existing = windows.firstIndex(where: { $0.fleetId == source.fleetId && $0.windowRef == source.windowRef }) {
             index = existing
         } else {
-            windows.append(SourceWindow(fleetId: source.fleetId, windowRef: source.windowRef, windowId: source.windowId,
+            windows.append(SourceWindow(fleetId: source.fleetId, windowRef: source.windowRef, windowAttribution: source.windowAssignment.map(Attribution.assigned),
                                         sourceEpoch: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()))
             index = windows.count - 1
         }
         let sequence = windows[index].nextSequence
         guard sequence < Int64.max else { throw Failure.sequenceExhausted }
         let sourceEventId = UUID().uuidString.lowercased()
-        if windows[index].windowId == nil { windows[index].windowId = source.windowId }
+        if windows[index].windowAttribution == nil {
+            windows[index].windowAttribution = source.windowAssignment.map(Attribution.assigned)
+        }
         windows[index].pending.append(Pending(sourceEventId: sourceEventId, sequence: String(sequence),
-                                              paneRef: source.paneRef, paneId: source.paneId, frame: frame))
+                                              paneRef: source.paneRef,
+                                              paneAttribution: source.paneAssignment.map(Attribution.assigned), frame: frame))
         windows[index].nextSequence += 1
         return sourceEventId
     }
@@ -168,36 +199,48 @@ struct AnnotationOutboxState: Codable, Sendable {
             guard let index = windows.firstIndex(where: {
                 $0.fleetId == outcome.fleetId && $0.windowRef == outcome.windowRef
             }) else { continue }
-            if windows[index].windowId == nil { windows[index].windowId = outcome.windowId }
-            guard windows[index].windowId == outcome.windowId else { continue }
-            for pendingIndex in windows[index].pending.indices where windows[index].pending[pendingIndex].paneId == nil {
+            if windows[index].windowAttribution == nil {
+                windows[index].windowAttribution = .assigned(outcome.windowAssignment)
+            }
+            for pendingIndex in windows[index].pending.indices
+                where windows[index].pending[pendingIndex].paneAttribution == nil {
                 let ref = windows[index].pending[pendingIndex].paneRef
-                windows[index].pending[pendingIndex].paneId = outcome.panes[ref]
+                windows[index].pending[pendingIndex].paneAttribution = outcome.panes[ref].map(Attribution.assigned)
             }
         }
     }
 
-    func unresolvedClosedSources(fleetId: String, isClosed: (String) -> Bool) -> [ClosedAnnotationSource] {
-        windows.compactMap { window in
-            guard window.fleetId == fleetId || window.fleetId == nil else { return nil }
-            let windowClosed = isClosed(window.windowRef)
-            let refs = window.pending.filter { (windowClosed || isClosed($0.paneRef)) &&
-                (window.windowId == nil || $0.paneId == nil) }.map(\.paneRef)
-            return refs.isEmpty ? nil : ClosedAnnotationSource(windowRef: window.windowRef, paneRefs: Array(Set(refs)).sorted())
+    /// A matching durable release resolves an unknown assignment without allocating an ID.
+    mutating func reconcileReleases(fleetId: String, releasedRefs: [String]) {
+        let released = Set(releasedRefs)
+        for index in windows.indices where windows[index].fleetId == fleetId {
+            let windowClosed = released.contains(windows[index].windowRef)
+            if windowClosed && windows[index].windowAttribution == nil {
+                windows[index].windowAttribution = .retired
+            }
+            for pendingIndex in windows[index].pending.indices
+                where windows[index].pending[pendingIndex].paneAttribution == nil {
+                if windowClosed || released.contains(windows[index].pending[pendingIndex].paneRef) {
+                    windows[index].pending[pendingIndex].paneAttribution = .retired
+                }
+            }
         }
     }
 
     func nextPending(fleetId: String) -> PendingOutboundAnnotation? {
         for window in windows where window.fleetId == fleetId {
-            guard let windowId = window.windowId, let pending = window.pending.first, let paneId = pending.paneId
-            else { continue }
+            guard let windowOrigin = window.windowAttribution, let pending = window.pending.first,
+                  let paneOrigin = pending.paneAttribution else { continue }
             let frame = pending.frame
             let image = PendingOutboundAnnotation.Record.Frame.Image(
                 transferId: UUID().uuidString.lowercased(),
                 byteLength: String(frame.image.count),
                 sha256: SHA256.hash(data: frame.image).map { String(format: "%02x", $0) }.joined())
             return PendingOutboundAnnotation(record: .init(
-                sourceEpoch: window.sourceEpoch, windowId: windowId, paneId: paneId, entryId: frame.entryId,
+                sourceEpoch: window.sourceEpoch,
+                source: .init(windowRef: window.windowRef, windowAssignment: windowOrigin.assignment,
+                              paneRef: pending.paneRef, paneAssignment: paneOrigin.assignment),
+                entryId: frame.entryId,
                 sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
                 frame: .init(frameId: frame.frameId, contextKey: frame.contextKey, url: frame.url,
                              openedAt: frame.openedAt, updatedAt: frame.updatedAt, viewport: frame.viewport,

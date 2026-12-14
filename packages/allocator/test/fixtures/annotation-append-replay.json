@@ -1,0 +1,124 @@
+[
+  {
+    "v": 1,
+    "type": "annotation.append",
+    "id": "ann1",
+    "record": {
+      "sourceEpoch": "0123456789abcdef0123456789abcdef",
+      "entryId": "e8",
+      "sourceSequence": "1",
+      "sourceEventId": "stroke-frame-1",
+      "kind": "frame_commit",
+      "frame": {
+        "frameId": "frame-1",
+        "contextKey": "ctx-1",
+        "openedAt": 1797200000000,
+        "updatedAt": 1797200000100,
+        "viewport": {
+          "x": 0,
+          "y": 0,
+          "width": 1,
+          "height": 1,
+          "scale": 1,
+          "scrollOffset": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "strokes": [
+          {
+            "strokeId": "ink-1",
+            "points": [
+              {
+                "x": 0.25,
+                "y": 0.5,
+                "pressure": 0.6
+              }
+            ],
+            "bbox": {
+              "x": 0.25,
+              "y": 0.5,
+              "width": 0,
+              "height": 0
+            },
+            "startedAt": 1797200000000,
+            "endedAt": 1797200000100
+          }
+        ],
+        "image": {
+          "transferId": "00000000-0000-4000-8000-000000000002",
+          "byteLength": "70",
+          "mediaType": "image/png",
+          "sha256": "ca9cf2a6ea27541264c4fc55257fd9ebb835f204d73e66bda409d02a7c4474e9"
+        }
+      },
+      "source": {
+        "windowRef": "9",
+        "paneRef": "10",
+        "windowAssignment": null,
+        "paneAssignment": null
+      }
+    }
+  },
+  {
+    "v": 1,
+    "type": "annotation.append",
+    "id": "ann1-retry",
+    "record": {
+      "sourceEpoch": "0123456789abcdef0123456789abcdef",
+      "entryId": "e8",
+      "sourceSequence": "1",
+      "sourceEventId": "stroke-frame-1",
+      "kind": "frame_commit",
+      "frame": {
+        "frameId": "frame-1",
+        "contextKey": "ctx-1",
+        "openedAt": 1797200000000,
+        "updatedAt": 1797200000100,
+        "viewport": {
+          "x": 0,
+          "y": 0,
+          "width": 1,
+          "height": 1,
+          "scale": 1,
+          "scrollOffset": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "strokes": [
+          {
+            "strokeId": "ink-1",
+            "points": [
+              {
+                "x": 0.25,
+                "y": 0.5,
+                "pressure": 0.6
+              }
+            ],
+            "bbox": {
+              "x": 0.25,
+              "y": 0.5,
+              "width": 0,
+              "height": 0
+            },
+            "startedAt": 1797200000000,
+            "endedAt": 1797200000100
+          }
+        ],
+        "image": {
+          "transferId": "00000000-0000-4000-8000-000000000004",
+          "byteLength": "70",
+          "mediaType": "image/png",
+          "sha256": "ca9cf2a6ea27541264c4fc55257fd9ebb835f204d73e66bda409d02a7c4474e9"
+        }
+      },
+      "source": {
+        "windowRef": "9",
+        "paneRef": "10",
+        "windowAssignment": null,
+        "paneAssignment": null
+      }
+    }
+  }
+]

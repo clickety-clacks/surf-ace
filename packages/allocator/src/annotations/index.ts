@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto";
 import type { QueryResultRow } from "pg";
 import {
   canonicalRecord, digest, JournalError, recordForDelivery, sequence,
-  type AnnotationRecord, type Cursor, type StoredRecord,
+  type AnnotationOrigin, type AnnotationRecord, type Cursor, type DeliveredRecord, type HistoricalOrigin, type StoredRecord,
 } from "./records.js";
 
-export type { AnnotationRecord, Cursor } from "./records.js";
+export type { AnnotationOrigin, AnnotationRecord, Cursor, DeliveredRecord, HistoricalOrigin } from "./records.js";
 export { JournalError } from "./records.js";
 
 export interface AnnotationQuery {
@@ -15,10 +15,10 @@ export interface AnnotationQuery {
 export interface AnnotationJournalStore {
   read<T>(work: (db: AnnotationQuery) => Promise<T>): Promise<T>;
   write<T>(work: (db: AnnotationQuery) => Promise<T>): Promise<T>;
-  checkOrigin(db: AnnotationQuery, source: Producer, windowId: string, paneId?: string): Promise<void>;
+  resolveOrigin(db: AnnotationQuery, producer: Producer, origin: AnnotationOrigin): Promise<HistoricalOrigin>;
 }
 
-type Producer = { fleetId: string; installationId: string };
+export type Producer = { fleetId: string; installationId: string };
 type Consumer = { fleetId: string; consumerId: string };
 export type Lease = Consumer & { leaseId: string };
 type Head = { epoch: string; head: string; first_retained: string };
@@ -30,7 +30,7 @@ export type HistoryGap = {
   gapId: string; requestedCursor: Cursor; availableFromCursor: Cursor | null;
   throughCursor: Cursor; headCursor: Cursor | null; reason: "cursor_expired" | "epoch_changed";
 };
-export type Delivery = { cursor: Cursor; installationId: string; record: AnnotationRecord; image: Buffer | null; committedAt: string };
+export type Delivery = { cursor: Cursor; installationId: string; record: DeliveredRecord; image: Buffer | null; committedAt: string };
 type Retirement = {
   consumerId: string; expectedAckCursor: Cursor | null;
   discardedFromCursor: Cursor | null; discardedThroughCursor: Cursor | null;
@@ -111,39 +111,41 @@ export class AnnotationJournal {
     const { stored, canonicalDigest, canonicalLength } = canonicalRecord(record, image);
     return this.store.write(async db => {
       const head = await headFor(db, source.fleetId, true);
-      const sourceKey = [source.fleetId, source.installationId, record.sourceEpoch, record.windowId];
+      const sourceKey = [source.fleetId, source.installationId, record.sourceEpoch, record.source.windowRef];
       const prior = await db.query<{
-        sequence: string; canonical_digest: string; canonical_length: number; committed_at: Date;
-      }>(`SELECT sequence,canonical_digest,canonical_length,committed_at FROM annotation_receipts
+        sequence: string; source_id: string; canonical_digest: string; canonical_length: number; committed_at: Date;
+      }>(`SELECT sequence,source_id,canonical_digest,canonical_length,committed_at FROM annotation_receipts
            WHERE fleet_id=$1 AND installation_id=$2 AND source_epoch=$3
-           AND ((window_id=$4 AND source_sequence=$5) OR source_event_id=$6)`,
+           AND ((window_ref=$4 AND source_sequence=$5) OR source_event_id=$6)`,
         [...sourceKey, record.sourceSequence, record.sourceEventId]);
       if (prior.rows.length) {
         const receipt = prior.rows[0]!;
         if (prior.rows.length !== 1 || receipt.canonical_digest !== canonicalDigest ||
             receipt.canonical_length !== canonicalLength) throw new JournalError("annotation_source_event_conflict");
-        return { cursor: cursor(head.epoch, receipt.sequence), duplicate: true, committedAt: receipt.committed_at.toISOString() };
+        return { sourceId: receipt.source_id, cursor: cursor(head.epoch, receipt.sequence), duplicate: true, committedAt: receipt.committed_at.toISOString() };
       }
-      await this.store.checkOrigin(db, source, record.windowId, record.kind === "source_gap" ? undefined : record.paneId);
-      const sourceHead = await db.query<{ accepted_through: string }>(
-        `SELECT accepted_through FROM annotation_sources
-         WHERE fleet_id=$1 AND installation_id=$2 AND source_epoch=$3 AND window_id=$4`, sourceKey);
+      const historical = await this.store.resolveOrigin(db, source, record.source);
+      const sourceHead = await db.query<{ accepted_through: string; source_id: string }>(
+        `SELECT accepted_through,source_id FROM annotation_sources
+         WHERE fleet_id=$1 AND installation_id=$2 AND source_epoch=$3 AND window_ref=$4`, sourceKey);
       if (from !== BigInt(sourceHead.rows[0]?.accepted_through ?? "0") + 1n) {
         throw new JournalError("annotation_source_sequence_invalid");
       }
+      const sourceId = sourceHead.rows[0]?.source_id ?? token();
       const next = String(BigInt(head.head) + 1n);
       const receipt = await db.query<{ committed_at: Date }>(
-        `INSERT INTO annotation_receipts(fleet_id,installation_id,source_epoch,window_id,
-              source_sequence,source_event_id,sequence,canonical_digest,canonical_length)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING committed_at`,
-        [...sourceKey, record.sourceSequence, record.sourceEventId, next, canonicalDigest, canonicalLength]);
-      await db.query("INSERT INTO annotation_payloads(fleet_id,sequence,record,image) VALUES($1,$2,$3,$4)",
-        [source.fleetId, next, stored, image ?? null]);
-      await db.query(`INSERT INTO annotation_sources(fleet_id,installation_id,source_epoch,window_id,accepted_through)
-        VALUES($1,$2,$3,$4,$5) ON CONFLICT(fleet_id,installation_id,source_epoch,window_id)
-        DO UPDATE SET accepted_through=EXCLUDED.accepted_through`, [...sourceKey, record.sourceSequence]);
+        `INSERT INTO annotation_receipts(fleet_id,installation_id,source_epoch,window_ref,
+              source_sequence,source_event_id,source_id,sequence,canonical_digest,canonical_length)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING committed_at`,
+        [...sourceKey, record.sourceSequence, record.sourceEventId, sourceId, next, canonicalDigest, canonicalLength]);
+      await db.query("INSERT INTO annotation_payloads(fleet_id,sequence,record,image,window_id,pane_id) VALUES($1,$2,$3,$4,$5,$6)",
+        [source.fleetId, next, stored, image ?? null, historical.windowId,
+          record.kind === "source_gap" ? null : historical.paneId]);
+      await db.query(`INSERT INTO annotation_sources(fleet_id,installation_id,source_epoch,window_ref,source_id,accepted_through)
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(fleet_id,installation_id,source_epoch,window_ref)
+        DO UPDATE SET accepted_through=EXCLUDED.accepted_through`, [...sourceKey, sourceId, record.sourceSequence]);
       await db.query("UPDATE annotation_heads SET head=$2 WHERE fleet_id=$1", [source.fleetId, next]);
-      return { cursor: cursor(head.epoch, next), duplicate: false, committedAt: receipt.rows[0]!.committed_at.toISOString() };
+      return { sourceId, cursor: cursor(head.epoch, next), duplicate: false, committedAt: receipt.rows[0]!.committed_at.toISOString() };
     });
   }
 
@@ -194,14 +196,14 @@ export class AnnotationJournal {
         throw new JournalError("annotation_cursor_invalid");
       }
       const result = await db.query<{
-        installation_id: string; record: StoredRecord; image: Buffer | null; committed_at: Date;
-      }>(`SELECT r.installation_id,r.committed_at,p.record,p.image FROM annotation_payloads p
+        installation_id: string; source_id: string; window_id: string | null; pane_id: string | null; record: StoredRecord; image: Buffer | null; committed_at: Date;
+      }>(`SELECT r.installation_id,r.source_id,r.committed_at,p.record,p.image,p.window_id,p.pane_id FROM annotation_payloads p
            JOIN annotation_receipts r USING (fleet_id,sequence) WHERE p.fleet_id=$1 AND p.sequence=$2`,
         [key.fleetId, position.sequence]);
       const row = result.rows[0];
       if (!row) return {};
       return { record: {
-        cursor: position, installationId: row.installation_id, record: recordForDelivery(row.record),
+        cursor: position, installationId: row.installation_id, record: recordForDelivery(row.record, { sourceId: row.source_id, windowId: row.window_id, paneId: row.pane_id }),
         image: row.image, committedAt: row.committed_at.toISOString(),
       } };
     });

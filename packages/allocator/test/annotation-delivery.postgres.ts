@@ -3,11 +3,11 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
 import {
-  AnnotationJournal, AnnotationSubscription, type AnnotationJournalStore,
+  AnnotationJournal, AnnotationSubscription, type AnnotationJournalStore, type AnnotationRecord,
 } from "../src/annotations/index.js";
 import {
-  bindFirstFleet, deliveryState, emptyAnnotationOutbox, nextPending, reconcileAssignments,
-  recordAcceptance, stageDone, unresolvedClosedSources, type AnnotationOutboxState,
+  bindFirstFleet, deliveryState, emptyAnnotationOutbox, nextPending, reconcileReleases,
+  recordAcceptance, stageDone, type AnnotationOutboxState,
 } from "../../electron/src/annotations/outbox.js";
 
 const database = process.env.SURF_ACE_ANNOTATION_TEST_DATABASE_URL;
@@ -18,7 +18,7 @@ const png = Buffer.from(
 
 test("offline Done survives restart and retirement, append reply loss, and independent consumer resume", async () => {
   if (!database) throw new Error("Set SURF_ACE_ANNOTATION_TEST_DATABASE_URL to an empty disposable PostgreSQL database");
-  const pool = new Pool({ connectionString: database });
+  let pool = new Pool({ connectionString: database });
   const store: AnnotationJournalStore = {
     read: async work => {
       const client = await pool.connect();
@@ -38,17 +38,20 @@ test("offline Done survives restart and retirement, append reply loss, and indep
         client.release();
       }
     },
-    checkOrigin: async (db, source, windowId, paneId) => {
-      const result = await db.query(`SELECT 1 FROM historical_origins
-        WHERE fleet_id=$1 AND installation_id=$2 AND window_id=$3 AND ($4::text IS NULL OR pane_id=$4)`,
-      [source.fleetId, source.installationId, windowId, paneId ?? null]);
+    resolveOrigin: async (db, producer, origin) => {
+      const result = await db.query<{ window_id: string | null; pane_id: string | null }>(
+        `SELECT window_id,pane_id FROM historical_origins WHERE fleet_id=$1 AND installation_id=$2
+          AND window_ref=$3 AND ($4::text IS NULL OR pane_ref=$4)`,
+        [producer.fleetId, producer.installationId, origin.windowRef, origin.paneRef ?? null]);
       assert.equal(result.rows.length, 1);
+      return { windowId: result.rows[0]!.window_id, paneId: result.rows[0]!.pane_id };
     },
   };
   try {
     await pool.query(await readFile(new URL("../sql/annotation-journal.sql", import.meta.url), "utf8"));
-    await pool.query(`CREATE TABLE historical_origins(fleet_id text, installation_id text, window_id text, pane_id text);
-      INSERT INTO historical_origins VALUES ('fleet','display','w13','p14')`);
+    await pool.query(`CREATE TABLE historical_origins(fleet_id text, installation_id text, window_ref text, pane_ref text,
+      window_id text, pane_id text);
+      INSERT INTO historical_origins VALUES ('fleet','display','9','10',NULL,NULL), ('vector','I1','9','10',NULL,NULL)`);
     const producer = { fleetId: "fleet", installationId: "display" };
     const a = { fleetId: "fleet", consumerId: "a" };
     const b = { fleetId: "fleet", consumerId: "b" };
@@ -68,24 +71,29 @@ test("offline Done survives restart and retirement, append reply loss, and indep
       }],
       image: png.toString("base64"),
     };
-    const eventId = stageDone(outbox, original, { fleetId: null, windowRef: "1", paneRef: "2" });
+    const eventId = stageDone(outbox, original, { fleetId: null, windowRef: "9", paneRef: "10" });
     const saved = JSON.stringify(outbox);
     outbox = JSON.parse(saved) as AnnotationOutboxState;
     assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
     assert.equal(nextPending(outbox, "fleet"), undefined);
-    assert.deepEqual(unresolvedClosedSources(outbox, "fleet", ref => ref === "1"),
-      [{ windowRef: "1", paneRefs: ["2"] }]);
-
     bindFirstFleet(outbox, "fleet");
-    reconcileAssignments(outbox, [{ fleetId: "fleet", windowRef: "1", windowId: "w13", panes: [{ ref: "2", paneId: "p14" }] }]);
+    reconcileReleases(outbox, "other-fleet", ["9", "10"]);
+    assert.equal(nextPending(outbox, "fleet"), undefined);
+    reconcileReleases(outbox, "fleet", ["9", "10"]);
     assert.equal(nextPending(outbox, "independent-fleet"), undefined);
     const first = nextPending(outbox, "fleet")!;
+
+    assert.deepEqual(first.record.source, {
+      windowRef: "9", windowAssignment: null, paneRef: "10", paneAssignment: null,
+    });
 
     // Commit through the production adapter and intentionally discard its reply.
     await journal.append(producer, first.record, first.bytes);
     assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
     const committed = await journal.read({ ...a, leaseId: watchA.leaseId });
     assert.ok(committed.record);
+    await pool.end();
+    pool = new Pool({ connectionString: database });
     journal = new AnnotationJournal(store);
     outbox = JSON.parse(JSON.stringify(outbox)) as AnnotationOutboxState;
     const retry = nextPending(outbox, "fleet")!;
@@ -94,6 +102,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.equal(receipt.duplicate, true);
     assert.deepEqual(receipt.cursor, committed.record.cursor);
     assert.equal(receipt.committedAt, committed.record.committedAt);
+    assert.equal(receipt.sourceId, committed.record.record.source.sourceId);
     assert.equal((await pool.query("SELECT count(*) FROM annotation_receipts")).rows[0].count, "1");
     recordAcceptance(outbox, "fleet", eventId, receipt.cursor);
     assert.deepEqual(deliveryState(outbox, eventId), { phase: "delivered", cursor: receipt.cursor });
@@ -112,8 +121,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.deepEqual(retained.record.image, png);
     assert.equal(retained.record.record.kind, "frame_commit");
     const frameRecord = retained.record.record;
-    assert.equal(frameRecord.windowId, "w13");
-    assert.equal(frameRecord.paneId, "p14");
+    assert.deepEqual(frameRecord.source, { sourceId: receipt.sourceId, windowId: null, paneId: null });
     assert.equal(frameRecord.entryId, original.entryId);
     assert.deepEqual(frameRecord.frame.strokes, original.strokes);
     assert.deepEqual(frameRecord.frame.viewport, original.viewport);
@@ -146,7 +154,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     const sourceLoss = {
       kind: "source_gap" as const,
       sourceEpoch: retry.record.sourceEpoch,
-      windowId: retry.record.windowId,
+      source: { windowRef: retry.record.source.windowRef, windowAssignment: null },
       sourceSequence: "3",
       sourceEventId: "explicit-source-loss",
       lostFromSequence: "2",
@@ -178,10 +186,31 @@ test("offline Done survives restart and retirement, append reply loss, and indep
       const gapAck = await subscription.ackGap(gapId);
       assert.deepEqual(gapAck.ackCursor, receipt.cursor);
       subscription.resumeAfterGapAck(gapId);
-      assert.deepEqual(await emittedRecord, sourceLoss);
+      assert.deepEqual(await emittedRecord, {
+        ...sourceLoss, source: { sourceId: receipt.sourceId, windowId: null, paneId: null },
+      });
     } finally {
       subscription.close();
     }
+
+
+    // Frozen append and replay vectors from the outbound annotation contract.
+    const vectorPath = new URL("./fixtures/annotation-append-replay.json", import.meta.url);
+    const vectors = JSON.parse(await readFile(vectorPath, "utf8")) as { record: AnnotationRecord }[];
+    const vectorSource = { fleetId: "vector", installationId: "I1" };
+    const originalReceipt = await journal.append(vectorSource, vectors[0]!.record, png);
+    await pool.end();
+    pool = new Pool({ connectionString: database });
+    journal = new AnnotationJournal(store);
+    const recoveredReceipt = await journal.append(vectorSource, vectors[1]!.record, png);
+    assert.deepEqual(recoveredReceipt, { ...originalReceipt, duplicate: true });
+    const altered = structuredClone(vectors[1]!.record);
+    if (altered.kind !== "frame_commit") throw new Error("Expected frame commit replay vector");
+    altered.frame.image.name = "changed.png";
+    await assert.rejects(journal.append(vectorSource, altered, png), { code: "annotation_source_event_conflict" });
+    const alteredSource = structuredClone(vectors[1]!.record);
+    alteredSource.source.windowAssignment = { id: "new-object", generation: 7 };
+    await assert.rejects(journal.append(vectorSource, alteredSource, png), { code: "annotation_source_event_conflict" });
   } finally {
     await pool.end();
   }

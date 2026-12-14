@@ -24,33 +24,35 @@ export type CompletedAnnotationFrame = {
   image: string;
 };
 
+export type AnnotationAssignment = { id: string; generation: number };
+
 export type AnnotationSource = {
   fleetId: string | null;
   windowRef: string;
   paneRef: string;
-  windowId?: string;
-  paneId?: string;
+  windowAssignment?: AnnotationAssignment | null;
+  paneAssignment?: AnnotationAssignment | null;
 };
 
 export type AnnotationSourceOutcome = {
   fleetId: string;
   windowRef: string;
-  windowId: string;
-  panes: ReadonlyArray<{ ref: string; paneId: string }>;
+  windowAssignment: AnnotationAssignment;
+  panes: ReadonlyArray<{ ref: string; assignment: AnnotationAssignment }>;
 };
 
 type PendingFrame = {
   sourceEventId: string;
   sourceSequence: string;
   paneRef: string;
-  paneId?: string;
+  paneAssignment?: AnnotationAssignment | null;
   frame: CompletedAnnotationFrame;
 };
 
 type SourceWindow = {
   fleetId: string | null;
   windowRef: string;
-  windowId?: string;
+  windowAssignment?: AnnotationAssignment | null;
   sourceEpoch: string;
   nextSequence: string;
   pending: PendingFrame[];
@@ -73,15 +75,15 @@ export function stageDone(
   let window = state.windows.find(item => item.fleetId === source.fleetId && item.windowRef === source.windowRef);
   if (!window) {
     window = {
-      fleetId: source.fleetId, windowRef: source.windowRef, windowId: source.windowId,
+      fleetId: source.fleetId, windowRef: source.windowRef, windowAssignment: source.windowAssignment,
       sourceEpoch: randomBytes(16).toString("hex"), nextSequence: "1", pending: [],
     };
     state.windows.push(window);
   }
-  window.windowId ??= source.windowId;
+  if (window.windowAssignment === undefined) window.windowAssignment = source.windowAssignment;
   const sourceEventId = randomUUID();
   window.pending.push({
-    sourceEventId, sourceSequence: window.nextSequence, paneRef: source.paneRef, paneId: source.paneId,
+    sourceEventId, sourceSequence: window.nextSequence, paneRef: source.paneRef, paneAssignment: source.paneAssignment,
     frame: structuredClone(completed),
   });
   window.nextSequence = String(BigInt(window.nextSequence) + 1n);
@@ -92,39 +94,47 @@ export function reconcileAssignments(state: AnnotationOutboxState, outcomes: Rea
   for (const outcome of outcomes) {
     const window = state.windows.find(item => item.fleetId === outcome.fleetId && item.windowRef === outcome.windowRef);
     if (!window) continue;
-    window.windowId ??= outcome.windowId;
-    if (window.windowId !== outcome.windowId) continue;
-    const panes = new Map(outcome.panes.map(pane => [pane.ref, pane.paneId]));
-    for (const pending of window.pending) pending.paneId ??= panes.get(pending.paneRef);
+    if (window.windowAssignment === undefined) window.windowAssignment = outcome.windowAssignment;
+    const panes = new Map(outcome.panes.map(pane => [pane.ref, pane.assignment]));
+    for (const pending of window.pending) {
+      if (pending.paneAssignment === undefined) pending.paneAssignment = panes.get(pending.paneRef);
+    }
   }
 }
 
-/** When a pending source closes, send these refs with its retirement, until resolved durably. */
-export function unresolvedClosedSources(
-  state: AnnotationOutboxState, fleetId: string, isClosed: (ref: string) => boolean,
-): { windowRef: string; paneRefs: string[] }[] {
-  return state.windows.flatMap(window => {
-    if (window.fleetId !== fleetId && window.fleetId !== null) return [];
-    const paneRefs = window.pending
-      .filter(item => isClosed(window.windowRef) || isClosed(item.paneRef))
-      .filter(item => window.windowId === undefined || item.paneId === undefined)
-      .map(item => item.paneRef);
-    return paneRefs.length ? [{ windowRef: window.windowRef, paneRefs: [...new Set(paneRefs)] }] : [];
-  });
+/** Record matching durable release evidence. Undefined means unresolved; null means retired without a known assignment. */
+export function reconcileReleases(
+  state: AnnotationOutboxState, fleetId: string, releasedRefs: ReadonlyArray<string>,
+): void {
+  const released = new Set(releasedRefs);
+  for (const window of state.windows) {
+    if (window.fleetId !== fleetId) continue;
+    const windowClosed = released.has(window.windowRef);
+    if (windowClosed && window.windowAssignment === undefined) window.windowAssignment = null;
+    for (const pending of window.pending) {
+      if ((windowClosed || released.has(pending.paneRef)) && pending.paneAssignment === undefined) {
+        pending.paneAssignment = null;
+      }
+    }
+  }
 }
 
 export function nextPending(state: AnnotationOutboxState, fleetId: string) {
   for (const window of state.windows) {
-    if (window.fleetId !== fleetId || window.windowId === undefined) continue;
+    if (window.fleetId !== fleetId || window.windowAssignment === undefined) continue;
     const next = window.pending[0];
-    if (next?.paneId !== undefined) {
+    if (next?.paneAssignment !== undefined) {
       const { entryId, presentationRevision: _presentationRevision, image, ...frame } = next.frame;
       const bytes = Buffer.from(image, "base64");
       return {
         bytes,
         record: {
           sourceEpoch: window.sourceEpoch, sourceSequence: next.sourceSequence, sourceEventId: next.sourceEventId,
-          windowId: window.windowId, paneId: next.paneId, entryId, kind: "frame_commit" as const,
+          entryId, kind: "frame_commit" as const,
+          source: {
+            windowRef: window.windowRef, windowAssignment: window.windowAssignment,
+            paneRef: next.paneRef, paneAssignment: next.paneAssignment,
+          },
           frame: {
             ...frame,
             image: {
