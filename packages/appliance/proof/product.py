@@ -26,8 +26,9 @@ def main():
     if options.hold_attachment and options.app_id:
         parser.error("--hold-attachment uses the compiled native proof fixture")
     compositor_socket = os.environ.get("SURF_ACE_COMPOSITOR_SOCKET")
-    if options.hold_attachment and not compositor_socket:
-        parser.error("--hold-attachment requires the packaged compositor Unix socket")
+    capture_trace = os.environ.get("SURF_ACE_PROOF_CAPTURE_TRACE")
+    if options.hold_attachment and (not compositor_socket or not capture_trace):
+        parser.error("--hold-attachment requires the compositor relay socket and its capture trace")
 
     def cli(*arguments):
         process = subprocess.run([str(options.cli.resolve()), *arguments],
@@ -47,14 +48,47 @@ def main():
             }}) + "\n")
         return result
 
-    def native_group(token):
+    def compositor_status():
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(3)
             connection.connect(compositor_socket)
             connection.sendall(b'{"type":"get_status"}\n')
-            status = json.loads(connection.makefile("rb").readline())["status"]
+            with connection.makefile("rb") as stream:
+                return json.loads(stream.readline())["status"]
+
+    def native_group(token, status):
         return next((group for group in (status.get("native_pane_window_groups") or [])
                      if group.get("launchToken") == token), None)
+
+    def pending_capture_ipc(entry, token):
+        status = compositor_status()
+        for projection in status.get("pane_presentations", []):
+            route = projection["window_route"]
+            identity = {
+                "window_id": route["window_id"],
+                "window_incarnation": route["window_incarnation"],
+                "surface_epoch": projection["presentation_generation"]["surface_epoch"],
+                "host_incarnation": route["host"]["host_incarnation"],
+                "request_revision": projection["request_revision"],
+                "focus": status["runtime"].get("active_focus_target"),
+            }
+            witnesses = projection.get("layout", {}).get("entry_witnesses", {})
+            for pane_id, witness in witnesses.items():
+                if witness.get("entry_id") != entry or witness.get("native_launch_token") != token:
+                    continue
+                for line in Path(capture_trace).read_text().splitlines():
+                    try:
+                        observed = json.loads(line)
+                    except json.JSONDecodeError:
+                        # The relay can still be writing the last trace record.
+                        continue
+                    if (observed["pane_id"] == pane_id and observed["presentation"] == identity
+                            and observed["expected_entry"] == {"entry_id": entry}
+                            and observed["response"].get("pending") is True
+                            and observed["response"].get("ok") is False):
+                        assert not (native_group(token, status) or {}).get("primaryWindowId")
+                        return observed
+        return None
 
     def follow(original, accept, description):
         def verify(receipt):
@@ -122,16 +156,24 @@ def main():
     output = evidence / "composed.png"
     if options.hold_attachment:
         until("native process did not reach its pre-Wayland gate", ready.is_file)
-        assert not (native_group(token) or {}).get("primaryWindowId")
+        assert not (native_group(token, compositor_status()) or {}).get("primaryWindowId")
         capture = cli("capture", address, "--out", str(output))
         assert capture.get("state") == "pending", capture
         original_id = capture["requestId"]
+        ipc_receipt = until("original capture never reached the pre-attachment IPC wait",
+                            lambda: pending_capture_ipc(entry, token))
         held_receipt = cli("status", original_id)
         assert held_receipt.get("state") == "pending" and not output.exists(), held_receipt
         held_native = cli("native", "status", address)
         assert held_native["entryId"] == entry and held_native["launchToken"] == token
         assert held_native.get("nativeHost") == "pending", held_native
-        assert not (native_group(token) or {}).get("primaryWindowId")
+        assert not (native_group(token, compositor_status()) or {}).get("primaryWindowId")
+        (evidence / "held-capture-ipc.json").write_text(json.dumps({
+            "requestId": original_id,
+            "launchToken": token,
+            "desktopPresentationRevision": held_native["presentationRevision"],
+            "compositor": ipc_receipt,
+        }, indent=2) + "\n")
         release.touch()
     native = until("exact CLI launch did not have an applied host and overlay state", applied_native)
     if not options.hold_attachment:
@@ -147,7 +189,7 @@ def main():
                              "replacement Chromium entry did not load")
         replacement_entry = replacement["entryId"]
         assert replacement_entry != entry
-        assert native_group(token) is None, "old native launch stayed attached after replacement"
+        assert native_group(token, compositor_status()) is None, "old native launch stayed attached after replacement"
         after = cli("native", "status", address)
         assert after["entryId"] == replacement_entry and not after.get("launchToken"), after
         rendered = evidence / "chromium.png"
