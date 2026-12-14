@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, WebContentsView } from "electron";
-import { current, panes, type Entry, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
+import { current, panes, type CaptureReservation, type Entry, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import type { ProductAppliance, NativeEvent, PresentationSnapshot } from "./appliance-host.js";
@@ -103,6 +103,8 @@ export class Views {
   private updateNumber = 0;
   private painting = Promise.resolve();
   private lastTrace = "";
+  private presenting?: { fleetId: string; installationId: string; sessionId: string };
+  private badgesConfirmed = false;
   private drawings = new Map<string, { windowRef: string; frame: CompletedAnnotationFrame }>();
   quitting = false;
 
@@ -180,6 +182,11 @@ export class Views {
     frame?.window.focus();
   }
 
+  trustBadges(presenting?: { fleetId: string; installationId: string; sessionId: string }) {
+    this.badgesConfirmed = !!presenting;
+    if (presenting) this.presenting = presenting;
+  }
+
   setStatus(status: string) {
     this.status = status;
     this.redraw();
@@ -251,7 +258,7 @@ export class Views {
       loadChrome();
     });
     window.on("closed", () => {
-      this.appliance.bridge?.dispose(ref);
+      this.appliance.bridge?.dispose(ref, frame.incarnation, !this.quitting);
       for (const pane of frame.panes.values()) this.closeView(pane);
       for (const ref of frame.panes.keys()) this.drawings.delete(ref);
       frame.panes.clear();
@@ -294,7 +301,7 @@ export class Views {
     const visible: typeof state.names = [];
     const paints = state.windows.map(async (local) => {
       const frame = this.frames.get(local.ref) ?? this.createFrame(local);
-      const windowName = state.names.find(({ ref }) => ref === local.ref);
+      const windowName = this.badgesConfirmed ? state.names.find(({ ref }) => ref === local.ref) : undefined;
       const bounds = frame.window.getContentBounds();
       const leaves: Leaf[] = [];
       const dividers: Divider[] = [];
@@ -350,10 +357,10 @@ export class Views {
         }
         this.observeFrame(frame, ref, pane);
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
-        const delivered = saved && deliveryState(state.annotations, saved.eventId)?.phase === "delivered";
+        const delivery = saved && deliveryState(state.annotations, saved.eventId)?.phase;
         return {
           ref, rect, hidden, drawing: draft?.frame.frameId, popped: frame.popOut === ref, canPop: leaves.length > 1,
-          annotation: saved ? delivered ? "Delivered" : "Saved locally" : "",
+          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
           label: label === undefined ? "Pending name" : `${windowName!.windowLabel}${label}`,
           phase: pane.message ?? (entry && pane.phase === "loading" ? "Loading" : ""),
           source: entry && "url" in entry ? entry.url : "",
@@ -385,13 +392,14 @@ export class Views {
     await Promise.all(paints);
     if (update !== this.updateNumber) return;
     visible.sort((a, b) => a.ref.localeCompare(b.ref));
-    const fleetId = state.binding?.fleetId ?? null;
-    const installationId = state.binding?.installationId ?? null;
-    const badgeState = JSON.stringify([fleetId, installationId, state.revision, visible]);
+    const fleetId = this.presenting?.fleetId ?? state.binding?.fleetId ?? null;
+    const installationId = this.presenting?.installationId ?? state.binding?.installationId ?? null;
+    const sessionId = this.presenting?.sessionId ?? state.presentingSessionId ?? null;
+    const badgeState = JSON.stringify([fleetId, installationId, sessionId, state.revision, visible]);
     if (badgeState !== this.lastTrace) {
       this.lastTrace = badgeState;
       console.error(JSON.stringify({
-        type: "badgeTrace", fleetId, installationId,
+        type: "badgeTrace", fleetId, installationId, sessionId,
         revision: state.revision, windows: visible,
       }));
     }
@@ -629,26 +637,44 @@ export class Views {
     return { selection: null, viewport: null };
   }
 
-  async capture(paneRef: string, entryId: string | null, includeDrawings = false): Promise<{
-    bytes: Buffer; width: number; height: number; viewport: Viewport; presentationRevision: number; composition?: Composition;
-  }> {
+  reserveCapture(paneRef: string, entryId: string | null): CaptureReservation {
     for (const frame of this.frames.values()) {
       const pane = frame.panes.get(paneRef);
       if (!pane || (pane.entry?.entryId ?? null) !== entryId) continue;
-      const epoch = pane.epoch;
+      return {
+        windowRef: frame.ref, windowIncarnation: frame.incarnation, paneRef, guestId: pane.view.webContents.id,
+        epoch: pane.epoch, entryId, presentationRevision: frame.presentationRevision,
+        windowBounds: frame.window.getContentBounds(), viewport: this.viewport(frame, pane),
+        drawingId: this.drawings.get(paneRef)?.frame.frameId,
+      };
+    }
+    throw new Error("The requested presentation is no longer available");
+  }
+
+  async capture(paneRef: string, entryId: string | null, includeDrawings = false, reservation = this.reserveCapture(paneRef, entryId)): Promise<{
+    bytes: Buffer; width: number; height: number; viewport: Viewport; presentationRevision: number; composition?: Composition;
+  }> {
+    const frame = this.frames.get(reservation.windowRef);
+    const pane = frame?.panes.get(paneRef);
+    if (frame && pane) {
+      const requireReservedPresentation = () => {
+        const current = this.reserveCapture(paneRef, entryId);
+        if (JSON.stringify(current) !== JSON.stringify(reservation)) throw new Error("The reserved capture presentation changed");
+      };
+      requireReservedPresentation();
       await pane.ready;
-      if (pane.epoch !== epoch) throw new Error("The pane changed before capture");
+      requireReservedPresentation();
       if (pane.phase === "failed") throw new Error(pane.message);
       const drawing = this.drawings.get(paneRef);
       if (!this.visible(frame) || (frame.popOut && frame.popOut !== paneRef) || (!drawing && !pane.view.getVisible())) {
         throw new Error("The pane has no visible viewport");
       }
-      const bounds = pane.view.getBounds();
       const presentationRevision = frame.presentationRevision;
-      const viewport = this.viewport(frame, pane);
+      const viewport = reservation.viewport;
       if (this.appliance.configured) {
         if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
         const result = await this.appliance.bridge.capture({ windowRef: frame.ref, paneRef, entryId, presentationRevision });
+        requireReservedPresentation();
         if (result.entryId !== entryId || result.windowIncarnation !== frame.incarnation ||
             result.presentationRevision !== presentationRevision) throw new Error("The composed frame does not match the requested presentation");
         const { png, width, height, outputId, logicalRect, pixelRect, rotation, scale } = result;
@@ -663,6 +689,7 @@ export class Views {
         const drawn = includeDrawings ?
           await frame.window.webContents.executeJavaScript(`drawingPng(${JSON.stringify(paneRef)})`) as string | undefined : undefined;
         const image = Buffer.from(drawn ?? drawing.frame.image, "base64");
+        requireReservedPresentation();
         const native = nativeImage.createFromBuffer(image);
         return {
           bytes: image, ...native.getSize(), viewport: drawing.frame.viewport,
@@ -678,11 +705,7 @@ export class Views {
           throw new Error("Chromium could not copy the pane frame: " + error.message);
         });
       }
-      const currentBounds = pane.view.getBounds();
-      if (pane.epoch !== epoch || frame.presentationRevision !== presentationRevision ||
-          bounds.width !== currentBounds.width || bounds.height !== currentBounds.height) {
-        throw new Error("The presentation changed during capture");
-      }
+      requireReservedPresentation();
       if (image.isEmpty()) throw new Error("Chromium returned an empty frame");
       const { width, height } = image.getSize();
       let bytes = image.toPNG();
@@ -695,6 +718,7 @@ export class Views {
             `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes })})`,
           ) as string;
           bytes = Buffer.from(encoded, "base64");
+          requireReservedPresentation();
         }
       }
       return { bytes, width, height, viewport, presentationRevision };

@@ -1,7 +1,7 @@
 import { app, dialog, Menu, powerMonitor, protocol } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { readFile, unlink } from "node:fs/promises";
+import { appendFile, readFile, unlink } from "node:fs/promises";
 import { join, resolve as absolute } from "node:path";
 import { Fleet, type Command, type MediaLane } from "./fleet.js";
 import {
@@ -220,7 +220,7 @@ function wireReceipt(message: Command, receipt: Receipt, media: MediaLane, reque
   }
   const {
     target: _target, paneRef: _pane, action: _action, capture, fields,
-    fingerprint: _fingerprint, includeDrawings: _includeDrawings, nativeIntent: _intent, ...result
+    fingerprint: _fingerprint, includeDrawings: _includeDrawings, captureReservation: _reservation, nativeIntent: _intent, ...result
   } = receipt;
   if (!capture) return { ...result, ...fields };
   const { width, height, viewport, composition } = capture;
@@ -244,7 +244,8 @@ function inspect(message: Command) {
     const delivery = drawing && deliveryState(state.annotations, drawing.eventId);
     return {
       ...result, content: publicEntry(current(pane)), ...views.read(pane.ref, fields.entryId),
-      annotation: { saved: !!drawing, delivery: delivery?.phase === "delivered" ? "delivered" : drawing ? "pending" : "none" },
+      annotation: { saved: !!drawing, delivery: delivery?.phase === "delivered" ? "delivered" :
+        delivery?.phase === "unavailable" ? "gap" : drawing ? "pending" : "none" },
     };
   }
   const history = pane.history.map(publicEntry);
@@ -328,9 +329,13 @@ async function readNative(message: Command) {
   const active = "targetId" in (entry ?? {}) ? pane.targets?.[(entry as Entry & { targetId: string }).targetId] : undefined;
   const targetId = message.args.targetId;
   const target = typeof targetId === "string" ? pane.targets?.[targetId] : active;
+  if (typeof targetId === "string" && !target) {
+    return resultFor(message, "failed", { code: "stale_target_epoch", message: "The registered native target is unavailable" });
+  }
   const status = views.nativeStatus(window.ref);
   return {
-    ...result, entryId: entry?.entryId ?? null, targetId: target?.targetId, launchToken: target?.launchToken,
+    ...result, entryId: entry?.entryId ?? null, targetId: target?.targetId, targetEpoch: target?.targetEpoch,
+    registrationState: target?.registrationState, launchToken: target?.launchToken,
     nativeHost: status.nativeHost ?? "unavailable", overlayRegions: status.overlayRegions ?? "unavailable",
     presentationRevision: status.presentationRevision, focused: status.focusPaneRef === pane.ref,
     accessoryCount: status.accessoryCount ?? 0,
@@ -550,19 +555,26 @@ async function commitCommand(message: Command, key: string, signature: string, s
           receipt.fields = { frameId, removedStrokeIds };
           break;
         }
-        case "capture":
+        case "capture": {
           receipt.includeDrawings = args.includeDrawings === true;
           receipt.entryId = current(pane)?.entryId ?? null;
           if (receipt.entryId !== args.entryId) throw new EditError("stale_content", "The requested entry is no longer current", contentFields(pane));
+          await views.present();
+          try {
+            receipt.captureReservation = views.reserveCapture(pane.ref, receipt.entryId);
+          } catch (error) {
+            throw new EditError("capture_unavailable", String(error));
+          }
           receipt.state = "pending";
           break;
+        }
       }
     } catch (error) {
       receipt.state = "failed";
       receipt.code = error instanceof EditError ? error.code : "save_failed";
       receipt.message = error instanceof Error ? error.message : String(error);
       if (error instanceof EditError && error.details) receipt.fields = { details: error.details };
-      else receipt.stage = "save";
+      else receipt.stage = receipt.code === "capture_unavailable" ? "capture" : "save";
     }
   }
   state.receipts[key] = receipt;
@@ -597,10 +609,11 @@ async function finishNative(key: string, intent: NativeIntent) {
   }).catch((error) => views.setError("Could not save native receipt · " + String(error)));
 }
 
-async function finishCapture(key: string, receipt: Receipt) {
+async function finishCapture(key: string, receipt: Receipt, restored = false) {
   let update: Partial<Receipt>;
   try {
-    const image = await views.capture(receipt.paneRef!, receipt.entryId ?? null, receipt.includeDrawings);
+    if (restored || !receipt.captureReservation) throw new Error("The original capture frame is unavailable after relaunch");
+    const image = await views.capture(receipt.paneRef!, receipt.entryId ?? null, receipt.includeDrawings, receipt.captureReservation);
     const asset = randomUUID();
     await store.writeAsset(asset, image.bytes);
     update = {
@@ -671,6 +684,10 @@ app.on("before-quit", () => {
 
 async function start() {
   await app.whenReady();
+  const diagnosticLog = process.env.SURF_ACE_CLIENT_DIAGNOSTIC_LOG;
+  if (diagnosticLog) await appendFile(diagnosticLog, JSON.stringify({
+    event: "app_launch", version: app.getVersion(), commit: SURF_ACE_COMMIT,
+  }) + "\n").catch((error) => console.error("App launch diagnostic:", String(error)));
   store = await Store.restore(root);
   appliance = configuredAppliance();
   handleAssets();
@@ -721,21 +738,22 @@ async function start() {
     platform: process.platform === "darwin" ? "macos" : process.platform,
   }, { actions: availableActions(), contentKinds, annotations: ["append"], binaryParts: true }, {
     command, status: (status) => views.setStatus(status), present: () => views.present(),
+    trustBadges: (presenting) => views.trustBadges(presenting),
     annotations: (session) => annotations.setSession(session), onAssignment: () => annotations.wake(),
   }, moveTo && expectedFleet ? { url: new URL(moveTo).href, fleetId: expectedFleet } : undefined);
   await views.present();
   if (moveTo && !expectedFleet) views.setError("A deliberate fleet move requires the expected fleet ID");
-  fleet.start();
-  powerMonitor.on("resume", () => fleet.resume());
-  process.on("SIGTERM", () => app.quit());
   for (const [key, receipt] of Object.entries(store.state.receipts)) {
-    if (receipt.action === "capture" && receipt.state === "pending") void finishCapture(key, receipt);
+    if (receipt.action === "capture" && receipt.state === "pending") await finishCapture(key, receipt, true);
     if (receipt.nativeIntent && receipt.state !== "failed") {
       const { nativeIntent } = receipt;
       const pane = locate(store.state, nativeIntent.windowRef, nativeIntent.paneRef)?.pane;
       if (pane && current(pane)?.entryId === nativeIntent.entryId) void finishNative(key, { ...nativeIntent, reconcileOnly: true });
     }
   }
+  fleet.start();
+  powerMonitor.on("resume", () => fleet.resume());
+  process.on("SIGTERM", () => app.quit());
 }
 
 if (app.requestSingleInstanceLock()) {

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { Bonjour, type Service } from "bonjour-service";
 import WebSocket, { type RawData } from "ws";
-import { changeInventory, inventory, type Store, type Target, type WindowName } from "./model.js";
+import { changeInventory, inventory, replaceRetiredRef, type Store, type Target, type WindowName } from "./model.js";
 import { Transfers } from "./transfers.js";
 import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/protocol/outbound";
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
@@ -20,7 +21,14 @@ type Reply = Envelope & {
   code?: string;
   message?: string;
   cursor?: Cursor;
+  sourceId?: string;
 };
+
+class FleetReplyError extends Error {
+  constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
+    super(message);
+  }
+}
 
 export type Command = Envelope & {
   type: "invoke" | "status";
@@ -35,18 +43,21 @@ export type MediaLane = Pick<Transfers, "accept" | "offer">;
 class Connection {
   readonly socket: WebSocket;
   readonly transfers: Transfers;
+  readonly lifetime = new AbortController();
   private outgoing = Promise.resolve();
   private pending = new Map<string, { resolve: (message: Reply) => void; reject: (error: Error) => void }>();
   published = 0;
   publishing = false;
   binding?: Pick<Reply, "fleetId" | "installationId" | "sessionId">;
   joined = false;
+  annotationsStarted = false;
 
   constructor(url: string, staging: string, onCommand: (message: Command, media: MediaLane) => Promise<object>) {
     this.socket = new WebSocket(url, { maxPayload: 0, perMessageDeflate: false });
     this.transfers = new Transfers(staging, (data) => this.send(data));
     this.socket.on("message", (packet, binary) => this.receive(packet, binary, onCommand));
     this.socket.on("close", () => {
+      this.lifetime.abort();
       this.transfers.close();
       for (const exchange of this.pending.values()) exchange.reject(new Error("Fleet disconnected"));
       this.pending.clear();
@@ -78,7 +89,7 @@ class Connection {
       if (message.type !== "error") exchange.resolve(message as Reply);
       else if (message.code === "annotation_context_image_invalid" || message.code === "annotation_record_too_large") {
         exchange.reject(new AnnotationRecordRejected(message.code));
-      } else exchange.reject(new Error(message.message ?? message.code ?? "Fleet request failed"));
+      } else exchange.reject(new FleetReplyError(message.code, message.message ?? message.code ?? "Fleet request failed", message.details));
     } else if (message.type === "invoke" || message.type === "status") {
       void onCommand(message, this.transfers).then(
         (result) => this.send({ v: 1, type: "result", id: message.id, ...result }),
@@ -126,6 +137,7 @@ type FleetHooks = {
   status: (status: string) => void;
   command: (command: Command, media: MediaLane) => Promise<object>;
   annotations: (session?: AnnotationSession) => void;
+  trustBadges: (presenting?: NonNullable<Connection["binding"]>) => void;
   onAssignment: () => void;
 };
 
@@ -299,6 +311,7 @@ export class Fleet {
       state.confirmed = 0;
       changeInventory(state);
       await this.store.save(state);
+      this.hooks.trustBadges();
     });
     await this.hooks.present();
   }
@@ -321,8 +334,7 @@ export class Fleet {
       let changed = !state.binding || state.binding.url !== url;
       if (welcome.highestRef && BigInt(welcome.highestRef) >= BigInt(state.nextRef)) {
         state.nextRef = String(BigInt(welcome.highestRef) + 1n);
-        state.names = [];
-        state.announce = undefined;
+        this.hooks.trustBadges();
         changed = true;
       }
       if (parked && !state.binding) {
@@ -348,10 +360,6 @@ export class Fleet {
     this.tried.clear();
     this.hooks.status("Joined fleet");
     this.changed();
-    this.hooks.annotations({
-      fleetId: welcome.fleetId,
-      appendAnnotation: (pending) => this.appendAnnotation(connection, pending),
-    });
   }
 
   changed() {
@@ -380,13 +388,17 @@ export class Fleet {
       return announce;
     });
     if (!snapshot || !this.isCurrent(connection, revision)) return;
-    const assignment = await connection.ask("announce", snapshot);
+    let assignment;
+    try {
+      assignment = await connection.ask("announce", snapshot);
+    } catch (error) {
+      if (!(error instanceof FleetReplyError) || !await this.recoverInventory(connection, revision, error)) throw error;
+      return;
+    }
     if (assignment.type !== "assign" || assignment.revision !== revision) throw new Error("Unexpected fleet assignment");
     await this.store.order(async () => {
       if (!this.isCurrent(connection, revision)) return;
       const state = this.store.state;
-      const released = new Set(assignment.released?.map(({ ref }) => ref));
-      const releases = state.releases.filter(({ ref }) => !released.has(ref));
       const annotations = structuredClone(state.annotations);
       const fleetId = state.binding!.fleetId;
       reconcileAssignments(annotations, assignment.windows.map((window) => ({
@@ -395,28 +407,78 @@ export class Fleet {
           ref: pane.ref, assignment: { id: pane.paneId, generation: pane.paneGeneration },
         })),
       })));
-      reconcileReleases(annotations, fleetId, [...released]);
-      if (JSON.stringify(state.names) !== JSON.stringify(assignment.windows) || releases.length !== state.releases.length ||
+      if (JSON.stringify(state.names) !== JSON.stringify(assignment.windows) || state.presentingSessionId !== connection.binding!.sessionId ||
           JSON.stringify(state.annotations) !== JSON.stringify(annotations)) {
-        await this.store.save({ ...state, names: assignment.windows, releases, annotations });
+        await this.store.save({ ...state, names: assignment.windows, presentingSessionId: connection.binding!.sessionId, annotations });
       }
     });
     if (!this.isCurrent(connection, revision)) return;
+    this.hooks.trustBadges(connection.binding);
     await this.hooks.present();
     if (!this.isCurrent(connection, revision)) return;
     const response = await connection.ask("confirm", { revision });
     if (response.type !== "confirmed" || response.revision !== revision) throw new Error("Unexpected fleet confirmation");
     await this.store.order(async () => {
-      if (this.isCurrent(connection, revision) && this.store.state.confirmed !== revision) {
-        await this.store.save({ ...this.store.state, confirmed: revision });
+      if (!this.isCurrent(connection, revision)) return;
+      const state = this.store.state;
+      const released = new Set(assignment.released?.map(({ ref }) => ref));
+      const releases = state.releases.filter(({ ref }) => !released.has(ref));
+      const annotations = structuredClone(state.annotations);
+      reconcileReleases(annotations, connection.binding!.fleetId, [...released]);
+      if (state.confirmed !== revision || releases.length !== state.releases.length ||
+        JSON.stringify(state.annotations) !== JSON.stringify(annotations)) {
+        await this.store.save({ ...state, confirmed: revision, releases, annotations });
       }
     });
     connection.published = revision;
+    if (!connection.annotationsStarted && this.isCurrent(connection, revision)) {
+      connection.annotationsStarted = true;
+      this.hooks.annotations({
+        fleetId: connection.binding!.fleetId,
+        appendAnnotation: (pending) => this.appendAnnotation(connection, pending),
+      });
+    }
     this.hooks.onAssignment();
   }
 
+  private async recoverInventory(connection: Connection, revision: number, error: FleetReplyError) {
+    if (!["stale_inventory", "invalid_inventory", "stale_assignment", "retired_ref"].includes(error.code)) return false;
+    this.hooks.trustBadges();
+    await this.hooks.present();
+    return this.store.order(async () => {
+      if (!this.isCurrent(connection, revision)) return true;
+      const state = structuredClone(this.store.state);
+      const accepted = error.details?.acceptedRevision;
+      if ((error.code === "stale_inventory" || error.code === "invalid_inventory") &&
+          (typeof accepted !== "number" || !Number.isSafeInteger(accepted) || accepted < revision)) return false;
+      if (typeof accepted === "number") state.revision = Math.max(state.revision, accepted);
+      if (error.code === "retired_ref") {
+        const ref = error.details?.ref;
+        if (typeof ref !== "string" || !replaceRetiredRef(state, ref)) return false;
+      }
+      state.names = [];
+      state.releases = state.releases.map(({ ref }) => ({ ref, assignment: null }));
+      changeInventory(state);
+      await this.store.save(state);
+      return true;
+    });
+  }
+
   private async appendAnnotation(connection: Connection, pending: PendingAnnotation) {
-    if (!connection.joined || this.connection !== connection) throw new Error("Fleet disconnected");
+    let attempt = 0;
+    for (;;) {
+      if (!connection.joined || this.connection !== connection || connection.lifetime.signal.aborted) throw new Error("Fleet disconnected");
+      try {
+        return await this.sendAnnotation(connection, pending);
+      } catch (error) {
+        if (!(error instanceof FleetReplyError) || error.code !== "service_unavailable") throw error;
+        const backoff = Math.min(30_000, 250 * 2 ** attempt++);
+        await pause(Math.random() * backoff, undefined, { signal: connection.lifetime.signal });
+      }
+    }
+  }
+
+  private async sendAnnotation(connection: Connection, pending: PendingAnnotation) {
     const { record, bytes } = pending;
     let sending = record;
     if (record.kind === "frame_commit") {
@@ -425,9 +487,13 @@ export class Fleet {
       const image = connection.transfers.offer(bytes, metadata);
       sending = { ...record, frame: { ...record.frame, image } };
     }
-    const reply = await connection.ask("annotation.append", { record: sending });
-    if (reply.type !== "annotation.appended" || !reply.cursor) throw new Error("Expected the durable annotation cursor");
-    return { cursor: reply.cursor };
+    try {
+      const reply = await connection.ask("annotation.append", { record: sending });
+      if (reply.type !== "annotation.appended" || !reply.cursor || !reply.sourceId) throw new Error("Expected the durable annotation source and cursor");
+      return { cursor: reply.cursor, sourceId: reply.sourceId };
+    } finally {
+      if (sending.kind === "frame_commit") connection.transfers.forgetOffer(sending.frame.image.transferId);
+    }
   }
 
   private isCurrent(connection: Connection, revision: number) {

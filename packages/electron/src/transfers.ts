@@ -50,6 +50,10 @@ export class Transfers {
     return { ...info, transferId };
   }
 
+  forgetOffer(transferId: string) {
+    this.outgoing.delete(transferId);
+  }
+
   async accept(descriptor: BlobDescriptor) {
     const { transferId } = descriptor;
     if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(transferId)) throw new Error("Invalid transfer ID");

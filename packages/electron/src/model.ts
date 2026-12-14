@@ -42,6 +42,18 @@ export type Inventory = {
   windows: { ref: string; assignment: AssignmentKey | null; panes: { ref: string; assignment: AssignmentKey | null }[] }[];
   releases: Release[];
 };
+export type CaptureReservation = {
+  windowRef: string;
+  windowIncarnation: string;
+  paneRef: string;
+  guestId: number;
+  epoch: number;
+  entryId: string | null;
+  presentationRevision: number;
+  windowBounds: { x: number; y: number; width: number; height: number };
+  viewport: Viewport;
+  drawingId?: string;
+};
 export type Receipt = {
   controllerId: string;
   requestId: string;
@@ -54,6 +66,7 @@ export type Receipt = {
   contentRevision?: number;
   presentationRevision?: number;
   includeDrawings?: boolean;
+  captureReservation?: CaptureReservation;
   nativeIntent?: import("./appliance-host.js").NativeIntent;
   capture?: { asset: string; width: number; height: number; viewport: Viewport; blob: BlobInfo; composition?: import("@surf-ace/protocol/outbound").Composition };
   fields?: Record<string, unknown>;
@@ -75,6 +88,7 @@ export type State = {
   selectedUrl?: string;
   parkedFleets: Record<string, ParkedFleet>;
   announce?: Inventory;
+  presentingSessionId?: string;
   names: WindowName[];
   receipts: Record<string, Receipt>;
 };
@@ -201,6 +215,21 @@ export function closeWindow(state: State, window: LocalWindow) {
     fleet.names = retire(fleet.names, fleet.releases, window.ref);
   }
   state.windows = state.windows.filter(({ ref }) => ref !== window.ref);
+}
+
+export function replaceRetiredRef(state: State, ref: string) {
+  const window = state.windows.find((item) => item.ref === ref || panes(item.tree).some((pane) => pane.ref === ref));
+  if (!window) return false;
+  state.releases.push({ ref, assignment: null });
+  if (window.ref === ref) {
+    finalizeWindow(state.annotations, ref);
+    window.ref = makeRef(state);
+    for (const pane of panes(window.tree)) pane.ref = makeRef(state);
+  } else {
+    const pane = panes(window.tree).find((item) => item.ref === ref)!;
+    pane.ref = makeRef(state);
+  }
+  return true;
 }
 
 export function paneKey(state: State, window: LocalWindow, paneRef: string): PaneKey | null {

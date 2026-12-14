@@ -58,18 +58,28 @@ export type NativeEvent = {
   message?: string;
 };
 
-type WindowBridge = { bridge: ApplianceBridge; snapshot: PresentationSnapshot; observed?: ApplianceObservation };
+type WindowBridge = {
+  bridge: ApplianceBridge;
+  snapshot: PresentationSnapshot;
+  updating?: Promise<unknown>;
+  observed?: ApplianceObservation;
+};
 
 function paneInstance(snapshot: PresentationSnapshot, ref: string) {
   return `${snapshot.windowIncarnation}/${ref}`;
 }
 
+function surfaceIdentity(snapshot: PresentationSnapshot) {
+  return `${snapshot.windowRef}/${snapshot.windowIncarnation}`;
+}
+
 function materialization(snapshot: PresentationSnapshot, intent?: NativeIntent): NativePaneMaterialization {
-  const { revision, layoutRevision, windowRef, windowIncarnation } = snapshot;
+  const { revision, layoutRevision, windowIncarnation } = snapshot;
+  const surfaceId = surfaceIdentity(snapshot);
   return {
     op: intent ? "native_pane.host" : "native_pane.update",
     focus: {
-      surfaceId: windowRef, focusedPaneId: null, focusedPaneInstanceId: null,
+      surfaceId, focusedPaneId: null, focusedPaneInstanceId: null,
       geometryRevision: revision as Revision, topologyEpoch: layoutRevision as TopologyRevision, surfaceEpoch: windowIncarnation,
     },
     panes: snapshot.panes.filter((pane) => !intent || intent.paneRef === pane.paneRef).map((pane) => {
@@ -84,7 +94,7 @@ function materialization(snapshot: PresentationSnapshot, intent?: NativeIntent):
         ...result, target: "native_app", nativeApp: { appId, args, launchMode },
         process: cwd || env ? { command: appId, args, cwd, env } : undefined,
         windowGroup: {
-          launchIdentity: { launchToken: intent.operationId, paneId: pane.paneRef, paneInstanceId: geometry.paneInstanceId, surfaceId: windowRef },
+          launchIdentity: { launchToken: intent.operationId, paneId: pane.paneRef, paneInstanceId: geometry.paneInstanceId, surfaceId },
           policy: {
             accessoryVisibility: "focused_pane_only", clipToPane: false, constrainToPane: false,
             denyForeignToplevels: true, primaryVisibility: "always", sameLaunchSecondaryToplevels: "accept",
@@ -111,6 +121,11 @@ export class ProductAppliance {
 
   async applyPresentation(snapshot: PresentationSnapshot) {
     let window = this.windows.get(snapshot.windowRef);
+    if (window && window.snapshot.windowIncarnation !== snapshot.windowIncarnation) {
+      this.dispose(window.snapshot.windowRef, window.snapshot.windowIncarnation, true);
+      window = undefined;
+    }
+    const previous = window?.snapshot;
     if (!window) {
       const bridge = this.first ?? createApplianceBridge();
       this.first = null;
@@ -122,12 +137,20 @@ export class ProductAppliance {
     window.snapshot = snapshot;
     const source = materialization(snapshot);
     const selected = snapshot.popOut;
-    return window.bridge.applyPresentation({
+    const retired = previous?.panes.filter(({ paneRef, nativeBinding }) => nativeBinding &&
+      snapshot.panes.find((pane) => pane.paneRef === paneRef)?.nativeBinding !== nativeBinding) ?? [];
+    const bridge = window.bridge;
+    for (const { paneRef } of retired) {
+      void bridge.releaseNativeTarget(surfaceIdentity(snapshot), paneRef).catch((error) => {
+        console.error("Native pane release:", String(error));
+      });
+    }
+    window.updating = bridge.applyPresentation({
       windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
       materialization: source,
       panes: snapshot.panes.map(({ paneRef, entryId, rect }) => ({ paneRef, entryId, viewport: selected?.paneRef === paneRef ? selected.viewport : rect })),
       selected: selected ? {
-        paneId: Number(selected.paneRef), paneLineageId: selected.paneRef, content: selected.viewport, overlay: selected.viewport,
+        paneId: Number(selected.paneRef), paneLineageId: paneInstance(snapshot, selected.paneRef), content: selected.viewport, overlay: selected.viewport,
       } : null,
       overlays: snapshot.chromeHitRects.map((rect, index) => {
         const pane = snapshot.panes.find(({ rect: bounds }) => bounds.x === rect.x && bounds.y >= rect.y) ?? snapshot.panes[0];
@@ -138,13 +161,14 @@ export class ProductAppliance {
         };
       }),
     });
+    return window.updating;
   }
 
   private report(window: WindowBridge, value: ApplianceObservation) {
     window.observed = value;
     const { windowRef, windowIncarnation, panes } = window.snapshot;
     const group = value.nativeGroups.find((item) => item.paneFocused);
-    const ref = group && panes.find((pane) => compositorPaneIdForSurface(windowRef, pane.paneRef) === group.paneId)?.paneRef;
+    const ref = group && panes.find((pane) => compositorPaneIdForSurface(surfaceIdentity(window.snapshot), pane.paneRef) === group.paneId)?.paneRef;
     this.listener?.({
       windowRef, windowIncarnation, focusPaneRef: ref ?? null, presentationRevision: value.revision ?? undefined,
       nativeHost: observation(value.phase), overlayRegions: observation(value.phase),
@@ -156,6 +180,11 @@ export class ProductAppliance {
     const window = this.windows.get(intent.windowRef);
     if (!window || !window.snapshot.panes.some((pane) => pane.paneRef === intent.paneRef)) {
       return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable" };
+    }
+    await window.updating;
+    if (this.windows.get(intent.windowRef) !== window ||
+        !window.snapshot.panes.some((pane) => pane.paneRef === intent.paneRef && pane.entryId === intent.entryId)) {
+      return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable", message: "Native target presentation was replaced" };
     }
     if (intent.reconcileOnly) {
       const attached = window.observed?.nativeGroups.some((group) =>
@@ -193,9 +222,17 @@ export class ProductAppliance {
     };
   }
 
-  dispose(windowRef: string) {
-    this.windows.get(windowRef)?.bridge.dispose();
+  dispose(windowRef: string, windowIncarnation: string, retire: boolean) {
+    const window = this.windows.get(windowRef);
+    if (!window || window.snapshot.windowIncarnation !== windowIncarnation) return;
     this.windows.delete(windowRef);
+    if (!retire) return window.bridge.dispose();
+    const releases = window.snapshot.panes.filter(({ nativeBinding }) => nativeBinding).map(({ paneRef }) =>
+      window.bridge.releaseNativeTarget(surfaceIdentity(window.snapshot), paneRef));
+    void Promise.allSettled(releases).then((results) => {
+      for (const result of results) if (result.status === "rejected") console.error("Native pane release:", String(result.reason));
+      window.bridge.dispose();
+    });
   }
 }
 

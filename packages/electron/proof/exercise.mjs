@@ -23,12 +23,19 @@ const children = new Set();
 const desktopSockets = new Set();
 let desktopProxy;
 let typed = "";
+let siteLoads = 0;
+let gatedPage;
 const site = createServer((request, response) => {
   const page = new URL(request.url, "http://127.0.0.1");
   if (page.pathname === "/typed") {
     typed = page.searchParams.get("value");
     return response.writeHead(204).end();
   }
+  if (page.pathname === "/gated") {
+    gatedPage = response;
+    return;
+  }
+  if (page.pathname === "/page") siteLoads++;
   response.writeHead(200, {
     "content-type": "text/html", "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY",
   });
@@ -163,6 +170,17 @@ try {
     await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=820"));
     const resized = await screenshot("resized.png", ["206c9e"]);
     assert.equal(resized.width, 820);
+    const navigations = siteLoads;
+    await call("split", label, "--direction", "horizontal");
+    const split = await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 2);
+    const sibling = split.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+    assert((await screenshot("split-live-document.png", ["206c9e"])).width < resized.width);
+    await call("close", `${first.windowLabel}${sibling.paneLabel}`);
+    await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
+    assert.equal((await screenshot("sibling-closed.png", ["206c9e"])).width, resized.width);
+    assert.equal(siteLoads, navigations);
+    await x("mousemove", "--window", id, "70", "172", "click", "1", "key", "End", "type", " persists");
+    await until(() => typed, (value) => value === "real terminal input persists");
   }
 
   const file = join(out, "fixture.pdf");
@@ -305,11 +323,36 @@ try {
       chrome.close();
     }
   }
+
+  const gated = await call("show", label, `http://127.0.0.1:${site.address().port}/gated`);
+  await until(() => gatedPage, Boolean);
+  const interrupted = await call("capture", label, "--out", join(out, "interrupted.png"));
+  assert.equal(interrupted.state, "pending");
+  const statePath = join(profile, "outbound", "installation.json");
+  const reserved = await until(async () => {
+    const { state } = JSON.parse(await readFile(statePath, "utf8"));
+    return Object.values(state.receipts).find((receipt) => receipt.requestId === interrupted.requestId)?.captureReservation;
+  }, Boolean);
+  assert.equal(reserved.entryId, (await call("inspect", label)).entryId);
+  assert(gated.requestId);
+  const crashed = once(desktop, "exit");
+  desktop.kill("SIGKILL");
+  await crashed;
+  gatedPage.end();
+  desktop = launch(buildB, "desktop-capture-recovery.log");
+  await until(() => call("list"), (value) => value.windows?.[0]?.online);
+  const oldCapture = await call("status", interrupted.requestId);
+  assert.equal(oldCapture.state, "failed");
+  assert.equal(oldCapture.code, "capture_unavailable");
+  assert.match(oldCapture.message, /original capture frame is unavailable after relaunch/);
+  await assert.rejects(stat(join(out, "interrupted.png")), { code: "ENOENT" });
+  gatedPage?.end();
   console.log("Real service and CLI drove protected Chromium, immediate binary PDF capture, and receipt/history restoration across clean quit.");
   if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
 } finally {
   await Promise.all([...children].map(stop));
   for (const socket of desktopSockets) socket.destroy();
   desktopProxy?.close();
+  site.closeAllConnections();
   site.close();
 }
