@@ -176,7 +176,7 @@ export class ProductAppliance {
       throw new Error("The active native binding changed before detach");
     }
     if (window.detached.has(launchToken)) return;
-    await window.bridge.releaseNativeTarget(surfaceIdentity(window.snapshot), paneRef);
+    await window.bridge.releaseNativeTarget(surfaceIdentity(window.snapshot), paneRef, launchToken);
     window.detached.add(launchToken);
   }
 
