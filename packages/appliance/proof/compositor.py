@@ -189,8 +189,10 @@ def main():
             # overlap the other tile without obscuring all underlying pixels.
             left["width"] = root["width"] / 4
             right["x"] = left["width"]
-            sibling = rect(root["width"] * 7 / 8, 0, root["width"] / 8, root["height"])
-            right["width"] = sibling["x"] - left["width"]
+            sibling_boundary = root["width"] * 7 / 8
+            # Leave the scaled fixture's interpolated color edge outside both test crops.
+            sibling = rect(sibling_boundary + 2, 0, root["width"] / 8 - 2, root["height"])
+            right["width"] = sibling_boundary - left["width"] - 2
             generation = dict(surface_id="proof-surface", surface_epoch="proof-instance", topology_epoch=1,
                               geometry_revision=1, focus_revision=0, pane_instances={"native": "lineage"})
             applied(request("native_pane.host", presentation_generation=generation, panes=[dict(
@@ -256,7 +258,7 @@ def main():
                             focus=status()["runtime"].get("active_focus_target"))
             pending = request("capture_presentation_pane", pane_id="renderer", output_path=str(late),
                               presentation=identity, expected_entry={"entry_id": "entry-b"})
-            assert not pending["ok"] and not late.is_file(), "capture accepted an entry before its pixels arrived"
+            assert not pending["ok"] and pending["pending"] and not late.is_file(), "capture did not stay pending for delayed pixels"
             _, unchanged = capture("unchanged-sibling", 2, observed, identity["focus"], "sibling", "sibling-entry")
             assert BLUE in palette(unchanged)
             renderer_color.write_text("28a563\n")
@@ -273,6 +275,9 @@ def main():
             until("focused accessory must overlap visible underlying pixels", focused_colors)
             _, native_frame = capture("native-entry", 2, observed, focus, "native", "native-entry")
             assert ORANGE in palette(native_frame), "native capture omitted the visible accessory"
+            wrong_detach = request("native_pane.detach", pane_id="native", launch_token="replacement-token")
+            assert not wrong_detach["ok"] and not wrong_detach.get("pending"), wrong_detach
+            assert group_ready()["launchToken"] == "fixture-launch"
             renderer_color.write_text("183c90\n")
 
             group = group_ready()
@@ -331,6 +336,9 @@ def main():
                 restart, 2, dict(generation, pane_instances={}), tiles, [])))
             _, recovered = capture("recovered", 2, restart, reply["status"]["runtime"].get("active_focus_target"), "renderer")
             assert ORANGE not in palette(recovered) and BLUE in palette(recovered)
+            until("detach did not acknowledge cleared native members", lambda:
+                  request("native_pane.detach", pane_id="native", launch_token="fixture-launch").get("ok"))
+            applied(request("native_pane.detach", pane_id="native", launch_token="fixture-launch"))
         except Exception:
             try:
                 current = status()

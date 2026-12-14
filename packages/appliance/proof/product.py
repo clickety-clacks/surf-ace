@@ -31,7 +31,8 @@ def main():
             raise AssertionError(f"{arguments[0]} failed with {result.get('code')}")
         with (evidence / "observations.jsonl").open("a") as stream:
             fields = ("type", "state", "code", "requestId", "entryId", "presentationRevision",
-                      "paneId", "width", "height", "viewport")
+                      "paneId", "width", "height", "viewport", "message", "nativeHost", "overlayRegions",
+                      "targetId", "launchToken", "composition")
             stream.write(json.dumps({"action": arguments[0], **{
                 key: result[key] for key in fields if key in result
             }}) + "\n")

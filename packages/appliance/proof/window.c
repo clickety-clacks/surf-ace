@@ -178,7 +178,8 @@ int main(int argc, char **argv) {
     const char *first_title = getenv("SURF_ACE_PROOF_FIRST_TITLE");
     create_window(&primary, argv[1], first_title ? first_title : primary.name, NULL);
     const char *second_title = getenv("SURF_ACE_PROOF_SECOND_TITLE");
-    if (second_title) {
+    const char *second_ready = getenv("SURF_ACE_PROOF_SECOND_READY");
+    if (second_title && !second_ready) {
         second = (struct window){ .name = "second", .color = 0x28a563, .width = 320, .height = 240 };
         create_window(&second, argv[1], second_title, NULL);
     }
@@ -188,7 +189,7 @@ int main(int argc, char **argv) {
     }
     const char *color_file = getenv("SURF_ACE_PROOF_COLOR_FILE");
     const char *title_file = getenv("SURF_ACE_PROOF_TITLE_FILE");
-    if (!color_file && !title_file) {
+    if (!color_file && !title_file && !second_ready) {
         while (wl_display_dispatch(display) >= 0) {}
         return 0;
     }
@@ -196,6 +197,10 @@ int main(int argc, char **argv) {
     struct pollfd events = { .fd = wl_display_get_fd(display), .events = POLLIN };
     while (wl_display_flush(display) >= 0 && poll(&events, 1, 40) >= 0) {
         if (events.revents && wl_display_dispatch(display) < 0) break;
+        if (second_title && second_ready && !second.surface && access(second_ready, F_OK) == 0) {
+            second = (struct window){ .name = "second", .color = 0x28a563, .width = 320, .height = 240 };
+            create_window(&second, argv[1], second_title, NULL);
+        }
         if (title_file) {
             FILE *title = fopen(title_file, "r");
             char next_title[256];

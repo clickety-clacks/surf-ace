@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import signal
+import socket as unix_socket
 import subprocess
 from pathlib import Path
 
@@ -28,6 +29,7 @@ def main():
     runtime.mkdir(mode=0o700)
     socket = scratch / "control"
     events = scratch / "pointer.events"
+    ready = scratch / "map-second"
     script = Path(__file__).with_suffix(".mjs").with_name("bridge.mjs")
     bridge = script.parents[2] / "electron/src/appliance/index.ts"
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(scratch / "config"),
@@ -36,7 +38,8 @@ def main():
     intent = dict(process=dict(command=str(options.window.resolve()), args=["proof-main"],
                                env={"SURF_ACE_PROOF_FIRST_TITLE": "Surf Ace · fixture-incarnation-a",
                                     "SURF_ACE_PROOF_SECOND_TITLE": "Surf Ace · fixture-incarnation-b",
-                                    "SURF_ACE_PROOF_EVENTS": str(events)}),
+                                    "SURF_ACE_PROOF_EVENTS": str(events),
+                                    "SURF_ACE_PROOF_SECOND_READY": str(ready)}),
                   binding=dict(kind="app_id", app_id="proof-main"))
 
     def compositor(log):
@@ -50,8 +53,22 @@ def main():
         node = subprocess.Popen(["node", "--experimental-transform-types", str(script), str(bridge),
                                  str(socket), str(scratch)],
                                 env=env, stdout=log, stderr=log, start_new_session=True)
+        def rpc(kind, **body):
+            with unix_socket.socket(unix_socket.AF_UNIX, unix_socket.SOCK_STREAM) as link:
+                link.settimeout(2)
+                link.connect(str(socket))
+                link.sendall(json.dumps(dict(type=kind, **body)).encode() + b"\n")
+                return json.loads(link.makefile().readline())
+
+        def second_visible():
+            output = scratch / "ordinary-b.png"
+            return rpc("capture_screen", output_path=str(output))["ok"] and GREEN in palette(output)
+
         def activate(label, window):
             until(f"bridge never requested {label}", lambda: (scratch / f"activate-{label}").is_file())
+            if label in ("b", "b-after-restart"):
+                ready.touch()
+                until("second Wayland window never became visible", second_visible)
             prior = events.read_text().splitlines() if events.exists() else []
             windows = until("nested X window was not mapped", lambda:
                             subprocess.run(["xdotool", "search", "--pid", str(process.pid)],
@@ -71,6 +88,7 @@ def main():
             assert node.poll() is None, "bridge fixture failed before restart"
             stop(process)
             socket.unlink(missing_ok=True)
+            ready.unlink(missing_ok=True)
             until("bridge did not observe compositor loss", lambda: (scratch / "disconnected").is_file())
             process = compositor(log)
             activate("b-after-restart", "second")
@@ -79,6 +97,13 @@ def main():
                 assert BLUE in palette(scratch / file)
             for file in ("route-b.png", "route-b-after-dispose.png", "route-b-after-restart.png"):
                 assert GREEN in palette(scratch / file)
+        except Exception:
+            print((scratch / "compositor.log").read_text(errors="replace"), flush=True)
+            try:
+                print(rpc("get_status")["status"].get("pane_presentation_host"), flush=True)
+            except OSError:
+                pass
+            raise
         finally:
             stop(node)
             stop(process)

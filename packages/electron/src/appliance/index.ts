@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
   compositorPaneIdForSurface,
@@ -174,7 +175,23 @@ export class ApplianceBridge {
     return this.serial(async () => {
       const { operationId, launch } = intent;
       try {
-        const reply = await this.request(requestForCompositor({ ...launch, op: "native_pane.host" }));
+        const request = requestForCompositor({
+          ...launch,
+          op: "native_pane.host",
+          panes: launch.panes.map((pane) => ({
+            ...pane,
+            binding_id: operationId,
+            process: pane.process ?? (pane.nativeApp && { command: pane.nativeApp.appId, args: pane.nativeApp.args }),
+            windowGroup: pane.windowGroup && {
+              ...pane.windowGroup,
+              launchIdentity: {
+                ...pane.windowGroup.launchIdentity,
+                targetId: pane.content_id,
+              },
+            },
+          })),
+        });
+        const reply = await this.request(request);
         this.schedule(0);
         return reply.ok === true
           ? { operationId, phase: "pending" }
@@ -186,14 +203,18 @@ export class ApplianceBridge {
     });
   }
 
-  async releaseNativeTarget(surfaceRef: string, paneRef: string): Promise<void> {
-    return this.serial(async () => {
-      const reply = await this.request({
-        type: "native_pane.release", pane_ids: [compositorPaneIdForSurface(surfaceRef, paneRef)],
-      });
-      if (reply.ok !== true) throw new Error(String(reply.error));
-      this.schedule(0);
-    });
+  async releaseNativeTarget(surfaceRef: string, paneRef: string, launchToken: string): Promise<void> {
+    const request = {
+      type: "native_pane.detach",
+      pane_id: compositorPaneIdForSurface(surfaceRef, paneRef),
+      launch_token: launchToken,
+    };
+    for (;;) {
+      const reply = await this.serial(() => this.request(request));
+      if (reply.ok === true) return;
+      if (reply.pending !== true) throw new Error(String(reply.error));
+      await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
+    }
   }
 
   private entryWitness(snapshot: AppliancePresentation, pane: AppliancePresentation["panes"][number]): EntryWitness | undefined {
@@ -207,54 +228,83 @@ export class ApplianceBridge {
   async capture(input: {
     windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number;
   }): Promise<ApplianceCapture> {
-    return this.serial(async () => {
-      const applied = this.applied;
-      const pane = applied?.snapshot.panes.find((candidate) => candidate.paneRef === input.paneRef);
-      if (!applied || applied.snapshot.windowRef !== input.windowRef ||
-          applied.snapshot.revision !== input.presentationRevision || !pane || pane.entryId !== input.entryId) {
-        return { ok: false, code: "superseded", message: "requested appliance presentation is no longer applied" };
+    const snapshot = this.current;
+    if (!snapshot || snapshot.windowRef !== input.windowRef ||
+        snapshot.revision !== input.presentationRevision) {
+      return { ok: false, code: "superseded", message: "requested appliance presentation is no longer applied" };
+    }
+    const pane = snapshot.panes.find((candidate) => candidate.paneRef === input.paneRef);
+    if (!pane || pane.entryId !== input.entryId) {
+      return { ok: false, code: "superseded", message: "requested appliance entry is no longer visible" };
+    }
+    try {
+      for (;;) {
+        const capture = await this.serial(() => this.captureFrame(snapshot, pane));
+        if (capture) return capture;
+        await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
       }
-      let directory: string | undefined;
-      try {
-        directory = await mkdtemp(join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), "surf-ace-capture-"));
-        const path = join(directory, "pane.png");
-        const presentation: CaptureIdentity = {
-          window_id: input.windowRef,
-          window_incarnation: applied.snapshot.windowIncarnation,
-          surface_epoch: applied.snapshot.materialization.focus.surfaceEpoch,
-          host_incarnation: applied.host.host_incarnation,
-          request_revision: applied.revision,
-          focus: this.observation.focus,
-        };
-        const response = await this.request({
-          type: "capture_presentation_pane",
-          pane_id: compositorPaneIdForSurface(applied.snapshot.materialization.focus.surfaceId, input.paneRef),
-          output_path: path,
-          presentation,
-          expected_entry: { entry_id: input.entryId },
-        });
-        if (response.ok !== true) throw new Error(String(response.error));
-        const frame = response.geometry as RawCaptureGeometry | undefined;
-        const witness = this.entryWitness(applied.snapshot, pane);
-        const witnessed = witness && frame && ("native_launch_token" in witness
-          ? frame.nativeLaunchToken === witness.native_launch_token && Number.isSafeInteger(frame.nativeBufferSerial)
-          : frame.rendererFrameId === witness.renderer_frame.frameId && Number.isSafeInteger(frame.rendererBufferSerial));
-        if (!witnessed || !frame || !isDeepStrictEqual(frame.presentation, presentation) ||
-            frame.presentedEntry?.entry_id !== input.entryId || !frame.outputId ||
-            degrees[frame.rotation] === undefined) {
-          throw new Error("compositor returned no matching entry, output and presentation evidence");
-        }
-        const geometry = { ...frame, rotation: degrees[frame.rotation] };
-        return {
-          ok: true, png: await readFile(path), entryId: frame.presentedEntry.entry_id,
-          revision: applied.snapshot.revision, geometry,
-        };
-      } catch (error) {
-        return { ok: false, code: "capture_unavailable", message: message(error) };
-      } finally {
-        if (directory !== undefined) await rm(directory, { force: true, recursive: true });
+    } catch (error) {
+      return { ok: false, code: "capture_unavailable", message: message(error) };
+    }
+  }
+
+  private async captureFrame(
+    snapshot: AppliancePresentation, pane: AppliancePresentation["panes"][number],
+  ): Promise<ApplianceCapture | undefined> {
+    if (this.current !== snapshot) {
+      return { ok: false, code: "superseded", message: "requested appliance presentation changed" };
+    }
+    const applied = this.applied;
+    if (applied?.snapshot !== snapshot) {
+      if (this.observation.phase === "failed") {
+        return { ok: false, code: "capture_unavailable", message: this.observation.message ?? "appliance presentation failed" };
       }
-    });
+      return undefined;
+    }
+    let directory: string | undefined;
+    try {
+      directory = await mkdtemp(join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), "surf-ace-capture-"));
+      const path = join(directory, "pane.png");
+      const presentation: CaptureIdentity = {
+        window_id: snapshot.windowRef,
+        window_incarnation: applied.snapshot.windowIncarnation,
+        surface_epoch: applied.snapshot.materialization.focus.surfaceEpoch,
+        host_incarnation: applied.host.host_incarnation,
+        request_revision: applied.revision,
+        focus: this.observation.focus,
+      };
+      const response = await this.request({
+        type: "capture_presentation_pane",
+        pane_id: compositorPaneIdForSurface(applied.snapshot.materialization.focus.surfaceId, pane.paneRef),
+        output_path: path,
+        presentation,
+        expected_entry: { entry_id: pane.entryId },
+      });
+      if (this.current !== snapshot) {
+        return { ok: false, code: "superseded", message: "requested appliance presentation changed" };
+      }
+      if (response.pending === true) return undefined;
+      if (response.ok !== true) throw new Error(String(response.error));
+      const frame = response.geometry as RawCaptureGeometry | undefined;
+      const witness = this.entryWitness(applied.snapshot, pane);
+      const witnessed = witness && frame && ("native_launch_token" in witness
+        ? frame.nativeLaunchToken === witness.native_launch_token && Number.isSafeInteger(frame.nativeBufferSerial)
+        : frame.rendererFrameId === witness.renderer_frame.frameId && Number.isSafeInteger(frame.rendererBufferSerial));
+      if (!witnessed || !frame || !isDeepStrictEqual(frame.presentation, presentation) ||
+          frame.presentedEntry?.entry_id !== pane.entryId || !frame.outputId ||
+          degrees[frame.rotation] === undefined) {
+        throw new Error("compositor returned no matching entry, output and presentation evidence");
+      }
+      const geometry = { ...frame, rotation: degrees[frame.rotation] };
+      return {
+        ok: true, png: await readFile(path), entryId: frame.presentedEntry.entry_id,
+        revision: applied.snapshot.revision, geometry,
+      };
+    } catch (error) {
+      return { ok: false, code: "capture_unavailable", message: message(error) };
+    } finally {
+      if (directory !== undefined) await rm(directory, { force: true, recursive: true });
+    }
   }
 
   async dispose(): Promise<void> {
