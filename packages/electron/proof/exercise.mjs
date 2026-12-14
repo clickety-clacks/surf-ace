@@ -398,8 +398,11 @@ productExercise: try {
   await writeFile(file, testPdf());
   const pdf = await call("show", label, "--pdf", file);
   assert.equal(pdf.state, "pending");
+  const committedPdf = await until(() => call("status", pdf.requestId), ({ state, entryId }) =>
+    state !== "pending" && !!entryId);
+  assert.notEqual(committedPdf.state, "failed");
   const painted = await screenshot("immediate-pdf.png", ["b54f1f"]);
-  assert(painted.entryId);
+  assert.equal(painted.entryId, committedPdf.entryId);
 
   const observed = await call("inspect", label);
   assert.equal(observed.entryId, painted.entryId);
