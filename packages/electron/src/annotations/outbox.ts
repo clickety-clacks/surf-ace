@@ -92,20 +92,23 @@ export function stageDone(
   state: AnnotationOutboxState, completed: CompletedAnnotationFrame, source: AnnotationSource,
 ): string {
   if (source.fleetId !== null) bindFirstFleet(state, source.fleetId);
+  // An unnamed live source has no resolved attribution until claim or release reconciliation.
+  const windowAssignment = source.windowAssignment ? { ...source.windowAssignment } : undefined;
+  const paneAssignment = source.paneAssignment ? { ...source.paneAssignment } : undefined;
   let window = state.windows.find(item => item.fleetId === source.fleetId && item.windowRef === source.windowRef);
   if (!window) {
     window = {
-      fleetId: source.fleetId, windowRef: source.windowRef, windowAssignment: source.windowAssignment,
+      fleetId: source.fleetId, windowRef: source.windowRef, windowAssignment,
       sourceEpoch: randomBytes(16).toString("hex"), nextSequence: "1", pending: [],
     };
     state.windows.push(window);
   }
-  if (window.windowAssignment === undefined) window.windowAssignment = source.windowAssignment;
+  if (window.windowAssignment === undefined) window.windowAssignment = windowAssignment;
   const sourceEventId = randomUUID();
   const sourceSequence = window.nextSequence;
   window.nextSequence = String(BigInt(sourceSequence) + 1n);
   const pending: PendingFrame = {
-    kind: "frame_commit", sourceEventId, sourceSequence, paneRef: source.paneRef, paneAssignment: source.paneAssignment,
+    kind: "frame_commit", sourceEventId, sourceSequence, paneRef: source.paneRef, paneAssignment,
     frame: structuredClone(completed),
   };
   if (!window.trailingGap && !window.pending.some(item => item.kind === "source_gap") &&
@@ -125,11 +128,12 @@ export function reconcileAssignments(state: AnnotationOutboxState, outcomes: Rea
   for (const outcome of outcomes) {
     const window = state.windows.find(item => item.fleetId === outcome.fleetId && item.windowRef === outcome.windowRef);
     if (!window) continue;
-    if (window.windowAssignment === undefined) window.windowAssignment = outcome.windowAssignment;
+    if (window.windowAssignment === undefined) window.windowAssignment = { ...outcome.windowAssignment };
     const panes = new Map(outcome.panes.map(pane => [pane.ref, pane.assignment]));
     for (const pending of window.pending) {
       if (pending.kind === "frame_commit" && pending.paneAssignment === undefined) {
-        pending.paneAssignment = panes.get(pending.paneRef);
+        const assignment = panes.get(pending.paneRef);
+        if (assignment) pending.paneAssignment = { ...assignment };
       }
     }
   }

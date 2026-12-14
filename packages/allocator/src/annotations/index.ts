@@ -75,7 +75,7 @@ async function consumerFor(db: AnnotationQuery, key: Consumer): Promise<Consumer
 async function leasedConsumer(db: AnnotationQuery, key: Lease): Promise<ConsumerRow> {
   const consumer = await consumerFor(db, key);
   if (!consumer || consumer.lease_id !== key.leaseId || consumer.retirement) {
-    throw new JournalError("annotation_lease_replaced");
+    throw new JournalError("annotation_consumer_lease_stale");
   }
   return consumer;
 }

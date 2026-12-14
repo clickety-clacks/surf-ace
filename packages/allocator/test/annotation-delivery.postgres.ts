@@ -7,7 +7,7 @@ import {
   AnnotationJournal, AnnotationSubscription, type AnnotationJournalStore, type AnnotationRecord,
 } from "../src/annotations/index.js";
 import {
-  bindFirstFleet, deliveryState, emptyAnnotationOutbox, nextPending, reconcileReleases,
+  bindFirstFleet, deliveryState, emptyAnnotationOutbox, nextPending, reconcileAssignments, reconcileReleases,
   recordAcceptance, sealGaps, stageDone, type AnnotationOutboxState,
 } from "../../electron/src/annotations/outbox.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "../../electron/src/annotations/delivery.js";
@@ -73,13 +73,18 @@ test("offline Done survives restart and retirement, append reply loss, and indep
       }],
       image: png.toString("base64"),
     };
-    const eventId = stageDone(outbox, original, { fleetId: null, windowRef: "9", paneRef: "10" });
+    const unnamedSource = {
+      fleetId: null, windowRef: "9", paneRef: "10", windowAssignment: null, paneAssignment: null,
+    };
+    const eventId = stageDone(outbox, original, unnamedSource);
     const saved = JSON.stringify(outbox);
     outbox = JSON.parse(saved) as AnnotationOutboxState;
     assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
     assert.equal(nextPending(outbox, "fleet"), undefined);
     bindFirstFleet(outbox, "fleet");
     reconcileReleases(outbox, "other-fleet", ["9", "10"]);
+    assert.equal(nextPending(outbox, "fleet"), undefined);
+    reconcileReleases(outbox, "fleet", ["unrelated"]);
     assert.equal(nextPending(outbox, "fleet"), undefined);
     reconcileReleases(outbox, "fleet", ["9", "10"]);
     assert.equal(nextPending(outbox, "independent-fleet"), undefined);
@@ -89,6 +94,12 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.deepEqual(first.record.source, {
       windowRef: "9", windowAssignment: null, paneRef: "10", paneAssignment: null,
     });
+
+    reconcileAssignments(outbox, [{
+      fleetId: "fleet", windowRef: "9", windowAssignment: { id: "unrelated-window", generation: 1 },
+      panes: [{ ref: "10", assignment: { id: "unrelated-pane", generation: 2 } }],
+    }]);
+    assert.deepEqual(nextPending(outbox, "fleet")?.record.source, first.record.source);
 
     // Commit through the production adapter and intentionally discard its reply.
     await journal.append(producer, first.record, first.bytes);
@@ -130,7 +141,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.deepEqual(frameRecord.frame.strokes, original.strokes);
     assert.deepEqual(frameRecord.frame.viewport, original.viewport);
     await assert.rejects(journal.ack({ ...b, leaseId: watchB.leaseId }, receipt.cursor, receipt.cursor),
-      { code: "annotation_lease_replaced" });
+      { code: "annotation_consumer_lease_stale" });
 
     // A history gap is explicit and separate from source gaps in the ordered log.
     const old = { fleetId: "fleet", consumerId: "previous-epoch" };
@@ -215,6 +226,38 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     const alteredSource = structuredClone(vectors[1]!.record);
     alteredSource.source.windowAssignment = { id: "new-object", generation: 7 };
     await assert.rejects(journal.append(vectorSource, alteredSource, png), { code: "annotation_source_event_conflict" });
+
+    // Explicit null from a live unnamed inventory must wait for its first real assignment.
+    const live = { fleetId: "live-claim", installationId: "display" };
+    const liveDraft = emptyAnnotationOutbox();
+    const liveEvent = stageDone(liveDraft, original, unnamedSource);
+    const liveState: AnnotationOutboxState = JSON.parse(JSON.stringify(liveDraft));
+    bindFirstFleet(liveState, live.fleetId);
+    assert.equal(nextPending(liveState, live.fleetId), undefined);
+    const claim = {
+      fleetId: live.fleetId, windowRef: "9", windowAssignment: { id: "w13", generation: 13 },
+      panes: [{ ref: "10", assignment: { id: "p14", generation: 14 } }],
+    };
+    reconcileAssignments(liveState, [{ ...claim, panes: [] }]);
+    assert.equal(nextPending(liveState, live.fleetId), undefined);
+    reconcileAssignments(liveState, [claim]);
+    const liveAppend = nextPending(liveState, live.fleetId)!;
+    assert.equal(liveAppend.record.sourceEventId, liveEvent);
+    assert.deepEqual(liveAppend.record.source, {
+      windowRef: "9", paneRef: "10", windowAssignment: { id: "w13", generation: 13 },
+      paneAssignment: { id: "p14", generation: 14 },
+    });
+    claim.windowAssignment.id = "changed-in-caller";
+    claim.panes[0]!.assignment.id = "changed-in-caller";
+    reconcileAssignments(liveState, [claim]);
+    reconcileReleases(liveState, live.fleetId, ["9", "10"]);
+    assert.deepEqual(nextPending(liveState, live.fleetId)?.record.source, liveAppend.record.source);
+    await pool.query("INSERT INTO historical_origins VALUES ('live-claim','display','9','10','w13','p14')");
+    const liveReceipt = await journal.append(live, liveAppend.record, liveAppend.bytes);
+    const liveReader = { fleetId: live.fleetId, consumerId: "observe" };
+    const liveWatch = await journal.watch(liveReader);
+    const deliveredLive = await journal.read({ ...liveReader, leaseId: liveWatch.leaseId });
+    assert.deepEqual(deliveredLive.record?.record.source, { sourceId: liveReceipt.sourceId, windowId: "w13", paneId: "p14" });
 
     // A rejected frame becomes a sealed singleton gap. Its successor can still deliver.
     const rejectionProducer = { fleetId: "rejection", installationId: "display" };
