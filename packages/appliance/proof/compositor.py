@@ -14,6 +14,7 @@ from pathlib import Path
 
 BLUE = (0x18, 0x3c, 0x90)
 ORANGE = (0xcf, 0x48, 0x1c)
+GREEN = (0x28, 0xa5, 0x63)
 
 
 def until(description, read):
@@ -93,12 +94,15 @@ def main():
     socket_path = scratch / "control"
     client = str(options.window.resolve())
     main_log, native_log = scratch / "main.events", scratch / "native.events"
+    renderer_color = scratch / "renderer.color"
+    renderer_color.write_text("183c90\n")
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(scratch / "config"),
                XDG_DATA_HOME=str(scratch / "data"), XDG_STATE_HOME=str(scratch / "state"),
                WINIT_UNIX_BACKEND="x11")
     env.pop("WAYLAND_DISPLAY", None)
     intent = {
-        "process": {"command": client, "args": ["proof-main"], "env": {"SURF_ACE_PROOF_EVENTS": str(main_log)}},
+        "process": {"command": client, "args": ["proof-main"], "env": {"SURF_ACE_PROOF_EVENTS": str(main_log),
+                                                                 "SURF_ACE_PROOF_COLOR_FILE": str(renderer_color)}},
         "binding": {"kind": "app_id", "app_id": "proof-main"},
     }
 
@@ -139,16 +143,21 @@ def main():
                     selected=None, overlay_rect=None, content_rect=None,
                     layout=dict(panes=tiles, overlay_regions=overlays))
 
-    def capture(name, revision, observed, focus, pane):
+    def capture(name, revision, observed, focus, pane, entry=None):
         output = scratch / (name + ".png")
         identity = dict(window_id="proof-window", surface_epoch="proof-instance",
                         host_incarnation=observed["host_incarnation"], request_revision=revision, focus=focus)
 
         def frame():
+            expectation = {"expected_entry": {"entry_id": entry}} if entry is not None else {}
             reply = request("capture_presentation_pane", pane_id=pane, output_path=str(output),
-                            presentation=identity)
+                            presentation=identity, **expectation)
             if reply["ok"]:
                 assert reply["geometry"]["presentation"] == identity
+                assert reply["geometry"]["outputId"]
+                if entry is not None:
+                    assert reply["geometry"]["presentedEntry"]["entry_id"] == entry
+                    assert reply["geometry"]["rendererBufferSerial"] > 0
                 return reply["geometry"]
             return None
 
@@ -183,10 +192,14 @@ def main():
             overlays = [dict(regionId="top", paneId="native", paneInstanceId="binding",
                              kind="native_pane", rect=rect(0, 0, 20, 20), zIndex=1, captures=["pointer_button"])]
             control = layout_for(observed, 1, generation, tiles, overlays)
+            witness_location = dict(x=right["x"] + 12, y=right["height"] / 2)
+            control["layout"]["entry_witnesses"] = {
+                "renderer": {"entry_id": "entry-a", "samples": [dict(**witness_location, rgb=list(BLUE))]},
+            }
             reply = applied(request("pane_presentation.set", request=control))
             assert reply["pane_presentation"] == control
             assert reply["status"]["overlay_regions"]["activeRevision"] == 1
-            _, before = capture("before", 1, observed, reply["status"]["runtime"].get("active_focus_target"), "renderer")
+            _, before = capture("before", 1, observed, reply["status"]["runtime"].get("active_focus_target"), "renderer", "entry-a")
             before_colors = palette(before)
             assert BLUE in before_colors and ORANGE not in before_colors, "unfocused accessory obscures underlying output"
 
@@ -210,12 +223,31 @@ def main():
                 return next((group for group in groups() if group.get("acceptedSecondaryCount", 0) > 0), None)
 
             until("native primary and accessory did not attach", group_ready)
+            desired = layout_for(observed, 2, generation, tiles, overlays)
+            desired["layout"]["entry_witnesses"] = {
+                "renderer": {"entry_id": "entry-b", "samples": [dict(**witness_location, rgb=list(GREEN))]},
+            }
+            applied(request("pane_presentation.set", request=desired))
+            late = scratch / "early-entry-b.png"
+            identity = dict(window_id="proof-window", surface_epoch="proof-instance",
+                            host_incarnation=observed["host_incarnation"], request_revision=2,
+                            focus=status()["runtime"].get("active_focus_target"))
+            pending = request("capture_presentation_pane", pane_id="renderer", output_path=str(late),
+                              presentation=identity, expected_entry={"entry_id": "entry-b"})
+            assert not pending["ok"] and not late.is_file(), "capture accepted an entry before its pixels arrived"
+            renderer_color.write_text("28a563\n")
+            _, visible_entry = capture("entry-b", 2, observed, identity["focus"], "renderer", "entry-b")
+            assert GREEN in palette(visible_entry), "entry B did not arrive from its renderer"
+            renderer_color.write_text("183c90\n")
             click(left["width"] / 2, left["height"] / 2, "click", "1")
             focus = {"native_pane": {"pane_id": "native"}}
             until("click did not focus native pane", lambda: status()["runtime"].get("active_focus_target") == focus)
-            _, focused = capture("focused", 1, observed, focus, "renderer")
-            colors = palette(focused)
-            assert BLUE in colors and ORANGE in colors, "focused accessory must overlap visible underlying pixels"
+            def focused_colors():
+                _, image = capture("focused", 2, observed, focus, "renderer")
+                colors = palette(image)
+                return BLUE in colors and ORANGE in colors
+
+            until("focused accessory must overlap visible underlying pixels", focused_colors)
 
             group = group_ready()
             accessory = next(member for member in group["members"] if member["role"] != "primary")
@@ -223,24 +255,24 @@ def main():
             click(right["x"] + right["width"] * 0.9, right["height"] * 0.75, "click", "1")
             until("focus did not return to the main surface",
                   lambda: status()["runtime"].get("active_focus_target") == "main_app")
-            _, unfocused = capture("unfocused", 1, observed, "main_app", "renderer")
+            _, unfocused = capture("unfocused", 2, observed, "main_app", "renderer")
             assert ORANGE not in palette(unfocused)
             resized_left = rect(left["x"], left["y"], left["width"] - 20, left["height"])
             resized_right = rect(resized_left["width"], right["y"], right["width"] + 20, right["height"])
-            resized = layout_for(observed, 2, dict(generation, geometry_revision=2),
+            resized = layout_for(observed, 3, dict(generation, geometry_revision=2),
                                  dict(native=resized_left, renderer=resized_right), overlays)
             reply = applied(request("pane_presentation.set", request=resized))
             assert reply["pane_presentation"] == resized
-            assert reply["status"]["overlay_regions"]["activeRevision"] == 2
+            assert reply["status"]["overlay_regions"]["activeRevision"] == 3
             stale = request("capture_presentation_pane", pane_id="renderer", output_path=str(scratch / "stale.png"),
                             presentation=dict(window_id="proof-window", surface_epoch="proof-instance",
                                               host_incarnation=observed["host_incarnation"],
-                                              request_revision=1, focus="main_app"))
+                                              request_revision=2, focus="main_app"))
             assert not stale["ok"] and not (scratch / "stale.png").exists()
-            geometry, resized_image = capture("resized", 2, observed, "main_app", "renderer")
+            geometry, resized_image = capture("resized", 3, observed, "main_app", "renderer")
             assert geometry["logicalRect"] == resized_right and BLUE in palette(resized_image)
             assert geometry["physicalPixelRect"]["width"] == round(resized_right["width"] * scale)
-            restored_layout = layout_for(observed, 3, dict(generation, geometry_revision=3), tiles, overlays)
+            restored_layout = layout_for(observed, 4, dict(generation, geometry_revision=3), tiles, overlays)
             applied(request("pane_presentation.set", request=restored_layout))
             click(left["width"] / 2, left["height"] / 2, "click", "1")
             until("native pane did not regain focus", lambda: status()["runtime"].get("active_focus_target") == focus)

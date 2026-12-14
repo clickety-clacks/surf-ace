@@ -3,6 +3,7 @@
  * observations of the Wayland surfaces that actually received the frame/input.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,9 +99,7 @@ static void release(void *pixels, struct wl_buffer *buffer) {
 }
 static const struct wl_buffer_listener buffer_events = { .release = release };
 
-static void surface_configure(void *data, struct xdg_surface *surface, uint32_t serial) {
-    struct window *window = data;
-    xdg_surface_ack_configure(surface, serial);
+static void paint_window(struct window *window) {
     size_t pixel_count = (size_t)window->width * (size_t)window->height;
     size_t bytes = pixel_count * sizeof(uint32_t);
     FILE *file = tmpfile();
@@ -125,6 +124,10 @@ static void surface_configure(void *data, struct xdg_surface *surface, uint32_t 
     wl_shm_pool_destroy(pool);
     munmap(pixels, bytes);
     fclose(file);
+}
+static void surface_configure(void *data, struct xdg_surface *surface, uint32_t serial) {
+    xdg_surface_ack_configure(surface, serial);
+    paint_window(data);
 }
 static const struct xdg_surface_listener surface_events = { .configure = surface_configure };
 
@@ -170,6 +173,38 @@ int main(int argc, char **argv) {
         accessory = (struct window){ .name = "accessory", .color = 0xcf481c, .width = 180, .height = 120 };
         create_window(&accessory, argv[1], primary.toplevel);
     }
-    while (wl_display_dispatch(display) >= 0) {}
+    const char *color_file = getenv("SURF_ACE_PROOF_COLOR_FILE");
+    const char *title_file = getenv("SURF_ACE_PROOF_TITLE_FILE");
+    if (!color_file && !title_file) {
+        while (wl_display_dispatch(display) >= 0) {}
+        return 0;
+    }
+    char previous_title[256] = "";
+    struct pollfd events = { .fd = wl_display_get_fd(display), .events = POLLIN };
+    while (wl_display_flush(display) >= 0 && poll(&events, 1, 40) >= 0) {
+        if (events.revents && wl_display_dispatch(display) < 0) break;
+        if (title_file) {
+            FILE *title = fopen(title_file, "r");
+            char next_title[256];
+            if (title && fgets(next_title, sizeof(next_title), title)) {
+                next_title[strcspn(next_title, "\r\n")] = '\0';
+                if (strcmp(previous_title, next_title)) {
+                    xdg_toplevel_set_title(primary.toplevel, next_title);
+                    strcpy(previous_title, next_title);
+                    wl_surface_commit(primary.surface);
+                }
+            }
+            if (title) fclose(title);
+        }
+        if (!color_file) continue;
+        FILE *color = fopen(color_file, "r");
+        if (!color) continue;
+        unsigned int next;
+        if (fscanf(color, "%x", &next) == 1 && next != primary.color) {
+            primary.color = next;
+            paint_window(&primary);
+        }
+        fclose(color);
+    }
     return 0;
 }

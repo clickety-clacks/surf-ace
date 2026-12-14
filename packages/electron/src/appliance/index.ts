@@ -15,16 +15,22 @@ import {
 import {
   panePresentationRequest,
   type ObservedPresentationHost,
+  type PresentationWindowRoute,
   type PanePresentationRequest,
 } from "../pane-presentation.js";
 
 export type ApplianceRect = { x: number; y: number; width: number; height: number };
+export type EntryWitness = {
+  entryId: string | null;
+  samples: ReadonlyArray<{ x: number; y: number; rgb: readonly [number, number, number] }>;
+};
+
 export type AppliancePresentation = {
   windowRef: string;
   windowIncarnation: string;
   revision: number;
   materialization: NativePaneMaterialization;
-  panes: ReadonlyArray<{ paneRef: string; entryId: string | null; viewport: ApplianceRect }>;
+  panes: ReadonlyArray<{ paneRef: string; entryId: string | null; viewport: ApplianceRect; entryWitness?: EntryWitness }>;
   selected: { paneId: number; paneLineageId: string; overlay: ApplianceRect; content: ApplianceRect } | null;
   overlays: readonly CompositorOverlayRegion[];
 };
@@ -32,10 +38,15 @@ export type AppliancePresentation = {
 type Layout = {
   panes: Record<string, ApplianceRect>;
   overlay_regions: readonly CompositorOverlayRegion[];
+  entry_witnesses?: Record<string, { entry_id: string | null; samples: EntryWitness["samples"] }>;
 };
+
+type ApplianceRoute = PresentationWindowRoute & { window_incarnation: string };
+type ApplianceHost = ObservedPresentationHost & { window_incarnation?: string };
 
 type CaptureIdentity = {
   window_id: string;
+  window_incarnation: string;
   surface_epoch: string;
   host_incarnation: string;
   request_revision: number;
@@ -56,17 +67,23 @@ export type ApplianceCapture =
   | { ok: true; png: Buffer; entryId: string | null; revision: number; geometry: CaptureGeometry }
   | { ok: false; code: "superseded" | "capture_unavailable"; message: string };
 
-type CaptureGeometry = {
+export type CaptureGeometry = {
   presentation: CaptureIdentity;
   logicalRect: ApplianceRect;
   physicalPixelRect: ApplianceRect;
   displayScaleFactor: number;
-  rotation: string;
+  rotation: 0 | 90 | 180 | 270;
+  outputId: string;
+  rendererBufferSerial: number;
+  presentedEntry: { entry_id: string | null };
 };
 
+type RawCaptureGeometry = Omit<CaptureGeometry, "rotation"> & { rotation: "deg0" | "deg90" | "deg180" | "deg270" };
+const degrees = { deg0: 0, deg90: 90, deg180: 180, deg270: 270 } as const;
+
 type Status = {
-  pane_presentation_host?: ObservedPresentationHost;
-  pane_presentations?: Array<PanePresentationRequest & { layout?: Layout }>;
+  pane_presentation_host?: ApplianceHost;
+  pane_presentations?: Array<PanePresentationRequest & { layout?: Layout; window_route: ApplianceRoute }>;
   overlay_regions?: { activeRevision?: number; regions?: unknown };
   runtime?: { active_focus_target?: unknown; last_diagnostic?: string };
 };
@@ -108,6 +125,7 @@ export class ApplianceBridge {
   private current: AppliancePresentation | null = null;
   private applied: { snapshot: AppliancePresentation; host: ObservedPresentationHost; revision: number } | null = null;
   private wireRevision = 0;
+  private route: ApplianceRoute | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private monitor: ReturnType<typeof setTimeout> | undefined;
   private retryDelay = STATUS_INTERVAL_MS;
@@ -179,6 +197,7 @@ export class ApplianceBridge {
         const path = join(directory, "pane.png");
         const presentation: CaptureIdentity = {
           window_id: input.windowRef,
+          window_incarnation: applied.snapshot.windowIncarnation,
           surface_epoch: applied.snapshot.materialization.focus.surfaceEpoch,
           host_incarnation: applied.host.host_incarnation,
           request_revision: applied.revision,
@@ -189,13 +208,20 @@ export class ApplianceBridge {
           pane_id: compositorPaneIdForSurface(applied.snapshot.materialization.focus.surfaceId, input.paneRef),
           output_path: path,
           presentation,
+          expected_entry: { entry_id: input.entryId },
         });
         if (response.ok !== true) throw new Error(String(response.error));
-        const geometry = response.geometry as CaptureGeometry | undefined;
-        if (!geometry || !isDeepStrictEqual(geometry.presentation, presentation)) {
-          throw new Error("compositor returned a different presentation");
+        const frame = response.geometry as RawCaptureGeometry | undefined;
+        if (!frame || !isDeepStrictEqual(frame.presentation, presentation) ||
+            frame.presentedEntry?.entry_id !== input.entryId || !frame.outputId ||
+            !Number.isSafeInteger(frame.rendererBufferSerial) || degrees[frame.rotation] === undefined) {
+          throw new Error("compositor returned no matching entry, output and presentation evidence");
         }
-        return { ok: true, png: await readFile(path), entryId: pane.entryId, revision: applied.snapshot.revision, geometry };
+        const geometry = { ...frame, rotation: degrees[frame.rotation] };
+        return {
+          ok: true, png: await readFile(path), entryId: frame.presentedEntry.entry_id,
+          revision: applied.snapshot.revision, geometry,
+        };
       } catch (error) {
         return { ok: false, code: "capture_unavailable", message: message(error) };
       } finally {
@@ -204,10 +230,15 @@ export class ApplianceBridge {
     });
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.lifetime.abort();
     clearTimeout(this.monitor);
     this.listeners.clear();
+    if (this.route) {
+      await send(this.socketPath, {
+        type: "pane_presentation.retire_window", route: this.route,
+      }, new AbortController().signal).catch(() => {});
+    }
   }
 
   private schedule(delay: number): void {
@@ -245,7 +276,8 @@ export class ApplianceBridge {
       let status = result.status as Status;
       const host = status.pane_presentation_host ?? null;
       this.retryDelay = STATUS_INTERVAL_MS;
-      if (!host || !snapshot || host.source_rect.width <= 0 || host.source_rect.height <= 0) {
+      if (!host || !snapshot || host.window_incarnation !== snapshot.windowIncarnation ||
+          host.source_rect.width <= 0 || host.source_rect.height <= 0) {
         this.applied = null;
         return this.observe(result, snapshot, host, "pending");
       }
@@ -260,17 +292,37 @@ export class ApplianceBridge {
       const accepted = status.pane_presentations?.some((item) =>
         item.request_revision === this.applied?.revision &&
         item.window_route.window_id === snapshot.windowRef &&
+        item.window_route.window_incarnation === snapshot.windowIncarnation &&
         item.window_route.host.host_incarnation === host.host_incarnation &&
         item.selected?.host === selectionHost);
       if (!accepted || this.applied?.snapshot !== snapshot || !isDeepStrictEqual(this.applied?.host, host)) {
+        const surfaceRef = snapshot.materialization.focus.surfaceId;
+        const route: ApplianceRoute = {
+          window_id: snapshot.windowRef,
+          window_incarnation: snapshot.windowIncarnation,
+          renderer_surface_id: String(surfaceRef),
+          host,
+        };
+        // The existing pop-out builder validates the geometry apart from the local window identity.
+        const hostGeometry: ObservedPresentationHost = {
+          host_surface_id: host.host_surface_id, host_incarnation: host.host_incarnation,
+          root_geometry_generation: host.root_geometry_generation,
+          source_rect: host.source_rect, logical_rect: host.logical_rect,
+        };
         const control = panePresentationRequest(
           snapshot.materialization, ++this.wireRevision, snapshot.selected,
           snapshot.selected?.overlay ?? null, snapshot.selected?.content ?? null,
-          { window_id: snapshot.windowRef, renderer_surface_id: String(snapshot.materialization.focus.surfaceId), host },
+          { window_id: route.window_id, renderer_surface_id: route.renderer_surface_id, host: hostGeometry },
         );
-        const surfaceRef = snapshot.materialization.focus.surfaceId;
         const instances = nativePaneInstanceIdsForCompositor(snapshot.materialization);
+        const entryWitnesses = Object.fromEntries(snapshot.panes.flatMap((pane) => {
+          const witness = pane.entryWitness;
+          return witness && witness.entryId === pane.entryId
+            ? [[compositorPaneIdForSurface(surfaceRef, pane.paneRef), { entry_id: witness.entryId, samples: witness.samples }]]
+            : [];
+        }));
         const layout: Layout = {
+          ...(Object.keys(entryWitnesses).length ? { entry_witnesses: entryWitnesses } : {}),
           panes: Object.fromEntries(snapshot.panes.map((pane) =>
             [compositorPaneIdForSurface(surfaceRef, pane.paneRef), pane.viewport])),
           overlay_regions: snapshot.overlays.map(({ zIndex, ...region }) => ({
@@ -287,7 +339,8 @@ export class ApplianceBridge {
             pane_lineage_id: selection.pane_lineage_id,
           }
           : selection;
-        const request = { ...control.request, selected, layout };
+        const request = { ...control.request, selected, layout, window_route: route };
+        this.route = route;
         const reply = await this.request({ type: control.type, request });
         if (reply.ok !== true || !isDeepStrictEqual(reply.pane_presentation, request)) {
           this.applied = null;

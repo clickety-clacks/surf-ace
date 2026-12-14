@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mode=${1:?Usage: test.sh nested COMPOSITOR EVIDENCE_DIR | product CLI ADDRESS EVIDENCE_DIR}
+mode=${1:?Usage: test.sh nested|routes COMPOSITOR EVIDENCE_DIR | product CLI ADDRESS EVIDENCE_DIR}
 package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${XDG_RUNTIME_DIR:?Set the job-owned runtime directory before running appliance proof}"
 fixture=$(mktemp -d "$XDG_RUNTIME_DIR/surf-ace-proof.XXXXXXXX")
@@ -24,8 +24,16 @@ case "$mode" in
   nested)
     python3 "$package_dir/proof/compositor.py" --compositor "$2" --window "$fixture/window" --scratch "$3"
     ;;
+  routes)
+    python3 "$package_dir/proof/routes.py" --compositor "$2" --window "$fixture/window" --scratch "$3"
+    ;;
   product)
-    python3 "$package_dir/proof/product.py" --cli "$2" --address "$3" --window "$fixture/window" --evidence "$4"
+    app_args=()
+    if [[ -n ${SURF_ACE_PROOF_APP_ID:-} ]]; then
+      app_args=(--app-id "$SURF_ACE_PROOF_APP_ID")
+    fi
+    python3 "$package_dir/proof/product.py" --cli "$2" --address "$3" --window "$fixture/window" \
+      --evidence "$4" "${app_args[@]}"
     ;;
   *)
     printf 'Unknown appliance proof mode %s\n' "$mode" >&2

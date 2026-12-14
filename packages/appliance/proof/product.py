@@ -13,6 +13,7 @@ def main():
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--address", required=True)
     parser.add_argument("--window", type=Path, required=True)
+    parser.add_argument("--app-id", help="advertised application ID for the Wayland fixture")
     parser.add_argument("--evidence", type=Path, required=True)
     options = parser.parse_args()
     evidence = options.evidence.resolve()
@@ -47,7 +48,15 @@ def main():
         return None
 
     pane = until("packaged appliance pane never appeared in the shipped CLI", listed)
-    launch = cli("native", "launch", address, "--app", str(options.window.resolve()), "--confirm", "--", "proof-product")
+    app_id = options.app_id or str(options.window.resolve())
+
+    def advertised():
+        result = cli("native", "list", address)
+        return any(target.get("appId") == app_id and "new_instance" in target.get("launchModes", [])
+                   for target in result.get("targets", []))
+
+    until("selected pane did not advertise the native fixture app", advertised)
+    launch = cli("native", "launch", address, "--app", app_id, "--confirm", "--", "proof-product")
     request_id = launch["requestId"]
 
     def applied_native():
@@ -75,6 +84,11 @@ def main():
     composed = until("CLI did not save a verified composed PNG", saved_capture)
     assert composed["entryId"] == native["entryId"]
     assert composed["presentationRevision"] == native["presentationRevision"]
+    composition = composed["composition"]
+    assert composition["outputId"] and composition["rotation"] in (0, 90, 180, 270)
+    assert composition["scale"] > 0
+    assert composition["pixelRect"]["width"] == composed["width"]
+    assert composition["pixelRect"]["height"] == composed["height"]
     assert BLUE in palette(output), "composed capture does not contain the native client pixels"
     print(json.dumps({"paneId": pane["paneId"], "entryId": native["entryId"],
                       "presentationRevision": native["presentationRevision"], "output": str(output)}))
