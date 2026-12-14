@@ -89,13 +89,13 @@ class Run:
 
     def reconcile(self, agent, request):
         def settled(value):
-            return (value.get("state") not in ("pending", "unknown")
+            return (value.get("state") not in ("pending", "unknown", "loading")
                     and value.get("code") not in ("offline", "service_unavailable"))
 
         return wait_for(lambda: self.cli(agent, "status", request, failure=True), settled)
 
     def result(self, agent, value):
-        if value.get("state") in ("pending", "unknown"):
+        if value.get("state") in ("pending", "unknown", "loading"):
             value = self.reconcile(agent, value["requestId"])
         require(value.get("state") in ("committed", "loaded", "displayed"), f"result: {value}")
         return value
@@ -111,7 +111,7 @@ class Run:
     def capture(self, agent, target, stem, entry=None, allow_failure=False, require_composition=False):
         path = self.directory / f"{stem}.png"
         value = self.cli(agent, "capture", target, "--out", path, failure=True)
-        if allow_failure and value.get("state") not in ("pending", "unknown", "committed", "loaded", "displayed"):
+        if allow_failure and value.get("state") not in ("pending", "unknown", "loading", "committed", "loaded", "displayed"):
             self.record({"type": "captureUnavailable", "address": target, "result": value})
             return False
         value = self.result(agent, value)
@@ -176,7 +176,7 @@ def show(run, agent, pane, url):
 def concurrent_shows(run, address):
     def push(agent, url):
         receipt = run.cli(agent, "show", address, url, failure=True)
-        if receipt.get("state") in ("pending", "unknown"):
+        if receipt.get("state") in ("pending", "unknown", "loading"):
             receipt = run.reconcile(agent, receipt["requestId"])
         return receipt
 

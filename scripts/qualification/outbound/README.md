@@ -66,7 +66,12 @@ the PDF while invoking an unrelated control read. The transcript records
 monotonic invocation intervals and results, so a reviewer can see if the
 calls overlapped and compare the timings with the same workload on the
 reference build. Overlapping CLI intervals alone say nothing about
-WebSocket frame ordering.
+WebSocket frame ordering. The trace launcher emits `transferTrace` part
+offsets, lengths and credit alongside same-process `controlTrace` rows.
+Match the session and transfer UUID, then show an unrelated control
+exchange completing between two actual parts. Retain the raw ordered
+trace. Measure production timing from the ordinary service start so the
+proof instrumentation does not affect the comparison.
 
 Foreground the targeted window on its device at the checkpoints. Keep
 the recording running through switches. Save the original PNGs and check

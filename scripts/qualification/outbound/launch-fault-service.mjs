@@ -26,8 +26,32 @@ function trace(fields) {
 
 function wire(socket, direction, message) {
   const enrollment = enrollments.get(socket);
-  if (enrollment) {
+  if (enrollment?.installationId) {
     trace({ type: 'wireTrace', direction, ...enrollment, message });
+  }
+}
+
+function transferPart(socket, direction, data) {
+  const session = enrollments.get(socket);
+  if (!session || !(data instanceof Uint8Array) || data.byteLength < 24) return;
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  trace({
+    type: 'transferTrace', direction, ...session, phase: 'part',
+    uuidHex: bytes.subarray(0, 16).toString('hex'), offset: bytes.readBigUInt64BE(16).toString(),
+    payloadBytes: bytes.byteLength - 24,
+  });
+}
+
+function control(socket, direction, message) {
+  const session = enrollments.get(socket);
+  if (!session || !message) return;
+  if (message.type === 'transfer.ready' || message.type === 'transfer.complete' ||
+      message.type === 'transfer.abort') {
+    trace({ type: 'transferTrace', direction, ...session, phase: message.type, message });
+  } else if (message.type === 'list' || message.type === 'directory' ||
+             message.type === 'invoke' || message.type === 'status' || message.type === 'result') {
+    trace({ type: 'controlTrace', direction, ...session, exchangeId: message.id,
+            operation: message.type, action: message.action, requestId: message.requestId });
   }
 }
 
@@ -39,8 +63,10 @@ function hold(message) {
 }
 
 WebSocket.prototype.emit = function (event, data, binary) {
+  if (event === 'message' && binary) transferPart(this, 'received', data);
   if (event === 'message' && !binary) {
     const message = decode(data);
+    control(this, 'received', message);
     if (message?.type === 'announce') {
       wire(this, 'received', { type: 'announce', id: message.id, revision: message.revision,
                               releases: message.releases });
@@ -59,6 +85,10 @@ WebSocket.prototype.emit = function (event, data, binary) {
 };
 
 WebSocket.prototype.send = function (data, options) {
+  if (options?.binary ?? typeof data !== 'string') {
+    transferPart(this, 'sent', data);
+    return send.apply(this, arguments);
+  }
   const parts = fragments.get(this);
   if (options?.fin === false) {
     if (parts) parts.push(data);
@@ -67,10 +97,13 @@ WebSocket.prototype.send = function (data, options) {
   }
   if (parts) fragments.delete(this);
   const message = decode(parts ? Buffer.concat([...parts, data]) : data);
-  if (message?.type === 'welcome' && message.installationId) {
-    enrollments.set(this, { fleetId: message.fleetId, installationId: message.installationId });
+  if (message?.type === 'welcome') {
+    enrollments.set(this, {
+      fleetId: message.fleetId, sessionId: message.sessionId, installationId: message.installationId,
+    });
   }
   if (message?.type === 'assign') wire(this, 'sent', message);
+  control(this, 'sent', message);
   if (boundary && !request && message?.type === 'invoke' && message.action === 'show' &&
       message.args?.url === marker) {
     request = { ...message, socket: this };
