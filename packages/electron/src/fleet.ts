@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Bonjour, type Service } from "bonjour-service";
 import WebSocket, { type RawData } from "ws";
-import { changeInventory, inventory, replaceRetiredRef, type Store, type Target, type WindowName } from "./model.js";
+import { changeInventory, inventory, replaceRetiredRef, type PresentingSession, type Store, type Target, type WindowName } from "./model.js";
 import { Transfers } from "./transfers.js";
 import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/protocol/outbound";
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
@@ -45,10 +45,10 @@ class Connection {
   readonly transfers: Transfers;
   readonly lifetime = new AbortController();
   private outgoing = Promise.resolve();
-  private pending = new Map<string, { resolve: (message: Reply) => void; reject: (error: Error) => void }>();
+  private pending = new Map<string, { type: string; resolve: (message: Reply) => void; reject: (error: Error) => void }>();
   published = 0;
   publishing = false;
-  binding?: Pick<Reply, "fleetId" | "installationId" | "sessionId">;
+  binding?: PresentingSession;
   joined = false;
   annotationsStarted = false;
 
@@ -87,7 +87,8 @@ class Connection {
       if (message.type === "assign") this.trace("received", message);
       this.pending.delete(message.id);
       if (message.type !== "error") exchange.resolve(message as Reply);
-      else if (message.code === "annotation_context_image_invalid" || message.code === "annotation_record_too_large") {
+      else if (exchange.type === "annotation.append" &&
+        (message.code === "annotation_context_image_invalid" || message.code === "annotation_record_too_large")) {
         exchange.reject(new AnnotationRecordRejected(message.code));
       } else exchange.reject(new FleetReplyError(message.code, message.message ?? message.code ?? "Fleet request failed", message.details));
     } else if (message.type === "invoke" || message.type === "status") {
@@ -121,7 +122,7 @@ class Connection {
   ask(type: string, fields: object) {
     const id = randomUUID();
     return new Promise<Reply>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { type, resolve, reject });
       void this.send({ v: 1, type, id, ...fields }).catch((error) => {
         this.pending.delete(id);
         reject(error);
@@ -407,9 +408,9 @@ export class Fleet {
           ref: pane.ref, assignment: { id: pane.paneId, generation: pane.paneGeneration },
         })),
       })));
-      if (JSON.stringify(state.names) !== JSON.stringify(assignment.windows) || state.presentingSessionId !== connection.binding!.sessionId ||
+      if (JSON.stringify(state.names) !== JSON.stringify(assignment.windows) || state.presentingSession?.sessionId !== connection.binding!.sessionId ||
           JSON.stringify(state.annotations) !== JSON.stringify(annotations)) {
-        await this.store.save({ ...state, names: assignment.windows, presentingSessionId: connection.binding!.sessionId, annotations });
+        await this.store.save({ ...state, names: assignment.windows, presentingSession: connection.binding, annotations });
       }
     });
     if (!this.isCurrent(connection, revision)) return;

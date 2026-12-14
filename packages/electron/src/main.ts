@@ -116,6 +116,7 @@ async function commitDrawing(windowRef: string, paneRef: string, frame: Complete
 function refresh() {
   views.redraw();
   fleet.changed();
+  annotations.wake();
 }
 
 function finishClosedWork(state: State) {

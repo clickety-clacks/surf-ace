@@ -75,6 +75,7 @@ export type Receipt = {
   message?: string;
 };
 export type Binding = { fleetId: string; installationId: string; url: string };
+export type PresentingSession = Pick<Binding, "fleetId" | "installationId"> & { sessionId: string };
 export type ParkedFleet = { binding: Binding; names: WindowName[]; releases: Release[] };
 export type State = {
   annotations: AnnotationOutboxState;
@@ -88,7 +89,7 @@ export type State = {
   selectedUrl?: string;
   parkedFleets: Record<string, ParkedFleet>;
   announce?: Inventory;
-  presentingSessionId?: string;
+  presentingSession?: PresentingSession;
   names: WindowName[];
   receipts: Record<string, Receipt>;
 };

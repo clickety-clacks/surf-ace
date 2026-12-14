@@ -4,6 +4,7 @@ import type { Revision, TopologyRevision } from "../../protocol/src/index.js";
 import { createApplianceBridge, type ApplianceBridge, type ApplianceObservation } from "./appliance/index.js";
 import {
   compositorPaneIdForSurface,
+  type CompositorOverlayRegion,
   type NativePaneMaterialization,
   type NativePaneMaterializationPane,
 } from "./native-pane-bridge.js";
@@ -23,11 +24,14 @@ export type PresentationSnapshot = {
   layoutRevision: number;
   rootRect: Rect;
   scale: number;
-  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string }>;
+  windowTitle: string;
+  panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; rendererFrame?: RendererFrame }>;
   stacking: string[];
   popOut: { paneRef: string; viewport: Rect } | null;
   chromeHitRects: Rect[];
 };
+
+export type RendererFrame = { frameId: string; pixelSha256: string; width: number; height: number };
 
 export type NativeIntent = {
   windowRef: string;
@@ -145,14 +149,17 @@ export class ProductAppliance {
         console.error("Native pane release:", String(error));
       });
     }
-    window.updating = bridge.applyPresentation({
+    const projection = {
       windowRef: snapshot.windowRef, windowIncarnation: snapshot.windowIncarnation, revision: snapshot.revision,
+      windowTitle: snapshot.windowTitle,
       materialization: source,
-      panes: snapshot.panes.map(({ paneRef, entryId, rect }) => ({ paneRef, entryId, viewport: selected?.paneRef === paneRef ? selected.viewport : rect })),
+      panes: snapshot.panes.map(({ paneRef, entryId, rect, rendererFrame }) => ({
+        paneRef, entryId, rendererFrame, viewport: selected?.paneRef === paneRef ? selected.viewport : rect,
+      })),
       selected: selected ? {
         paneId: Number(selected.paneRef), paneLineageId: paneInstance(snapshot, selected.paneRef), content: selected.viewport, overlay: selected.viewport,
       } : null,
-      overlays: snapshot.chromeHitRects.map((rect, index) => {
+      overlays: snapshot.chromeHitRects.map((rect, index): CompositorOverlayRegion => {
         const pane = snapshot.panes.find(({ rect: bounds }) => bounds.x === rect.x && bounds.y >= rect.y) ?? snapshot.panes[0];
         return {
           captures: ["pointer_axis", "pointer_button", "pointer_hover"],
@@ -160,7 +167,8 @@ export class ProductAppliance {
           rect, regionId: "chrome-" + index, zIndex: index,
         };
       }),
-    });
+    };
+    window.updating = bridge.applyPresentation(projection);
     return window.updating;
   }
 
@@ -202,13 +210,24 @@ export class ProductAppliance {
   async capture(input: { windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number }) {
     const window = this.windows.get(input.windowRef);
     if (!window) throw new Error("Appliance presentation is unavailable");
+    const projection = window.snapshot;
+    const pane = projection.panes.find(({ paneRef }) => paneRef === input.paneRef);
+    if (!pane || (!pane.nativeBinding && !pane.rendererFrame)) throw new Error("Chromium has not submitted a frame for this presentation");
+    if (pane.nativeBinding && !window.observed?.nativeGroups.some(({ launchToken, primaryWindowId }) =>
+      launchToken === pane.nativeBinding && primaryWindowId !== null)) throw new Error("The requested native target has not attached");
     const capture = await window.bridge.capture(input);
     if (!capture.ok) throw new Error(capture.message);
     const { geometry } = capture;
+    if (this.windows.get(input.windowRef) !== window || window.snapshot !== projection) {
+      throw new Error("The appliance presentation changed during capture");
+    }
+    if (!pane.nativeBinding && (!("rendererFrameId" in geometry) || geometry.rendererFrameId !== pane.rendererFrame?.frameId)) {
+      throw new Error("The compositor has not verified the requested Chromium frame");
+    }
     const png = nativeImage.createFromBuffer(capture.png);
     const { width, height } = png.getSize();
     const rotations: Record<string, number> = { normal: 0, "0": 0, "90": 90, "180": 180, "270": 270 };
-    const rotation = rotations[geometry.rotation];
+    const rotation = rotations[String(geometry.rotation)];
     if (rotation === undefined) throw new Error("Appliance returned an unknown capture rotation");
     const outputId = "outputId" in geometry ? geometry.outputId : "output_id" in geometry ? geometry.output_id : undefined;
     if (typeof outputId !== "string") throw new Error("Appliance capture has no verified output identity");

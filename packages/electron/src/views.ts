@@ -1,10 +1,10 @@
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, WebContentsView } from "electron";
-import { current, panes, type CaptureReservation, type Entry, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
+import { current, panes, type CaptureReservation, type Entry, type PresentingSession, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
-import type { ProductAppliance, NativeEvent, PresentationSnapshot } from "./appliance-host.js";
+import type { ProductAppliance, NativeEvent, PresentationSnapshot, RendererFrame } from "./appliance-host.js";
 import type { Composition } from "@surf-ace/protocol/outbound";
 import { browserContentScaleScript } from "./renderer/browser-content-scale.js";
 
@@ -78,12 +78,13 @@ type PaneView = {
   scrollOffset: { x: number; y: number };
   scale: number;
   scaleRevision: number;
+  rendererFrame?: RendererFrame & { revision: number };
 };
 type Frame = {
   ref: string;
   incarnation: string;
   window: BrowserWindow;
-  projectedRevision?: number;
+  projectedKey?: string;
   native?: NativeEvent;
   presentationRevision: number;
   geometryKey: string;
@@ -103,7 +104,7 @@ export class Views {
   private updateNumber = 0;
   private painting = Promise.resolve();
   private lastTrace = "";
-  private presenting?: { fleetId: string; installationId: string; sessionId: string };
+  private presenting?: PresentingSession;
   private badgesConfirmed = false;
   private drawings = new Map<string, { windowRef: string; frame: CompletedAnnotationFrame }>();
   quitting = false;
@@ -182,7 +183,7 @@ export class Views {
     frame?.window.focus();
   }
 
-  trustBadges(presenting?: { fleetId: string; installationId: string; sessionId: string }) {
+  trustBadges(presenting?: PresentingSession) {
     this.badgesConfirmed = !!presenting;
     if (presenting) this.presenting = presenting;
   }
@@ -331,7 +332,7 @@ export class Views {
         const previousPane = frame.panes.get(ref);
         // A different PDF gets its own surface so its first frame cannot be
         // confused with the previous document's ready frame.
-        if (previousPane?.entry && previousPane.entry.entryId !== entry?.entryId) {
+        if (previousPane && previousPane.epoch > 0 && previousPane.entry?.entryId !== entry?.entryId) {
           frame.panes.delete(ref);
           this.drawings.delete(ref);
           frame.window.contentView.removeChildView(previousPane.view);
@@ -370,7 +371,8 @@ export class Views {
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
         };
       });
-      frame.window.setTitle(windowName ? `Surf Ace · ${windowName.windowLabel}` : "Surf Ace");
+      const title = this.appliance.configured ? `Surf Ace · ${frame.incarnation}` : windowName ? `Surf Ace · ${windowName.windowLabel}` : "Surf Ace";
+      if (frame.window.getTitle() !== title) frame.window.setTitle(title);
       await frame.ready;
       if (this.frames.get(local.ref) !== frame || frame.window.isDestroyed()) return;
       try {
@@ -381,7 +383,7 @@ export class Views {
         if (this.frames.get(local.ref) === frame && !frame.window.isDestroyed()) throw error;
         return;
       }
-      this.projectAppliance(frame, local, leaves, dividers, bounds);
+      if (update === this.updateNumber) this.projectAppliance(frame, local, leaves, dividers, bounds);
       if (windowName && this.visible(frame)) {
         visible.push({ ...windowName, panes: windowName.panes.filter(({ ref }) => {
           const leaf = visibleLeaves.find((item) => item.ref === ref);
@@ -392,9 +394,10 @@ export class Views {
     await Promise.all(paints);
     if (update !== this.updateNumber) return;
     visible.sort((a, b) => a.ref.localeCompare(b.ref));
-    const fleetId = this.presenting?.fleetId ?? state.binding?.fleetId ?? null;
-    const installationId = this.presenting?.installationId ?? state.binding?.installationId ?? null;
-    const sessionId = this.presenting?.sessionId ?? state.presentingSessionId ?? null;
+    const presenting = this.presenting ?? state.presentingSession;
+    const fleetId = presenting?.fleetId ?? state.binding?.fleetId ?? null;
+    const installationId = presenting?.installationId ?? state.binding?.installationId ?? null;
+    const sessionId = presenting?.sessionId ?? null;
     const badgeState = JSON.stringify([fleetId, installationId, sessionId, state.revision, visible]);
     if (badgeState !== this.lastTrace) {
       this.lastTrace = badgeState;
@@ -408,11 +411,17 @@ export class Views {
   private projectAppliance(frame: Frame, local: LocalWindow, leaves: Leaf[], dividers: Divider[], bounds: Rectangle) {
     const bridge = this.appliance.bridge;
     const revision = frame.presentationRevision;
-    if (!bridge || frame.projectedRevision === revision) return;
-    frame.projectedRevision = revision;
+    if (!bridge) return;
+    const eligible = (ref: string) => {
+      const candidate = frame.panes.get(ref)?.rendererFrame;
+      return candidate?.revision === revision ? candidate : undefined;
+    };
+    const key = JSON.stringify([revision, leaves.map(({ ref }) => eligible(ref)?.frameId)]);
+    if (frame.projectedKey === key) return;
+    frame.projectedKey = key;
     const chromeLeaves = frame.popOut ? [{ ref: frame.popOut, rect: { x: 0, y: toolbar, width: bounds.width, height: Math.max(0, bounds.height - toolbar) } }] : leaves;
     const snapshot: PresentationSnapshot = {
-      windowRef: frame.ref, windowIncarnation: frame.incarnation, revision, layoutRevision: local.topologyRevision,
+      windowRef: frame.ref, windowIncarnation: frame.incarnation, windowTitle: frame.window.getTitle(), revision, layoutRevision: local.topologyRevision,
       rootRect: { x: 0, y: 0, width: bounds.width, height: bounds.height },
       scale: screen.getDisplayMatching(frame.window.getBounds()).scaleFactor,
       panes: leaves.map(({ ref, rect }) => {
@@ -421,6 +430,7 @@ export class Views {
         const native = entry && "targetId" in entry ? pane.targets?.[entry.targetId] : undefined;
         return {
           paneRef: ref, entryId: entry?.entryId ?? null, nativeBinding: native?.launchToken,
+          rendererFrame: eligible(ref),
           rect: { ...rect, y: rect.y + header, height: Math.max(0, rect.height - header) },
         };
       }),
@@ -478,6 +488,7 @@ export class Views {
   private awaitPdfPaint(pane: PaneView) {
     pane.finishPdfPaint?.();
     pane.pdfFrame = undefined;
+    pane.rendererFrame = undefined;
     pane.pdfPaint = new Promise((resolve) => {
       pane.finishPdfPaint = () => {
         pane.finishPdfPaint = undefined;
@@ -548,21 +559,28 @@ export class Views {
 
   private observeFrame(frame: Frame, ref: string, pane: PaneView) {
     const { entry, epoch, view } = pane;
-    if (pane.observing || pane.phase !== "loaded" || !this.visible(frame) || !view.getVisible()) return;
+    const needsApplianceFrame = this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision;
+    if (pane.observing || (pane.phase !== "loaded" && !(pane.phase === "displayed" && needsApplianceFrame)) ||
+        !this.visible(frame) || !view.getVisible()) return;
     pane.observing = true;
     view.webContents.beginFrameSubscription(false, (image) => {
       if (pane.epoch !== epoch || image.isEmpty() || !this.visible(frame) || !view.getVisible()) return;
+      const viewport = view.getBounds();
+      const { width, height } = image.getSize();
+      const scale = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
+      if (width !== Math.round(viewport.width * scale) || height !== Math.round(viewport.height * scale)) return;
       if (entry?.kind === "pdf") {
         if (!hasPdfPage(image)) return;
-        const viewport = view.getBounds();
-        const { width, height } = image.getSize();
-        const scale = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
-        if (width !== Math.round(viewport.width * scale) || height !== Math.round(viewport.height * scale)) return;
         pane.pdfFrame = image;
         pane.finishPdfPaint?.();
       } else {
         view.webContents.endFrameSubscription();
         pane.observing = false;
+      }
+      if (this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision) {
+        pane.rendererFrame = { frameId: randomUUID(), pixelSha256: createHash("sha256").update(image.toBitmap()).digest("hex"),
+          width, height, revision: frame.presentationRevision };
+        this.redraw();
       }
       if (pane.phase !== "loaded") return;
       pane.phase = "displayed";
