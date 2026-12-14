@@ -109,6 +109,7 @@ type Frame = {
   window: BrowserWindow;
   projectedKey?: string;
   changed: PromiseWithResolvers<void>;
+  closed: PromiseWithResolvers<void>;
   presentationRevision: number;
   geometryKey: string;
   popOut?: string;
@@ -286,7 +287,7 @@ export class Views {
     window.setMenuBarVisibility(false);
     const frame: Frame = {
       id, ref: local.ref, incarnation: randomUUID(), window, presentationRevision: 1, geometryKey: "",
-      panes: new Map(), changed: Promise.withResolvers<void>(), ready: Promise.resolve(),
+      panes: new Map(), changed: Promise.withResolvers<void>(), closed: Promise.withResolvers<void>(), ready: Promise.resolve(),
     };
     if (this.appliance.configured) {
       window.setTitle(`Surf Ace · ${frame.incarnation}`);
@@ -335,6 +336,7 @@ export class Views {
       loadChrome();
     });
     window.on("closed", () => {
+      frame.closed.resolve();
       this.appliance.bridge?.dispose(frame.ref, frame.incarnation);
       for (const pane of frame.panes.values()) this.closeView(pane);
       for (const pane of frame.panes.values()) this.dropDrawing(pane.id);
@@ -455,12 +457,14 @@ export class Views {
       const chromeDividers = frame.popOut ? [] : dividers.map((divider) => ({
         ...divider, paneRef: frame.panes.get(divider.paneRef)!.id,
       }));
-      await frame.ready;
+      await Promise.race([frame.ready, frame.closed.promise]);
       if (update !== this.updateNumber || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
       try {
-        await frame.window.webContents.executeJavaScript(
+        const render = frame.window.webContents.executeJavaScript(
           `renderChrome(${JSON.stringify({ windowRef: frame.id, indicator: windowName?.windowLabel, status: this.error || this.status, panes: chrome, dividers: chromeDividers })})`,
         );
+        await Promise.race([render, frame.closed.promise]);
+        if (this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
       } catch (error) {
         if (this.frames.get(frame.id) === frame && !frame.window.isDestroyed()) throw error;
         return;

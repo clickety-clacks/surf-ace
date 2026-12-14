@@ -343,6 +343,7 @@ export class Fleet {
     if (welcome.type !== "welcome") throw new Error("Expected fleet welcome");
     if (wantedFleet && wantedFleet !== welcome.fleetId) throw new Error("Fleet changed after discovery");
     if (prior && prior.installationId !== welcome.installationId) throw new Error("Fleet returned a different installation ID");
+    connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
     let replayed: WindowName[] | undefined;
     const offer = parked && reactivationOffer(this.store.state, welcome.fleetId);
     if (offer) {
@@ -386,7 +387,6 @@ export class Fleet {
     });
     if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
     await this.hooks.present();
-    connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
     this.move = undefined;
     connection.joined = true;
     this.stopBrowsing();

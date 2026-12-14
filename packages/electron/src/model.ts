@@ -305,7 +305,9 @@ export function closeWindow(state: State, window: LocalWindow) {
   const retireTree = (names: WindowName[], releases: Release[]) => {
     const named = names.find(({ ref }) => ref === window.ref);
     for (const pane of panes(window.tree)) {
-      if (!named?.panes.some(({ ref }) => ref === pane.ref)) releases.push({ ref: pane.ref, assignment: null });
+      if (!named?.panes.some(({ ref }) => ref === pane.ref) && !releases.some(({ ref }) => ref === pane.ref)) {
+        releases.push({ ref: pane.ref, assignment: null });
+      }
     }
     return retire(names, releases, window.ref);
   };
