@@ -853,16 +853,18 @@ test("the iOS app bundle binds the exact skill bytes to its Xcode Cloud build", 
 
 test("a platform manifest cannot be written without the canonical skill asset", async (t) => {
   const outputDir = await temporary(t);
-  const toolingSkillDir = await temporary(t);
+  const sourceDir = await manifestSourceFixture(t);
+  const skillPath = path.join(sourceDir, "integrations/tightbeam/skills/surf-ace/SKILL.md");
+  await fs.unlink(skillPath);
   for (const name of TIGHTBEAM_PLATFORM_ASSETS.linux) {
-    if (name !== TIGHTBEAM_SKILL_ASSET) await fs.writeFile(path.join(outputDir, name), `fixture:${name}\n`);
+    await fs.writeFile(path.join(outputDir, name), `fixture:${name}\n`);
   }
   await assert.rejects(writeTightbeamManifest({
     components: ["linux"],
     outputDir,
-    sourceDir: repository,
+    sourceDir,
     toolingCommit: "c".repeat(40),
-  }), /ENOENT/);
+  }), { code: "ENOENT", path: skillPath });
   await assert.rejects(fs.access(path.join(outputDir, TIGHTBEAM.manifest)));
 });
 
