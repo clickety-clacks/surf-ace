@@ -57,20 +57,21 @@ export async function retainPrefix(
     FROM annotation_payloads p JOIN annotation_receipts r USING(fleet_id,sequence)
     CROSS JOIN first_protected f WHERE p.fleet_id=$1 AND (f.sequence IS NULL OR p.sequence < f.sequence)
     ORDER BY p.sequence`, [fleetId, head.epoch, incoming !== undefined]);
+  let retained = { ...usage };
   let firstRetained = head.first_retained;
   for (const record of eligible.rows) {
-    if (incoming && fits()) break;
-    const receiptBytes = BigInt(record.receipt_bytes);
-    const payloadBytes = BigInt(record.payload_bytes);
-    if (usage.metadataRows + 1n + incomingRows > rowLimit ||
-        usage.recordsBytes + usage.metadataBytes + receiptBytes - payloadBytes > byteLimit) break;
+    if (usage.metadataRows + 1n + incomingRows > rowLimit) break;
     usage.records -= 1n;
-    usage.recordsBytes -= payloadBytes;
+    usage.recordsBytes -= BigInt(record.payload_bytes);
     usage.metadataRows += 1n;
-    usage.metadataBytes += receiptBytes;
+    usage.metadataBytes += BigInt(record.receipt_bytes);
+    // A small record can grow into a receipt. Only the committed prefix's net usage counts.
+    if (incoming ? !fits() : usage.recordsBytes + usage.metadataBytes > byteLimit) continue;
+    retained = { ...usage };
     firstRetained = String(BigInt(record.sequence) + 1n);
+    if (incoming) break;
   }
-  if (incoming && !fits()) {
+  if (incoming && firstRetained === head.first_retained) {
     throw new JournalError("annotation_ingest_capacity", {
       records: head.record_count, recordBytes: head.record_bytes, metadataRows: head.metadata_rows,
       metadataBytes: head.metadata_bytes,
@@ -79,7 +80,7 @@ export async function retainPrefix(
   if (firstRetained !== head.first_retained) {
     await db.query("DELETE FROM annotation_payloads WHERE fleet_id=$1 AND sequence < $2", [fleetId, firstRetained]);
     await db.query("UPDATE annotation_heads SET first_retained=$2 WHERE fleet_id=$1", [fleetId, firstRetained]);
-    await saveUsage(db, fleetId, usage);
+    await saveUsage(db, fleetId, retained);
   }
-  return usage;
+  return retained;
 }

@@ -7,8 +7,8 @@ import {
   AnnotationJournal, AnnotationSubscription, type AnnotationJournalStore, type AnnotationRecord,
 } from "../src/annotations/index.js";
 import {
-  bindFirstFleet, deliveryState, emptyAnnotationOutbox, nextPending, reconcileAssignments, reconcileReleases,
-  recordAcceptance, sealGaps, stageDone, type AnnotationOutboxState,
+  bindFirstFleet, deliveryState, emptyAnnotationOutbox, finalizeWindow, nextPending, reconcileAssignments, reconcileReleases,
+  recordAcceptance, sealGaps, stageDone, stageLiveDelta, type AnnotationOutboxState,
 } from "../../electron/src/annotations/outbox.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "../../electron/src/annotations/delivery.js";
 
@@ -120,7 +120,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.equal(receipt.sourceId, committed.record.record.source.sourceId);
     assert.equal((await pool.query("SELECT count(*) FROM annotation_receipts")).rows[0].count, "1");
     recordAcceptance(outbox, "fleet", eventId, receipt.cursor);
-    assert.deepEqual(deliveryState(outbox, eventId), { phase: "delivered", cursor: receipt.cursor });
+    assert.equal(outbox.windows.length, 0);
     assert.equal(nextPending(outbox, "fleet"), undefined);
 
     // A's explicit acknowledgement commits. Its response is not used to resume.
@@ -258,6 +258,70 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     const liveWatch = await journal.watch(liveReader);
     const deliveredLive = await journal.read({ ...liveReader, leaseId: liveWatch.leaseId });
     assert.deepEqual(deliveredLive.record?.record.source, { sourceId: liveReceipt.sourceId, windowId: "w13", paneId: "p14" });
+
+    // Existing drawing flushes share the restored FIFO with Done. An explicit final close
+    // preserves the journal work until its last ACK, then removes the drained partition.
+    const deltaProducer = { fleetId: "delta", installationId: "display" };
+    await pool.query("INSERT INTO historical_origins VALUES ('delta','display','9','10','w13','p14')");
+    const deltaDraft = emptyAnnotationOutbox();
+    const incremental = {
+      entryId: original.entryId, frameId: original.frameId, viewport: original.viewport,
+      strokes: original.strokes, sourceTimestamp: "2026-12-14T20:00:00.000Z",
+    };
+    const deltaId = stageLiveDelta(deltaDraft, incremental, unnamedSource);
+    const doneId = stageDone(deltaDraft, original, unnamedSource);
+    finalizeWindow(deltaDraft, "9");
+    const deltaState: AnnotationOutboxState = JSON.parse(JSON.stringify(deltaDraft));
+    bindFirstFleet(deltaState, deltaProducer.fleetId);
+    reconcileAssignments(deltaState, [{
+      fleetId: deltaProducer.fleetId, windowRef: "9", windowAssignment: { id: "w13", generation: 13 },
+      panes: [{ ref: "10", assignment: { id: "p14", generation: 14 } }],
+    }]);
+    const incrementalAppend = nextPending(deltaState, deltaProducer.fleetId)!;
+    assert.equal(incrementalAppend.record.sourceEventId, deltaId);
+    assert.equal(incrementalAppend.record.kind, "live_delta");
+    assert.equal(incrementalAppend.record.sourceSequence, "1");
+    assert.equal(incrementalAppend.bytes, undefined);
+    const deltaAck = await journal.append(deltaProducer, incrementalAppend.record);
+    recordAcceptance(deltaState, deltaProducer.fleetId, deltaId, deltaAck.cursor);
+    assert.equal(deltaState.windows.length, 1);
+    const completedAppend = nextPending(deltaState, deltaProducer.fleetId)!;
+    assert.equal(completedAppend.record.sourceEventId, doneId);
+    assert.equal(completedAppend.record.kind, "frame_commit");
+    assert.equal(completedAppend.record.sourceSequence, "2");
+    assert.deepEqual(completedAppend.bytes, png);
+    const doneAck = await journal.append(deltaProducer, completedAppend.record, completedAppend.bytes);
+    assert.equal(doneAck.sourceId, deltaAck.sourceId);
+    recordAcceptance(deltaState, deltaProducer.fleetId, doneId, doneAck.cursor);
+    assert.equal(deltaState.windows.length, 0);
+    const reader = { fleetId: deltaProducer.fleetId, consumerId: "delta-reader" };
+    const deltaLease = { ...reader, leaseId: (await journal.watch(reader)).leaseId };
+    const deliveredDelta = await journal.read(deltaLease);
+    assert.ok(deliveredDelta.record);
+    assert.equal(deliveredDelta.record.record.kind, "live_delta");
+    assert.deepEqual(deliveredDelta.record.record.strokes, incremental.strokes);
+    assert.deepEqual(deliveredDelta.record.record.viewport, incremental.viewport);
+    assert.equal(deliveredDelta.record.record.sourceTimestamp, incremental.sourceTimestamp);
+
+    // A candidate which barely fits before allocation must be charged for the persisted assignments.
+    const nearLimit = emptyAnnotationOutbox();
+    const probe = emptyAnnotationOutbox();
+    for (let i = 0; i < 5; i++) stageDone(probe, { ...original, image: "" }, unnamedSource);
+    const baseBytes = Buffer.byteLength(JSON.stringify(probe.windows[0]));
+    const image = "A".repeat(13_500_000);
+    for (let i = 0; i < 4; i++) stageDone(nearLimit, { ...original, image }, unnamedSource);
+    const lastImageBytes = 67_108_864 - 16_384 - baseBytes - 4 * image.length - 8;
+    const lastEvent = stageDone(nearLimit, { ...original, image: "A".repeat(lastImageBytes - lastImageBytes % 4) }, unnamedSource);
+    assert.equal(deliveryState(nearLimit, lastEvent)?.phase, "unavailable");
+    const largeId = "w9223372036854775807";
+    bindFirstFleet(nearLimit, "10000000-0000-0000-0000-000000000000");
+    reconcileAssignments(nearLimit, [{
+      fleetId: "10000000-0000-0000-0000-000000000000", windowRef: "9",
+      windowAssignment: { id: largeId, generation: Number(9_223_372_036_854_775_807n) },
+      panes: [{ ref: "10", assignment: { id: "p9223372036854775807", generation: Number(9_223_372_036_854_775_807n) } }],
+    }]);
+    assert.ok(Buffer.byteLength(JSON.stringify(nearLimit.windows[0])) <= 67_108_864);
+    assert.equal(nextPending(nearLimit, "10000000-0000-0000-0000-000000000000")?.record.source.windowAssignment?.id, largeId);
 
     // A rejected frame becomes a sealed singleton gap. Its successor can still deliver.
     const rejectionProducer = { fleetId: "rejection", installationId: "display" };
@@ -441,6 +505,34 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.equal(byteSecond.cursor.sequence, "2");
     assert.equal((await pool.query("SELECT count(*) FROM annotation_payloads WHERE fleet_id='byte-pressure'")).rows[0].count, "1");
     assert.deepEqual(await journal.append(bytePressure, vectors[1]!.record, png), { ...byteFirst, duplicate: true });
+
+    // A small gap's receipt can cost more than its payload. The eligible two-record prefix
+    // still frees bytes because it includes a larger frame. Preserve the gap's exact range.
+    const net = { fleetId: "net-prefix", installationId: "I1" };
+    const netReader = { fleetId: net.fleetId, consumerId: "net-reader" };
+    const netLease = { ...netReader, leaseId: (await journal.watch(netReader)).leaseId };
+    await pool.query("INSERT INTO historical_origins VALUES ('net-prefix','I1','9','10',NULL,NULL)");
+    const netGap = { ...sourceLoss, sourceEpoch: vectors[0]!.record.sourceEpoch, lostFromSequence: "1" };
+    const gapReceipt = await journal.append(net, netGap);
+    const frame = structuredClone(vectors[0]!.record);
+    if (frame.kind !== "frame_commit") throw new Error("Expected a frame for net-prefix proof");
+    frame.sourceSequence = "4";
+    frame.sourceEventId = "large-context";
+    frame.frame.strokes[0]!.points = Array.from({ length: 200 }, (_, x) => ({ x, y: x }));
+    const frameReceipt = await journal.append(net, frame, png);
+    const gapBytes = await pool.query("SELECT receipt_bytes,canonical_length FROM annotation_receipts WHERE fleet_id=$1 AND sequence=1", [net.fleetId]);
+    assert.ok(gapBytes.rows[0].receipt_bytes > gapBytes.rows[0].canonical_length);
+    await pool.query(`UPDATE annotation_heads SET max_journal_and_metadata_bytes=record_bytes+metadata_bytes
+      WHERE fleet_id=$1`, [net.fleetId]);
+    await journal.ack(netLease, frameReceipt.cursor, frameReceipt.cursor);
+    const nextFrame = { ...vectors[0]!.record, sourceSequence: "5", sourceEventId: "small-context" };
+    const nextNet = await journal.append(net, nextFrame, png);
+    assert.equal(nextNet.cursor.sequence, "3");
+    assert.deepEqual((await pool.query("SELECT sequence FROM annotation_payloads WHERE fleet_id=$1", [net.fleetId])).rows,
+      [{ sequence: "3" }]);
+    assert.deepEqual((await pool.query(`SELECT lost_from_sequence,source_sequence FROM annotation_receipts
+      WHERE fleet_id=$1 AND sequence=1`, [net.fleetId])).rows, [{ lost_from_sequence: "1", source_sequence: "3" }]);
+    assert.deepEqual(await journal.append(net, netGap), { ...gapReceipt, duplicate: true });
   } finally {
     await pool.end();
   }

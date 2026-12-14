@@ -41,6 +41,14 @@ struct OutboundAnnotationStroke: Codable, Sendable {
     var endedAt: Int64
 }
 
+struct OutboundAnnotationLiveDelta: Codable, Sendable {
+    var entryId: String
+    var frameId: String
+    var viewport: OutboundAnnotationViewport
+    var strokes: [OutboundAnnotationStroke]
+    var sourceTimestamp: String
+}
+
 struct CompletedAnnotationFrame: Codable, Sendable {
     var entryId: String
     var presentationRevision: Int
@@ -127,6 +135,10 @@ struct PendingOutboundAnnotation: Sendable {
         var sourceEventId: String
         var kind: String
         var frame: Frame?
+        var frameId: String?
+        var viewport: OutboundAnnotationViewport?
+        var strokes: [OutboundAnnotationStroke]?
+        var sourceTimestamp: String?
         var lostFromSequence: String?
         var lostThroughSequence: String?
         var reason: String?
@@ -143,7 +155,7 @@ struct AnnotationOutboxState: Codable, Sendable {
         case unavailable(reason: String, errorCode: String?, cursor: OutboundAnnotationCursor?)
     }
 
-    enum Failure: Error { case sequenceExhausted }
+    enum Failure: Error { case sequenceExhausted, sourceClosed }
 
     private enum Attribution: Codable, Sendable {
         case assigned(OutboundAnnotationAssignment)
@@ -169,6 +181,7 @@ struct AnnotationOutboxState: Codable, Sendable {
         var paneRef: String?
         var paneAttribution: Attribution?
         var frame: CompletedAnnotationFrame?
+        var delta: OutboundAnnotationLiveDelta?
         var gap: Gap?
     }
 
@@ -185,6 +198,7 @@ struct AnnotationOutboxState: Codable, Sendable {
         var sourceEpoch: String
         var nextSequence: Int64 = 1
         var pending: [Pending] = []
+        var finalized = false
         var trailingGap: Gap?
         var receipts: [Receipt] = []
     }
@@ -195,6 +209,10 @@ struct AnnotationOutboxState: Codable, Sendable {
     private static let maxImageBytes = 10_485_760
     private static let maxRecordBytes = 16_777_216
     private static let receiptHistory = 64
+    // Reserve the serialized allocation shape for unresolved local references.
+    private static let fleetReservation = "00000000-0000-0000-0000-000000000000"
+    private static let windowReservation = OutboundAnnotationAssignment(id: "w9223372036854775807", generation: Int.max)
+    private static let paneReservation = OutboundAnnotationAssignment(id: "p9223372036854775807", generation: Int.max)
 
     private var windows: [SourceWindow] = []
 
@@ -204,8 +222,19 @@ struct AnnotationOutboxState: Codable, Sendable {
         }
     }
 
-    /// Mutate the caller's draft. The transaction must commit before sending the frame.
+    /// The caller commits the completed drawing and this draft before sending.
     mutating func stageDone(_ frame: CompletedAnnotationFrame, source: OutboundAnnotationSource) throws -> String {
+        try stage(frame: frame, delta: nil, source: source)
+    }
+
+    /// Stage only the incremental payload supplied by the existing drawing flush.
+    mutating func stageLiveDelta(_ delta: OutboundAnnotationLiveDelta, source: OutboundAnnotationSource) throws -> String {
+        try stage(frame: nil, delta: delta, source: source)
+    }
+
+    private mutating func stage(
+        frame: CompletedAnnotationFrame?, delta: OutboundAnnotationLiveDelta?, source: OutboundAnnotationSource
+    ) throws -> String {
         if let fleetId = source.fleetId { bindFirstFleet(fleetId) }
         let index: Int
         if let existing = windows.firstIndex(where: { $0.fleetId == source.fleetId && $0.windowRef == source.windowRef }) {
@@ -215,6 +244,7 @@ struct AnnotationOutboxState: Codable, Sendable {
                                         sourceEpoch: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()))
             index = windows.count - 1
         }
+        guard !windows[index].finalized else { throw Failure.sourceClosed }
         let sequence = windows[index].nextSequence
         guard sequence < Int64.max else { throw Failure.sequenceExhausted }
         let sourceEventId = UUID().uuidString.lowercased()
@@ -224,13 +254,12 @@ struct AnnotationOutboxState: Codable, Sendable {
         windows[index].nextSequence += 1
         let sourceSequence = String(sequence)
         let pending = Pending(sourceEventId: sourceEventId, sequence: sourceSequence, paneRef: source.paneRef,
-                              paneAttribution: source.paneAssignment.map(Attribution.assigned), frame: frame)
+                              paneAttribution: source.paneAssignment.map(Attribution.assigned), frame: frame, delta: delta)
         if windows[index].trailingGap == nil && !windows[index].pending.contains(where: { $0.gap != nil }),
            windows[index].pending.count < Self.publisherRecords - 1,
-           try Self.fitsRecord(frame, pending: pending, window: windows[index]) {
+           try Self.fitsRecord(pending, window: windows[index]) {
             windows[index].pending.append(pending)
-            let size = try JSONEncoder().encode(windows[index]).count
-            if size + Self.gapReserveBytes <= Self.publisherBytes { return sourceEventId }
+            if try Self.reservedPublisherBytes(windows[index]) <= Self.publisherBytes { return sourceEventId }
             windows[index].pending.removeLast()
         }
         if windows[index].trailingGap == nil {
@@ -262,8 +291,9 @@ struct AnnotationOutboxState: Codable, Sendable {
         let released = Set(releasedRefs)
         for index in windows.indices where windows[index].fleetId == fleetId {
             let windowClosed = released.contains(windows[index].windowRef)
-            if windowClosed && windows[index].windowAttribution == nil {
-                windows[index].windowAttribution = .retired
+            if windowClosed {
+                windows[index].finalized = true
+                if windows[index].windowAttribution == nil { windows[index].windowAttribution = .retired }
             }
             for pendingIndex in windows[index].pending.indices
                 where windows[index].pending[pendingIndex].paneAttribution == nil {
@@ -273,6 +303,18 @@ struct AnnotationOutboxState: Codable, Sendable {
                 }
             }
         }
+        removeDrainedWindows()
+    }
+
+    mutating func finalizeWindow(windowRef: String) {
+        for index in windows.indices where windows[index].windowRef == windowRef {
+            windows[index].finalized = true
+        }
+        removeDrainedWindows()
+    }
+
+    private mutating func removeDrainedWindows() {
+        windows.removeAll { $0.finalized && $0.pending.isEmpty && $0.trailingGap == nil }
     }
 
     private static func frameRecord(
@@ -291,10 +333,46 @@ struct AnnotationOutboxState: Codable, Sendable {
                                   strokes: frame.strokes, image: image))
     }
 
-    private static func fitsRecord(_ frame: CompletedAnnotationFrame, pending: Pending, window: SourceWindow) throws -> Bool {
-        guard frame.image.count <= maxImageBytes else { return false }
-        let record = frameRecord(frame, pending: pending, window: window,
-                                 transferId: "00000000-0000-0000-0000-000000000000")
+    private static func liveRecord(
+        _ delta: OutboundAnnotationLiveDelta, pending: Pending, window: SourceWindow
+    ) -> PendingOutboundAnnotation.Record {
+        .init(sourceEpoch: window.sourceEpoch,
+              source: .init(windowRef: window.windowRef, windowAssignment: window.windowAttribution?.assignment,
+                            paneRef: pending.paneRef, paneAssignment: pending.paneAttribution?.assignment),
+              entryId: delta.entryId, sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
+              kind: "live_delta", frameId: delta.frameId, viewport: delta.viewport,
+              strokes: delta.strokes, sourceTimestamp: delta.sourceTimestamp)
+    }
+
+    private static func reservedWindow(_ window: SourceWindow) -> SourceWindow {
+        var reserved = window
+        if reserved.fleetId == nil { reserved.fleetId = fleetReservation }
+        if reserved.windowAttribution == nil { reserved.windowAttribution = .assigned(windowReservation) }
+        return reserved
+    }
+
+    private static func reservedPane(_ pending: Pending) -> Pending {
+        var reserved = pending
+        if reserved.paneRef != nil && reserved.paneAttribution == nil {
+            reserved.paneAttribution = .assigned(paneReservation)
+        }
+        return reserved
+    }
+
+    private static func reservedPublisherBytes(_ window: SourceWindow) throws -> Int {
+        var reserved = reservedWindow(window)
+        reserved.pending = reserved.pending.map(reservedPane)
+        return try JSONEncoder().encode(reserved).count + gapReserveBytes
+    }
+
+    private static func fitsRecord(_ pending: Pending, window: SourceWindow) throws -> Bool {
+        let reserved = reservedPane(pending)
+        let window = reservedWindow(window)
+        if let delta = pending.delta {
+            return try JSONEncoder().encode(liveRecord(delta, pending: reserved, window: window)).count <= maxRecordBytes
+        }
+        guard let frame = pending.frame, frame.image.count <= maxImageBytes else { return false }
+        let record = frameRecord(frame, pending: reserved, window: window, transferId: fleetReservation)
         return try JSONEncoder().encode(record).count + frame.image.count <= maxRecordBytes
     }
 
@@ -327,7 +405,11 @@ struct AnnotationOutboxState: Codable, Sendable {
                     lostFromSequence: gap.from, lostThroughSequence: gap.through, reason: gap.reason),
                     bytes: nil)
             }
-            guard pending.paneAttribution != nil, let frame = pending.frame else { continue }
+            guard pending.paneAttribution != nil else { continue }
+            if let delta = pending.delta {
+                return PendingOutboundAnnotation(record: Self.liveRecord(delta, pending: pending, window: window), bytes: nil)
+            }
+            guard let frame = pending.frame else { continue }
             let record = Self.frameRecord(frame, pending: pending, window: window,
                                           transferId: UUID().uuidString.lowercased())
             return PendingOutboundAnnotation(record: record, bytes: frame.image)
@@ -335,10 +417,10 @@ struct AnnotationOutboxState: Codable, Sendable {
         return nil
     }
 
-    mutating func rejectPendingFrame(fleetId: String, sourceEventId: String, error: OutboundAnnotationRecordRejected) {
+    mutating func rejectPendingPayload(fleetId: String, sourceEventId: String, error: OutboundAnnotationRecordRejected) {
         guard let index = windows.firstIndex(where: {
             $0.fleetId == fleetId && $0.pending.first?.sourceEventId == sourceEventId
-        }), let pending = windows[index].pending.first, pending.frame != nil else { return }
+        }), let pending = windows[index].pending.first, pending.gap == nil else { return }
         let gap = Gap(sourceEventId: sourceEventId, from: pending.sequence, through: pending.sequence,
                       reason: "source_record_rejected", errorCode: error.rawValue)
         windows[index].pending[0] = Pending(sourceEventId: sourceEventId, sequence: pending.sequence, gap: gap)
@@ -352,6 +434,7 @@ struct AnnotationOutboxState: Codable, Sendable {
         let done = windows[index].pending.removeFirst()
         windows[index].receipts.append(Receipt(sourceEventId: sourceEventId, cursor: cursor, gap: done.gap))
         if windows[index].receipts.count > Self.receiptHistory { windows[index].receipts.removeFirst() }
+        removeDrainedWindows()
     }
 
     func deliveryState(for sourceEventId: String) -> DeliveryState? {
@@ -366,7 +449,7 @@ struct AnnotationOutboxState: Codable, Sendable {
             if let gap = pending?.gap ?? window.trailingGap, gap.sourceEventId == sourceEventId {
                 return .unavailable(reason: gap.reason, errorCode: gap.errorCode, cursor: nil)
             }
-            if pending?.frame != nil { return .saved }
+            if pending != nil { return .saved }
         }
         return nil
     }

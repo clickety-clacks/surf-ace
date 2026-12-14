@@ -4,6 +4,22 @@ export type AnnotationCursor = { epoch: string; sequence: string };
 type Point = { x: number; y: number };
 type Rectangle = Point & { width: number; height: number };
 
+type AnnotationViewport = Rectangle & { scale: number; scrollOffset: Point };
+type AnnotationStroke = {
+  strokeId: string;
+  points: (Point & { pressure?: number })[];
+  bbox: Rectangle;
+  startedAt: number;
+  endedAt: number;
+};
+export type LiveAnnotationDelta = {
+  entryId: string;
+  frameId: string;
+  viewport: AnnotationViewport;
+  strokes: AnnotationStroke[];
+  sourceTimestamp: string;
+};
+
 export type CompletedAnnotationFrame = {
   entryId: string;
   presentationRevision: number;
@@ -12,14 +28,8 @@ export type CompletedAnnotationFrame = {
   url?: string;
   openedAt: number;
   updatedAt: number;
-  viewport: Rectangle & { scale: number; scrollOffset: Point };
-  strokes: {
-    strokeId: string;
-    points: (Point & { pressure?: number })[];
-    bbox: Rectangle;
-    startedAt: number;
-    endedAt: number;
-  }[];
+  viewport: AnnotationViewport;
+  strokes: AnnotationStroke[];
   /** The at-open PNG. Save it with the frame before scheduling any send. */
   image: string;
 };
@@ -48,13 +58,15 @@ const MAX_RECORD_BYTES = 16_777_216;
 const MAX_IMAGE_BYTES = 10_485_760;
 const RECEIPT_HISTORY = 64;
 
-type PendingFrame = {
-  kind: "frame_commit";
+type AnnotationPayload =
+  | { kind: "frame_commit"; frame: CompletedAnnotationFrame }
+  | { kind: "live_delta"; delta: LiveAnnotationDelta };
+
+type PendingPayload = AnnotationPayload & {
   sourceEventId: string;
   sourceSequence: string;
   paneRef: string;
   paneAssignment?: AnnotationAssignment | null;
-  frame: CompletedAnnotationFrame;
 };
 
 type PendingGap = {
@@ -73,7 +85,8 @@ type SourceWindow = {
   windowAssignment?: AnnotationAssignment | null;
   sourceEpoch: string;
   nextSequence: string;
-  pending: (PendingFrame | PendingGap)[];
+  pending: (PendingPayload | PendingGap)[];
+  finalized: boolean;
   trailingGap?: PendingGap;
   receipts?: DeliveryReceipt[];
 };
@@ -91,6 +104,15 @@ export function bindFirstFleet(state: AnnotationOutboxState, fleetId: string): v
 export function stageDone(
   state: AnnotationOutboxState, completed: CompletedAnnotationFrame, source: AnnotationSource,
 ): string {
+  return stage(state, { kind: "frame_commit", frame: completed }, source);
+}
+
+/** Stage only the incremental payload from an existing drawing flush. */
+export function stageLiveDelta(state: AnnotationOutboxState, delta: LiveAnnotationDelta, source: AnnotationSource): string {
+  return stage(state, { kind: "live_delta", delta }, source);
+}
+
+function stage(state: AnnotationOutboxState, payload: AnnotationPayload, source: AnnotationSource): string {
   if (source.fleetId !== null) bindFirstFleet(state, source.fleetId);
   // An unnamed live source has no resolved attribution until claim or release reconciliation.
   const windowAssignment = source.windowAssignment ? { ...source.windowAssignment } : undefined;
@@ -99,22 +121,22 @@ export function stageDone(
   if (!window) {
     window = {
       fleetId: source.fleetId, windowRef: source.windowRef, windowAssignment,
-      sourceEpoch: randomBytes(16).toString("hex"), nextSequence: "1", pending: [],
+      sourceEpoch: randomBytes(16).toString("hex"), nextSequence: "1", pending: [], finalized: false,
     };
     state.windows.push(window);
   }
+  if (window.finalized) throw new Error("annotation source is closed");
   if (window.windowAssignment === undefined) window.windowAssignment = windowAssignment;
   const sourceEventId = randomUUID();
   const sourceSequence = window.nextSequence;
   window.nextSequence = String(BigInt(sourceSequence) + 1n);
-  const pending: PendingFrame = {
-    kind: "frame_commit", sourceEventId, sourceSequence, paneRef: source.paneRef, paneAssignment,
-    frame: structuredClone(completed),
+  const pending: PendingPayload = {
+    ...structuredClone(payload), sourceEventId, sourceSequence, paneRef: source.paneRef, paneAssignment,
   };
   if (!window.trailingGap && !window.pending.some(item => item.kind === "source_gap") &&
       window.pending.length < PUBLISHER_RECORDS - 1 && fitsRecord(pending, window)) {
     window.pending.push(pending);
-    if (Buffer.byteLength(JSON.stringify(window), "utf8") + GAP_RESERVE_BYTES <= PUBLISHER_BYTES) return sourceEventId;
+    if (reservedPublisherBytes(window) <= PUBLISHER_BYTES) return sourceEventId;
     window.pending.pop();
   }
   window.trailingGap ??= {
@@ -131,7 +153,7 @@ export function reconcileAssignments(state: AnnotationOutboxState, outcomes: Rea
     if (window.windowAssignment === undefined) window.windowAssignment = { ...outcome.windowAssignment };
     const panes = new Map(outcome.panes.map(pane => [pane.ref, pane.assignment]));
     for (const pending of window.pending) {
-      if (pending.kind === "frame_commit" && pending.paneAssignment === undefined) {
+      if (pending.kind !== "source_gap" && pending.paneAssignment === undefined) {
         const assignment = panes.get(pending.paneRef);
         if (assignment) pending.paneAssignment = { ...assignment };
       }
@@ -147,28 +169,74 @@ export function reconcileReleases(
   for (const window of state.windows) {
     if (window.fleetId !== fleetId) continue;
     const windowClosed = released.has(window.windowRef);
-    if (windowClosed && window.windowAssignment === undefined) window.windowAssignment = null;
+    if (windowClosed) {
+      window.finalized = true;
+      if (window.windowAssignment === undefined) window.windowAssignment = null;
+    }
     for (const pending of window.pending) {
-      if (pending.kind === "frame_commit" && pending.paneAssignment === undefined &&
+      if (pending.kind !== "source_gap" && pending.paneAssignment === undefined &&
           (windowClosed || released.has(pending.paneRef))) {
         pending.paneAssignment = null;
       }
     }
   }
+  removeDrainedWindows(state);
 }
 
-function frameRecord(window: SourceWindow, pending: PendingFrame, transferId: string) {
+function removeDrainedWindows(state: AnnotationOutboxState): void {
+  state.windows = state.windows.filter(window => !window.finalized || window.pending.length || window.trailingGap);
+}
+
+/** A local final close stops new records but leaves any queued work in its original fleet. */
+export function finalizeWindow(state: AnnotationOutboxState, windowRef: string): void {
+  for (const window of state.windows) {
+    if (window.windowRef === windowRef) window.finalized = true;
+  }
+  removeDrainedWindows(state);
+}
+
+// The allocator uses UUID fleet IDs, signed bigint object IDs and integer assignment generations.
+// Reserve their serialized representation for unresolved offline sources before admitting the payload.
+const MAX_FLEET_BINDING = "00000000-0000-0000-0000-000000000000";
+const WINDOW_RESERVATION = { id: "w9223372036854775807", generation: Number(9_223_372_036_854_775_807n) };
+const PANE_RESERVATION = { id: "p9223372036854775807", generation: Number(9_223_372_036_854_775_807n) };
+
+function reserveWindow(window: SourceWindow) {
+  return {
+    ...window, fleetId: window.fleetId ?? MAX_FLEET_BINDING,
+    windowAssignment: window.windowAssignment === undefined ? WINDOW_RESERVATION : window.windowAssignment,
+  };
+}
+
+function reservePane<T extends PendingPayload>(pending: T): T {
+  return { ...pending, paneAssignment: pending.paneAssignment === undefined ? PANE_RESERVATION : pending.paneAssignment };
+}
+
+function reservedPublisherBytes(window: SourceWindow): number {
+  const reserved = {
+    ...reserveWindow(window),
+    pending: window.pending.map(item => item.kind === "source_gap" ? item : reservePane(item)),
+  };
+  return Buffer.byteLength(JSON.stringify(reserved), "utf8") + GAP_RESERVE_BYTES;
+}
+
+function payloadRecord(window: SourceWindow, pending: PendingPayload, transferId: string) {
+  const base = {
+    sourceEpoch: window.sourceEpoch, sourceSequence: pending.sourceSequence, sourceEventId: pending.sourceEventId,
+    source: {
+      windowRef: window.windowRef, windowAssignment: window.windowAssignment ?? null,
+      paneRef: pending.paneRef, paneAssignment: pending.paneAssignment ?? null,
+    },
+  };
+  if (pending.kind === "live_delta") {
+    return { bytes: undefined, record: { ...base, kind: pending.kind, ...pending.delta } };
+  }
   const { entryId, presentationRevision: _projection, image, ...frame } = pending.frame;
   const bytes = Buffer.from(image, "base64");
   return {
     bytes,
     record: {
-      sourceEpoch: window.sourceEpoch, sourceSequence: pending.sourceSequence, sourceEventId: pending.sourceEventId,
-      entryId, kind: "frame_commit" as const,
-      source: {
-        windowRef: window.windowRef, windowAssignment: window.windowAssignment ?? null,
-        paneRef: pending.paneRef, paneAssignment: pending.paneAssignment ?? null,
-      },
+      ...base, entryId, kind: pending.kind,
       frame: { ...frame, image: {
         transferId, byteLength: String(bytes.length), mediaType: "image/png",
         sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -177,10 +245,10 @@ function frameRecord(window: SourceWindow, pending: PendingFrame, transferId: st
   };
 }
 
-function fitsRecord(pending: PendingFrame, window: SourceWindow): boolean {
-  if (Buffer.byteLength(pending.frame.image, "base64") > MAX_IMAGE_BYTES) return false;
-  const { record, bytes } = frameRecord(window, pending, "00000000-0000-0000-0000-000000000000");
-  return bytes.length + Buffer.byteLength(JSON.stringify(record), "utf8") <= MAX_RECORD_BYTES;
+function fitsRecord(pending: PendingPayload, window: SourceWindow): boolean {
+  if (pending.kind === "frame_commit" && Buffer.byteLength(pending.frame.image, "base64") > MAX_IMAGE_BYTES) return false;
+  const { record, bytes } = payloadRecord(reserveWindow(window), reservePane(pending), MAX_FLEET_BINDING);
+  return (bytes?.length ?? 0) + Buffer.byteLength(JSON.stringify(record), "utf8") <= MAX_RECORD_BYTES;
 }
 
 function canSeal(window: SourceWindow, fleetId: string): boolean {
@@ -213,18 +281,18 @@ export function nextPending(state: AnnotationOutboxState, fleetId: string) {
         lostFromSequence: next.lostFromSequence, lostThroughSequence: next.sourceSequence, reason: next.reason,
       }, bytes: undefined };
     }
-    if (next?.kind === "frame_commit" && next.paneAssignment !== undefined) {
-      return frameRecord(window, next, randomUUID());
+    if (next && next.paneAssignment !== undefined) {
+      return payloadRecord(window, next, randomUUID());
     }
   }
 }
 
-export function rejectPendingFrame(
+export function rejectPendingPayload(
   state: AnnotationOutboxState, fleetId: string, sourceEventId: string, errorCode: RejectionCode,
 ): boolean {
   const window = state.windows.find(item => item.fleetId === fleetId && item.pending[0]?.sourceEventId === sourceEventId);
   const head = window?.pending[0];
-  if (!window || head?.kind !== "frame_commit") return false;
+  if (!window || !head || head.kind === "source_gap") return false;
   window.pending[0] = {
     kind: "source_gap", sourceEventId, sourceSequence: head.sourceSequence, lostFromSequence: head.sourceSequence,
     reason: "source_record_rejected", errorCode,
@@ -241,6 +309,7 @@ export function recordAcceptance(
   window.receipts ??= [];
   window.receipts.push({ sourceEventId, cursor, lost: done.kind === "source_gap" ? done : undefined });
   if (window.receipts.length > RECEIPT_HISTORY) window.receipts.shift();
+  removeDrainedWindows(state);
 }
 
 export function deliveryState(state: AnnotationOutboxState, sourceEventId: string) {
@@ -254,6 +323,6 @@ export function deliveryState(state: AnnotationOutboxState, sourceEventId: strin
       const gap = pending?.kind === "source_gap" ? pending : window.trailingGap!;
       return { phase: "unavailable" as const, reason: gap.reason, errorCode: gap.errorCode };
     }
-    if (pending?.kind === "frame_commit") return { phase: "saved" as const };
+    if (pending) return { phase: "saved" as const };
   }
 }

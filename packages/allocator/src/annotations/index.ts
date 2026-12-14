@@ -154,10 +154,10 @@ export class AnnotationJournal {
       }));
       await db.query(
         `INSERT INTO annotation_receipts(fleet_id,installation_id,source_epoch,window_ref,
-              source_sequence,source_event_id,source_id,sequence,canonical_digest,canonical_length,receipt_bytes,committed_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+              source_sequence,source_event_id,source_id,sequence,canonical_digest,canonical_length,receipt_bytes,committed_at,lost_from_sequence)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [...sourceKey, record.sourceSequence, record.sourceEventId, sourceId, next, canonicalDigest,
-          canonicalLength, receiptBytes, committedAt]);
+          canonicalLength, receiptBytes, committedAt, record.kind === "source_gap" ? record.lostFromSequence : null]);
       await db.query("INSERT INTO annotation_payloads(fleet_id,sequence,record,image,window_id,pane_id) VALUES($1,$2,$3,$4,$5,$6)",
         [source.fleetId, next, stored, image ?? null, historical.windowId,
           record.kind === "source_gap" ? null : historical.paneId]);

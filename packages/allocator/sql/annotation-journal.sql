@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS annotation_receipts (
   source_epoch text NOT NULL,
   window_ref text NOT NULL,
   source_sequence bigint NOT NULL,
+  lost_from_sequence bigint,
   source_event_id text NOT NULL,
   source_id text NOT NULL,
   canonical_digest text NOT NULL,

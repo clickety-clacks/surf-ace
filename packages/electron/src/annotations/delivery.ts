@@ -1,5 +1,5 @@
 import {
-  hasSealableGap, nextPending, recordAcceptance, rejectPendingFrame, sealGaps,
+  hasSealableGap, nextPending, recordAcceptance, rejectPendingPayload, sealGaps,
   type AnnotationCursor, type AnnotationOutboxState, type RejectionCode,
 } from "./outbox.js";
 
@@ -55,9 +55,9 @@ export class AnnotationDelivery {
         try {
           reply = await session.appendAnnotation(pending);
         } catch (error) {
-          if (!(error instanceof AnnotationRecordRejected) || pending.record.kind !== "frame_commit") throw error;
+          if (!(error instanceof AnnotationRecordRejected) || pending.record.kind === "source_gap") throw error;
           await this.withDurableOutboxEdit(state => {
-            rejectPendingFrame(state, session.fleetId, pending.record.sourceEventId, error.code);
+            rejectPendingPayload(state, session.fleetId, pending.record.sourceEventId, error.code);
           });
           this.reportFailure(error);
           continue;

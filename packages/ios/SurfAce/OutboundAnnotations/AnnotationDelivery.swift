@@ -56,9 +56,9 @@ final class OutboundAnnotationDelivery {
                 let receipt: OutboundAnnotationCursor
                 do {
                     receipt = try await started.appendAnnotation(pending)
-                } catch let error as OutboundAnnotationRecordRejected where pending.record.kind == "frame_commit" {
+                } catch let error as OutboundAnnotationRecordRejected where pending.record.kind != "source_gap" {
                     try await withDurableEdit {
-                        $0.rejectPendingFrame(fleetId: fleetId, sourceEventId: pending.record.sourceEventId, error: error)
+                        $0.rejectPendingPayload(fleetId: fleetId, sourceEventId: pending.record.sourceEventId, error: error)
                     }
                     reportFailure(error)
                     continue
