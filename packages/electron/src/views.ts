@@ -25,17 +25,26 @@ const spacing = 4;
 const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
 
-const pdfMarkerCell = 3;
+type PdfMarker = { value: number; columns: number; rows: number; cellPixels: number };
 
-function hasPdfPage(image: NativeImage, marker: number, scaleFactor: number) {
+function makePdfMarker(value: number, width: number, height: number, scale: number): PdfMarker {
+  const pixelsWide = Math.round(width * scale);
+  const pixelsHigh = Math.round(height * scale);
+  const columns = Math.min(8, pixelsWide);
+  const rows = Math.min(Math.ceil(16 / columns), pixelsHigh);
+  const cellPixels = Math.min(Math.ceil(3 * scale), Math.floor(pixelsWide / columns), Math.floor(pixelsHigh / rows));
+  return { value, columns, rows, cellPixels };
+}
+
+function hasPdfPage(image: NativeImage, marker: PdfMarker, scaleFactor: number) {
   const { width, height } = image.getSize(scaleFactor);
   const pixels = image.toBitmap({ scaleFactor });
-  if (pixels.length !== width * height * 4 || width < 24 * scaleFactor || height < 6 * scaleFactor) return false;
-  for (let index = 0; index < 16; index++) {
-    const x = Math.floor((index % 8 + 0.5) * pdfMarkerCell * scaleFactor);
-    const y = Math.floor((Math.floor(index / 8) + 0.5) * pdfMarkerCell * scaleFactor);
+  if (pixels.length !== width * height * 4 || width < marker.columns * marker.cellPixels || height < marker.rows * marker.cellPixels) return false;
+  for (let index = 0; index < marker.columns * marker.rows; index++) {
+    const x = Math.floor((index % marker.columns + 0.5) * marker.cellPixels);
+    const y = Math.floor((Math.floor(index / marker.columns) + 0.5) * marker.cellPixels);
     const offset = (y * width + x) * 4;
-    const target = marker & (1 << index) ? 255 : 0;
+    const target = marker.value & (1 << index) ? 255 : 0;
     if (pixels[offset] !== target || pixels[offset + 1] !== target || pixels[offset + 2] !== target) return false;
   }
   return true;
@@ -83,7 +92,7 @@ type PaneView = {
   phase: "loading" | "loaded" | "displayed" | "failed";
   message?: string;
   observing: boolean;
-  pdfPaint?: { key: string; marker: number; ready: Promise<void>; finish: () => void; image?: NativeImage; requested: boolean };
+  pdfPaint?: { key: string; marker: PdfMarker; ready: Promise<void>; finish: () => void; image?: NativeImage; requested: boolean };
   pdfMarker: number;
   selection: string;
   scrollOffset: { x: number; y: number };
@@ -541,12 +550,12 @@ export class Views {
       this.invalidatePdf(pane);
       pane.rendererFrame = undefined;
       const { promise: ready, resolve: finish } = Promise.withResolvers<void>();
-      pane.pdfPaint = { key, marker: ++pane.pdfMarker, ready, finish, requested: false };
+      pane.pdfPaint = { key, marker: makePdfMarker(++pane.pdfMarker, width, height, scale), ready, finish, requested: false };
     }
     const paint = pane.pdfPaint;
     if (pane.phase === "loading" || paint.requested) return;
     paint.requested = true;
-    const requested = { marker: paint.marker, width: width / zoom, pixels: scale * zoom, markSize: pdfMarkerCell / zoom };
+    const requested = { marker: paint.marker, width: width / zoom, pixels: scale * zoom, markSize: paint.marker.cellPixels / (zoom * scale) };
     const contents = pane.view.webContents;
     void contents.executeJavaScript(`window.presentPDF(${JSON.stringify(requested)})`).then(async () => {
       if (pane.pdfPaint !== paint || paint.image || !pane.view.getVisible() || !this.visible(frame)) return;

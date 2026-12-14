@@ -49,13 +49,16 @@ try {
     sheet.replaceChildren(canvas);
     if (requested) {
       status.textContent = `${pageNumber} / ${pageCount}`;
+      const { value, columns, rows } = requested.marker;
+      paint.width = columns;
+      paint.height = rows;
       const mark = paint.getContext("2d");
-      for (let index = 0; index < 16; index++) {
-        mark.fillStyle = requested.marker & (1 << index) ? "#fff" : "#000";
-        mark.fillRect(index % 8, Math.floor(index / 8), 1, 1);
+      for (let index = 0; index < columns * rows; index++) {
+        mark.fillStyle = value & (1 << index) ? "#fff" : "#000";
+        mark.fillRect(index % columns, Math.floor(index / columns), 1, 1);
       }
-      paint.style.width = requested.markSize * 8 + "px";
-      paint.style.height = requested.markSize * 2 + "px";
+      paint.style.width = requested.markSize * columns + "px";
+      paint.style.height = requested.markSize * rows + "px";
       document.body.classList.add("ready");
     }
     previous.disabled = pageNumber <= 1;
