@@ -12,7 +12,7 @@ import {
 import type { BlobDescriptor } from "./transfers.js";
 import type { Capabilities, NativeSpec, RestoreReason } from "@surf-ace/protocol/outbound";
 import { configuredAppliance, type NativeIntent, type NativeTarget } from "./appliance-host.js";
-import { AnnotationDelivery } from "./annotations/delivery.js";
+import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { type LocalEdit, Views } from "./views.js";
 
@@ -702,7 +702,8 @@ async function start() {
       await store.save(state);
       views.redraw();
     }),
-    (error) => views.setError("Annotation delivery pending · " + String(error)),
+    (error) => views.setError(error instanceof AnnotationRecordRejected ?
+      "Annotation saved locally · Delivery gap" : "Annotation delivery pending · " + String(error)),
   );
   views = new Views(() => store.state, localEdit, commitDrawing, appliance, (event) => {
     void store.order(async () => {

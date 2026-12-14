@@ -114,6 +114,7 @@ try {
   electronArgs.push(`--user-data-dir=${profile}`);
   let partitioned = false;
   let dropAssignment;
+  let rejectFrame;
   proxyHTTP = createServer();
   desktopProxy = new WebSocketServer({ server: proxyHTTP });
   desktopProxy.on("connection", (client) => {
@@ -127,6 +128,16 @@ try {
     upstream.once("close", () => client.terminate());
     const queued = [];
     client.on("message", (data, binary) => {
+      if (!binary && rejectFrame) {
+        const message = JSON.parse(data.toString());
+        if (message.type === "annotation.append" && message.record.kind === "frame_commit") {
+          rejectFrame(message.record);
+          rejectFrame = undefined;
+          client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
+            code: "annotation_context_image_invalid", message: "Proof injected a correlated frame rejection" }));
+          return;
+        }
+      }
       if (upstream.readyState === WS.OPEN) upstream.send(data, { binary });
       else queued.push([data, binary]);
     });
@@ -152,6 +163,30 @@ try {
   const buildB = process.env.SURF_ACE_TEST_ELECTRON_B;
   assert(!!buildA === !!buildB, "Supply both packaged launchers for the upgrade exercise.");
   let desktop = launch(buildA, "desktop.log");
+
+  const targetList = async () => {
+    const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+    return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  };
+  function command(socket, method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const reply = ({ data }) => {
+        const response = JSON.parse(data);
+        if (response.id !== 1) return;
+        socket.removeEventListener("message", reply);
+        if (response.error) reject(new Error(response.error.message));
+        else resolve(response.result);
+      };
+      socket.addEventListener("message", reply);
+      socket.send(JSON.stringify({ id: 1, method, params }));
+    });
+  }
+  async function debugTarget(matches) {
+    const target = await until(() => targetList().then((items) => items.find(matches)).catch(() => null), Boolean);
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await once(socket, "open");
+    return { socket, target };
+  }
 
   async function call(...args) {
     const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args]).catch((error) => {
@@ -229,29 +264,6 @@ try {
     const x = (...args) => exec(xdotool, args);
     const windowId = async () => (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
     let id = await windowId();
-    const targetList = async () => {
-      const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
-      return (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    };
-    function command(socket, method, params = {}) {
-      return new Promise((resolve, reject) => {
-        const reply = ({ data }) => {
-          const response = JSON.parse(data);
-          if (response.id !== 1) return;
-          socket.removeEventListener("message", reply);
-          if (response.error) reject(new Error(response.error.message));
-          else resolve(response.result);
-        };
-        socket.addEventListener("message", reply);
-        socket.send(JSON.stringify({ id: 1, method, params }));
-      });
-    }
-    async function debugTarget(matches) {
-      const target = await until(() => targetList().then((items) => items.find(matches)).catch(() => null), Boolean);
-      const socket = new WebSocket(target.webSocketDebuggerUrl);
-      await once(socket, "open");
-      return { socket, target };
-    }
     let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
     const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
     async function clickControl(title, paneLabel = label) {
@@ -374,6 +386,23 @@ try {
         await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
         console.log("An annotation committed during primary storage loss reached the reader after recovery through the same joined socket.");
       }
+
+      const gapChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      chrome.close();
+      chrome = gapChrome.socket;
+      id = await windowId();
+      let rejectedFrame;
+      rejectFrame = (record) => { rejectedFrame = record; };
+      await clickControl("Draw or save annotation", secondLabel);
+      await drawStroke(await strokePosition());
+      await clickControl("Draw or save annotation", secondLabel);
+      const gapRead = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "gap");
+      assert(gapRead.annotation.saved);
+      const deliveryGap = await until(() => journal.find(({ record }) => record?.sourceEventId === rejectedFrame.sourceEventId), Boolean);
+      assert.equal(deliveryGap.record.kind, "source_gap");
+      assert.equal(deliveryGap.record.sourceSequence, rejectedFrame.sourceSequence);
+      assert.equal((await screenshot("drawing-after-rejection.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings")).entryId, loaded.entryId);
+      console.log("A correlated frame rejection produced a same-sequence journal gap, and read and capture still showed the saved drawing.");
 
       const beforeClose = await localState();
       const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
@@ -504,15 +533,23 @@ try {
       const windowIds = async () => (await x("search", "--name", "^Surf Ace$").catch(() => ({ stdout: "" })))
         .stdout.trim().split("\n").filter(Boolean);
       const [restoredId] = await until(windowIds, (ids) => ids.length === 1);
+      const oldChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      oldChrome.socket.close();
       const { stdout } = await x("getwindowgeometry", "--shell", restoredId);
       const width = Number(stdout.match(/^WIDTH=(\d+)$/m)?.[1]);
       assert(width > 0);
       await x("mousemove", "--window", restoredId, String(width - 54), "23", "click", "1");
-      const ids = await until(windowIds, (observed) => observed.length === 2);
-      const createdId = ids.find((id) => id !== restoredId);
       const offlineUrl = `${siteUrl}?distinct-offline=1`;
-      await x("mousemove", "--window", createdId, "219", "65", "click", "1", "type", offlineUrl);
-      await x("key", "Return");
+      const newChrome = await debugTarget(({ url, id }) => url.endsWith("/chrome.html") && id !== oldChrome.target.id);
+      const expression = `(() => {
+        const input = document.querySelector('.pane input');
+        if (!input || windowRef !== ${JSON.stringify(savedState.nextRef)}) return false;
+        input.value = ${JSON.stringify(offlineUrl)};
+        input.form.requestSubmit();
+        return true;
+      })()`;
+      await until(() => command(newChrome.socket, "Runtime.evaluate", { expression, returnByValue: true }), ({ result }) => result.value === true);
+      newChrome.socket.close();
       newEntry = await until(async () => {
         const { state } = JSON.parse(await readFile(statePath, "utf8"));
         const next = state.windows.find(({ ref }) => ref === savedState.nextRef);
