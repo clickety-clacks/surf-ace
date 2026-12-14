@@ -3,7 +3,11 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Bonjour, type Service } from "bonjour-service";
 import WebSocket, { type RawData } from "ws";
-import { changeInventory, forgetClaims, inventory, recordPublication, replaceRetiredRefs, reserveRefs, type PresentingSession, type Store, type Target, type WindowName } from "./model.js";
+import {
+  changeInventory, forgetClaims, forgetReleasedOwnership, inventory, localWindowRefs, recordPublication,
+  rememberFleetAssignments, rememberFleetRefs, replaceRetiredRefs, reserveRefs, restoreFleetRefs,
+  type PresentingSession, type Store, type Target, type WindowName,
+} from "./model.js";
 import { Transfers } from "./transfers.js";
 import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/protocol/outbound";
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
@@ -23,6 +27,15 @@ type Reply = Envelope & {
   cursor?: Cursor;
   sourceId?: string;
 };
+
+function annotationAssignments(fleetId: string, windows: WindowName[]) {
+  return windows.map((window) => ({
+    fleetId, windowRef: window.ref, windowAssignment: { id: window.windowId, generation: window.windowGeneration },
+    panes: window.panes.map((pane) => ({
+      ref: pane.ref, assignment: { id: pane.paneId, generation: pane.paneGeneration },
+    })),
+  }));
+}
 
 class FleetReplyError extends Error {
   constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
@@ -301,10 +314,12 @@ export class Fleet {
       if (current.binding?.fleetId === fleetId || current.selectedFleet === fleetId) return;
       const state = structuredClone(current);
       if (state.binding) {
+        rememberFleetRefs(state, state.binding.fleetId);
         state.parkedFleets[state.binding.fleetId] = {
           binding: state.binding, names: state.names, releases: state.releases,
         };
       }
+      restoreFleetRefs(state, fleetId);
       state.binding = undefined;
       state.selectedFleet = fleetId;
       state.selectedUrl = url;
@@ -330,6 +345,7 @@ export class Fleet {
     if (welcome.type !== "welcome") throw new Error("Expected fleet welcome");
     if (wantedFleet && wantedFleet !== welcome.fleetId) throw new Error("Fleet changed after discovery");
     if (prior && prior.installationId !== welcome.installationId) throw new Error("Fleet returned a different installation ID");
+    connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
     await this.store.order(async () => {
       if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
       const state = structuredClone(this.store.state);
@@ -338,8 +354,12 @@ export class Fleet {
         this.hooks.trustBadges();
         changed = true;
       }
-      if (parked && !state.binding) {
-        state.releases = parked.releases;
+      const returning = state.parkedFleets[welcome.fleetId];
+      if (returning && !state.binding) {
+        const releases = new Map(state.releases.map((release) => [release.ref, release]));
+        for (const release of returning.releases) releases.set(release.ref, release);
+        state.releases = [...releases.values()];
+        state.names = returning.names;
         delete state.parkedFleets[welcome.fleetId];
       }
       if (changed) {
@@ -352,7 +372,6 @@ export class Fleet {
     });
     if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
     await this.hooks.present();
-    connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
     this.move = undefined;
     connection.joined = true;
     this.stopBrowsing();
@@ -400,18 +419,18 @@ export class Fleet {
     if (assignment.type !== "assign" || assignment.revision !== revision) throw new Error("Unexpected fleet assignment");
     await this.store.order(async () => {
       if (!this.isCurrent(connection, revision)) return;
-      const state = this.store.state;
-      const annotations = structuredClone(state.annotations);
+      const current = this.store.state;
+      const state = structuredClone(current);
       const fleetId = state.binding!.fleetId;
-      reconcileAssignments(annotations, assignment.windows.map((window) => ({
-        fleetId, windowRef: window.ref, windowAssignment: { id: window.windowId, generation: window.windowGeneration },
-        panes: window.panes.map((pane) => ({
-          ref: pane.ref, assignment: { id: pane.paneId, generation: pane.paneGeneration },
-        })),
-      })));
-      if (JSON.stringify(state.names) !== JSON.stringify(assignment.windows) || state.presentingSession?.sessionId !== connection.binding!.sessionId ||
-          JSON.stringify(state.annotations) !== JSON.stringify(annotations)) {
-        await this.store.save({ ...state, names: assignment.windows, presentingSession: connection.binding, annotations });
+      rememberFleetAssignments(state, fleetId, assignment.windows);
+      reconcileAssignments(state.annotations, annotationAssignments(fleetId, assignment.windows));
+      state.names = assignment.windows;
+      state.presentingSession = connection.binding;
+      if (current.presentingSession?.sessionId !== state.presentingSession?.sessionId ||
+          JSON.stringify(current.names) !== JSON.stringify(state.names) ||
+          JSON.stringify(current.annotations) !== JSON.stringify(state.annotations) ||
+          JSON.stringify(current.fleetOwnership?.[fleetId]) !== JSON.stringify(state.fleetOwnership?.[fleetId])) {
+        await this.store.save(state);
       }
     });
     if (!this.isCurrent(connection, revision)) return;
@@ -422,14 +441,17 @@ export class Fleet {
     if (response.type !== "confirmed" || response.revision !== revision) throw new Error("Unexpected fleet confirmation");
     await this.store.order(async () => {
       if (!this.isCurrent(connection, revision)) return;
-      const state = this.store.state;
+      const current = this.store.state;
+      const state = structuredClone(current);
       const released = new Set(assignment.released?.map(({ ref }) => ref));
-      const releases = state.releases.filter(({ ref }) => !released.has(ref));
-      const annotations = structuredClone(state.annotations);
-      reconcileReleases(annotations, connection.binding!.fleetId, [...released]);
-      if (state.confirmed !== revision || releases.length !== state.releases.length ||
-        JSON.stringify(state.annotations) !== JSON.stringify(annotations)) {
-        await this.store.save({ ...state, confirmed: revision, releases, annotations });
+      state.releases = state.releases.filter(({ ref }) => !released.has(ref));
+      const historicalRefs = new Set(state.windows.flatMap((window) => [...localWindowRefs(window)]));
+      reconcileReleases(state.annotations, connection.binding!.fleetId, [...released], historicalRefs);
+      forgetReleasedOwnership(state, connection.binding!.fleetId, released);
+      state.confirmed = revision;
+      if (state.confirmed !== current.confirmed || released.size ||
+          JSON.stringify(state.annotations) !== JSON.stringify(current.annotations)) {
+        await this.store.save(state);
       }
     });
     connection.published = revision;
