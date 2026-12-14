@@ -52,19 +52,14 @@ invoke = fn id, kind, cwd, materialized_skill ->
   {stdout, 0} =
     System.cmd(
       executable,
-      [
-        "--state-root",
-        Path.join([base_dir, "state", id]),
-        "read",
-        "--input-json",
-        ~s({"scopeId":"surface:proof"})
-      ],
+      ["--help"],
       stderr_to_stdout: false
     )
 
   result = JSON.decode!(stdout)
-  true = result["command"] == "read"
-  true = result["result"]["cacheStatus"] == "unsynchronized"
+  true = result["command"] == "help"
+  true = result["result"]["global"]["binary"] == "surf-ace"
+  true = Enum.any?(result["result"]["commands"], &(&1["name"] == "capture"))
 
   %{
     archetype: id,

@@ -27,3 +27,31 @@ limitation codes, and the original blocker code carries the save and start
 time for older clients. A pending save can appear in describe even when
 there is no queued request. Describe reports the oldest active instance
 of each operation and source surface.
+
+## Outbound fleet product
+
+Use [outbound.schema.json](outbound.schema.json) for the flat v1 envelopes on
+the joined fleet connection. The product contract is
+[the outbound product specification](../../specs/outbound-display-product.md).
+Examples are in [outbound-v1.json](vectors/outbound-v1.json), including saved
+targets, pending handoff, status, release, native intent and historical
+annotation delivery. The native lookup `native.status {targetId}` returns
+the registered epoch on the original pane. Apply with `initial_apply` for
+an explicit first application. Resume and restore keep their reason values.
+
+The existing TypeScript package exposes the generated definitions and the
+binary codec at `@surf-ace/protocol/outbound`. After editing the schema run
+`node packages/protocol/scripts/generate-outbound-types.mjs`. The product
+vectors allow Rust and Swift to verify against the same schema and
+[interleaved frame sequence](vectors/outbound-binary-v1.json).
+
+One complete binary WebSocket message is 16 raw UUID octets, an eight-byte
+big-endian unsigned offset, and the payload. The codec uses `bigint` for
+offsets. Each hop grants credit with `transfer.ready`; send control JSON and
+other complete part messages between binary parts. Transfer IDs are
+hop-local. The descriptor's content digest is stable across hops.
+A part scheduling quantum is independent of the total file size.
+
+The [qualification driver](../../scripts/qualification/outbound/README.md)
+runs through the public CLI and records which packaged, fixture and screen
+scenarios were exercised.

@@ -1,0 +1,3955 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Surf Ace outbound fleet WebSocket v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Hello"
+    },
+    {
+      "$ref": "#/$defs/Welcome"
+    },
+    {
+      "$ref": "#/$defs/Announce"
+    },
+    {
+      "$ref": "#/$defs/Assign"
+    },
+    {
+      "$ref": "#/$defs/Confirm"
+    },
+    {
+      "$ref": "#/$defs/Confirmed"
+    },
+    {
+      "$ref": "#/$defs/List"
+    },
+    {
+      "$ref": "#/$defs/Directory"
+    },
+    {
+      "$ref": "#/$defs/Invoke"
+    },
+    {
+      "$ref": "#/$defs/Status"
+    },
+    {
+      "$ref": "#/$defs/Result"
+    },
+    {
+      "$ref": "#/$defs/ErrorReply"
+    },
+    {
+      "$ref": "#/$defs/TransferReady"
+    },
+    {
+      "$ref": "#/$defs/TransferComplete"
+    },
+    {
+      "$ref": "#/$defs/TransferAbort"
+    },
+    {
+      "$ref": "#/$defs/AnnotationAppend"
+    },
+    {
+      "$ref": "#/$defs/AnnotationAppended"
+    },
+    {
+      "$ref": "#/$defs/AnnotationWatch"
+    },
+    {
+      "$ref": "#/$defs/AnnotationResume"
+    },
+    {
+      "$ref": "#/$defs/AnnotationWatching"
+    },
+    {
+      "$ref": "#/$defs/AnnotationRecord"
+    },
+    {
+      "$ref": "#/$defs/AnnotationHistoryGap"
+    },
+    {
+      "$ref": "#/$defs/AnnotationAck"
+    },
+    {
+      "$ref": "#/$defs/AnnotationGapAck"
+    },
+    {
+      "$ref": "#/$defs/AnnotationAcked"
+    },
+    {
+      "$ref": "#/$defs/AnnotationLeaseReplaced"
+    },
+    {
+      "$ref": "#/$defs/AnnotationConsumerRetired"
+    },
+    {
+      "$ref": "#/$defs/AnnotationRetire"
+    },
+    {
+      "$ref": "#/$defs/AnnotationRetired"
+    }
+  ],
+  "$defs": {
+    "Build": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "version",
+        "commit",
+        "platform"
+      ],
+      "additionalProperties": false
+    },
+    "ContentKind": {
+      "enum": [
+        "url",
+        "html",
+        "pdf",
+        "image",
+        "markdown",
+        "terminal",
+        "video",
+        "canvas"
+      ]
+    },
+    "Capabilities": {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "show",
+              "split",
+              "open",
+              "close",
+              "inspect",
+              "capture",
+              "resize",
+              "rename",
+              "history",
+              "history.move",
+              "clear",
+              "read",
+              "native.list",
+              "native.launch",
+              "native.status",
+              "target.register",
+              "target.apply",
+              "annotations.remove"
+            ]
+          }
+        },
+        "contentKinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContentKind"
+          }
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "append",
+              "consume"
+            ]
+          }
+        },
+        "binaryParts": {
+          "const": true
+        }
+      },
+      "required": [
+        "actions",
+        "contentKinds",
+        "annotations",
+        "binaryParts"
+      ],
+      "additionalProperties": false
+    },
+    "SavedAssignment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "PaneClaim": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "assignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SavedAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "assignment"
+      ],
+      "additionalProperties": false
+    },
+    "WindowClaim": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "assignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SavedAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "panes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaneClaim"
+          }
+        }
+      },
+      "required": [
+        "ref",
+        "assignment",
+        "panes"
+      ],
+      "additionalProperties": false
+    },
+    "PaneKey": {
+      "type": "object",
+      "properties": {
+        "paneId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "paneGeneration": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "paneId",
+        "paneGeneration"
+      ],
+      "additionalProperties": false
+    },
+    "PaneRef": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "assignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PaneKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "assignment"
+      ],
+      "additionalProperties": false
+    },
+    "Target": {
+      "type": "object",
+      "properties": {
+        "fleetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "paneId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "paneGeneration": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "fleetId",
+        "installationId",
+        "windowId",
+        "windowGeneration",
+        "paneId",
+        "paneGeneration"
+      ],
+      "additionalProperties": false
+    },
+    "PaneAssignment": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "paneId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "paneLabel": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "paneGeneration": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "ref",
+        "paneId",
+        "paneLabel",
+        "paneGeneration"
+      ],
+      "additionalProperties": false
+    },
+    "WindowAssignment": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "windowId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowLabel": {
+          "type": "string",
+          "pattern": "^[a-z]+$"
+        },
+        "windowGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "panes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaneAssignment"
+          }
+        }
+      },
+      "required": [
+        "ref",
+        "windowId",
+        "windowLabel",
+        "windowGeneration",
+        "panes"
+      ],
+      "additionalProperties": false
+    },
+    "DirectoryPane": {
+      "type": "object",
+      "properties": {
+        "paneId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "paneLabel": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "paneGeneration": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "paneId",
+        "paneLabel",
+        "paneGeneration"
+      ],
+      "additionalProperties": false
+    },
+    "DirectoryWindow": {
+      "type": "object",
+      "properties": {
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "windowId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowLabel": {
+          "type": "string",
+          "pattern": "^[a-z]+$"
+        },
+        "windowGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "panes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DirectoryPane"
+          }
+        }
+      },
+      "required": [
+        "installationId",
+        "online",
+        "windowId",
+        "windowLabel",
+        "windowGeneration",
+        "panes"
+      ],
+      "additionalProperties": false
+    },
+    "SplitDirection": {
+      "enum": [
+        "horizontal",
+        "vertical"
+      ]
+    },
+    "Layout": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "pane": {
+              "$ref": "#/$defs/PaneRef"
+            }
+          },
+          "required": [
+            "pane"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "direction": {
+              "$ref": "#/$defs/SplitDirection"
+            },
+            "weights": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Layout"
+              }
+            }
+          },
+          "required": [
+            "splitId",
+            "direction",
+            "weights",
+            "children"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Blob": {
+      "type": "object",
+      "properties": {
+        "transferId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transferId",
+        "byteLength",
+        "mediaType",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "Point": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "additionalProperties": false
+    },
+    "Rect": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "additionalProperties": false
+    },
+    "Viewport": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "scale": {
+          "type": "number"
+        },
+        "scrollOffset": {
+          "$ref": "#/$defs/Point"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "scale",
+        "scrollOffset"
+      ],
+      "additionalProperties": false
+    },
+    "Entry": {
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "url",
+            "html",
+            "pdf",
+            "image",
+            "markdown",
+            "terminal",
+            "video",
+            "canvas",
+            "native_app",
+            "compositor_app",
+            "empty"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "entryId",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "LaunchMode": {
+      "enum": [
+        "new_instance",
+        "attach_or_launch"
+      ]
+    },
+    "RegistrationState": {
+      "enum": [
+        "before_attach",
+        "attached"
+      ]
+    },
+    "RestoreReason": {
+      "enum": [
+        "initial_apply",
+        "resume_restore",
+        "manual_restore",
+        "confirmed_restore"
+      ]
+    },
+    "NativeSpec": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "native_app",
+            "compositor_app"
+          ]
+        },
+        "appId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "launchMode": {
+          "$ref": "#/$defs/LaunchMode"
+        },
+        "confirmed": {
+          "const": true
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "appId",
+        "args",
+        "launchMode",
+        "confirmed"
+      ],
+      "additionalProperties": false
+    },
+    "NativeDescriptor": {
+      "type": "object",
+      "properties": {
+        "appId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "native_app",
+            "compositor_app"
+          ]
+        },
+        "launchModes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LaunchMode"
+          }
+        }
+      },
+      "required": [
+        "appId",
+        "kind",
+        "launchModes"
+      ],
+      "additionalProperties": false
+    },
+    "ShowArgs": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "url",
+                "terminal"
+              ]
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "html",
+                "markdown",
+                "pdf",
+                "image",
+                "canvas",
+                "video"
+              ]
+            },
+            "file": {
+              "$ref": "#/$defs/Blob"
+            }
+          },
+          "required": [
+            "kind",
+            "file"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AgentHello": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "hello"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "const": "agent"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fleetId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "build": {
+          "$ref": "#/$defs/Build"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "role",
+        "controllerId",
+        "fleetId",
+        "build",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "Hello": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AgentHello"
+        },
+        {
+          "$ref": "#/$defs/DisplayHello"
+        }
+      ]
+    },
+    "Announce": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "announce"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WindowClaim"
+          }
+        },
+        "releases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaneClaim"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "revision",
+        "windows",
+        "releases"
+      ],
+      "additionalProperties": false
+    },
+    "Assign": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "assign"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WindowAssignment"
+          }
+        },
+        "released": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "revision",
+        "windows",
+        "released"
+      ],
+      "additionalProperties": false
+    },
+    "Confirm": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "confirm"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "Confirmed": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "confirmed"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "List": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "list"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "Directory": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "directory"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fleetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DirectoryWindow"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "fleetId",
+        "revision",
+        "windows"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeShow": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "show"
+        },
+        "args": {
+          "$ref": "#/$defs/ShowArgs"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeOpen": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "open"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedInventoryRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "expectedInventoryRevision"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeSplit": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "split"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedTopologyRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "direction": {
+              "$ref": "#/$defs/SplitDirection"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 2
+            }
+          },
+          "required": [
+            "expectedTopologyRevision",
+            "direction",
+            "count"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeClose": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "close"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedInventoryRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "expectedTopologyRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "scope": {
+              "enum": [
+                "pane",
+                "window"
+              ]
+            },
+            "affected": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PaneKey"
+              }
+            }
+          },
+          "required": [
+            "expectedInventoryRevision",
+            "expectedTopologyRevision",
+            "scope",
+            "affected"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeInspect": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "inspect"
+        },
+        "args": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeCapture": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "capture"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "entryId": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "includeDrawings": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "entryId",
+            "includeDrawings"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeResize": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "resize"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedTopologyRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "splitId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PaneKey"
+              }
+            },
+            "weights": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "required": [
+            "expectedTopologyRevision",
+            "splitId",
+            "children",
+            "weights"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeRename": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "rename"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedTopologyRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "name": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "expectedTopologyRevision",
+            "name"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeHistory": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "history"
+        },
+        "args": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeHistoryMove": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "history.move"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedContentRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "direction": {
+              "enum": [
+                "back",
+                "forward"
+              ]
+            }
+          },
+          "required": [
+            "expectedContentRevision",
+            "direction"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeClear": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "clear"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expectedContentRevision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "expectedContentRevision"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeRead": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "read"
+        },
+        "args": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeNativeList": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "native.list"
+        },
+        "args": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeNativeLaunch": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "native.launch"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "appId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "launchMode": {
+              "$ref": "#/$defs/LaunchMode"
+            },
+            "confirmed": {
+              "const": true
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "appId",
+            "args",
+            "launchMode",
+            "confirmed"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeNativeStatus": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "native.status"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "targetId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeTargetRegister": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "target.register"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "spec": {
+              "$ref": "#/$defs/NativeSpec"
+            },
+            "expectedTargetEpoch": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "registrationState": {
+              "$ref": "#/$defs/RegistrationState"
+            }
+          },
+          "required": [
+            "spec",
+            "expectedTargetEpoch",
+            "registrationState"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeTargetApply": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "target.apply"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "targetId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "targetEpoch": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "restoreReason": {
+              "$ref": "#/$defs/RestoreReason"
+            }
+          },
+          "required": [
+            "targetId",
+            "targetEpoch",
+            "restoreReason"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeAnnotationsRemove": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "annotations.remove"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "frameId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "strokeIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "frameId",
+            "strokeIds"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "Invoke": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/InvokeShow"
+        },
+        {
+          "$ref": "#/$defs/InvokeOpen"
+        },
+        {
+          "$ref": "#/$defs/InvokeSplit"
+        },
+        {
+          "$ref": "#/$defs/InvokeClose"
+        },
+        {
+          "$ref": "#/$defs/InvokeInspect"
+        },
+        {
+          "$ref": "#/$defs/InvokeCapture"
+        },
+        {
+          "$ref": "#/$defs/InvokeResize"
+        },
+        {
+          "$ref": "#/$defs/InvokeRename"
+        },
+        {
+          "$ref": "#/$defs/InvokeHistory"
+        },
+        {
+          "$ref": "#/$defs/InvokeHistoryMove"
+        },
+        {
+          "$ref": "#/$defs/InvokeClear"
+        },
+        {
+          "$ref": "#/$defs/InvokeRead"
+        },
+        {
+          "$ref": "#/$defs/InvokeNativeList"
+        },
+        {
+          "$ref": "#/$defs/InvokeNativeLaunch"
+        },
+        {
+          "$ref": "#/$defs/InvokeNativeStatus"
+        },
+        {
+          "$ref": "#/$defs/InvokeTargetRegister"
+        },
+        {
+          "$ref": "#/$defs/InvokeTargetApply"
+        },
+        {
+          "$ref": "#/$defs/InvokeAnnotationsRemove"
+        }
+      ]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "status"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "ErrorReply": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "error"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "ResultState": {
+      "enum": [
+        "pending",
+        "committed",
+        "loading",
+        "loaded",
+        "displayed",
+        "failed",
+        "superseded",
+        "not_committed"
+      ]
+    },
+    "WindowRef": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "assignment": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "windowId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "windowGeneration": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "windowId",
+                "windowGeneration"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "assignment"
+      ],
+      "additionalProperties": false
+    },
+    "Composition": {
+      "type": "object",
+      "properties": {
+        "outputId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "logicalRect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "pixelRect": {
+          "$ref": "#/$defs/Rect"
+        },
+        "rotation": {
+          "type": "number"
+        },
+        "scale": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "outputId",
+        "logicalRect",
+        "pixelRect",
+        "rotation",
+        "scale"
+      ],
+      "additionalProperties": false
+    },
+    "NativeObservation": {
+      "enum": [
+        "applied",
+        "pending",
+        "failed",
+        "unavailable"
+      ]
+    },
+    "Result": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "result"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "$ref": "#/$defs/ResultState"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "object"
+        },
+        "stage": {
+          "enum": [
+            "save",
+            "launch",
+            "load",
+            "paint",
+            "capture"
+          ]
+        },
+        "entryId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contentRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "presentationRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "inventoryRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "topologyRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "layout": {
+          "$ref": "#/$defs/Layout"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowRef"
+        },
+        "panes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaneRef"
+          }
+        },
+        "closed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PaneKey"
+          }
+        },
+        "name": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entry"
+          }
+        },
+        "content": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Entry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "viewport": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Viewport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "annotation": {
+          "type": "object",
+          "properties": {
+            "saved": {
+              "type": "boolean"
+            },
+            "delivery": {
+              "enum": [
+                "none",
+                "pending",
+                "delivered",
+                "gap"
+              ]
+            }
+          },
+          "required": [
+            "saved",
+            "delivery"
+          ],
+          "additionalProperties": false
+        },
+        "png": {
+          "$ref": "#/$defs/Blob"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "composition": {
+          "$ref": "#/$defs/Composition"
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NativeDescriptor"
+          }
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "targetEpoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "registrationState": {
+          "$ref": "#/$defs/RegistrationState"
+        },
+        "launchToken": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nativeHost": {
+          "$ref": "#/$defs/NativeObservation"
+        },
+        "overlayRegions": {
+          "$ref": "#/$defs/NativeObservation"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "accessoryCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "frameId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "removedStrokeIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "controllerId",
+        "requestId",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "TransferReady": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "transfer.ready"
+        },
+        "transferId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "nextOffset": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "bytes": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "transferId",
+        "nextOffset",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "TransferComplete": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "transfer.complete"
+        },
+        "transferId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "transferId",
+        "byteLength"
+      ],
+      "additionalProperties": false
+    },
+    "TransferAbort": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "transfer.abort"
+        },
+        "transferId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "transferId",
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "Cursor": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "epoch",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    "CursorPosition": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "required": [
+        "epoch",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    "JournalStroke": {
+      "type": "object",
+      "properties": {
+        "strokeId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "pressure": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "bbox": {
+          "$ref": "#/$defs/Rect"
+        },
+        "startedAt": {
+          "type": "integer"
+        },
+        "endedAt": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "strokeId",
+        "points",
+        "bbox",
+        "startedAt",
+        "endedAt"
+      ],
+      "additionalProperties": false
+    },
+    "JournalFrame": {
+      "type": "object",
+      "properties": {
+        "frameId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contextKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "openedAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        },
+        "viewport": {
+          "$ref": "#/$defs/Viewport"
+        },
+        "strokes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JournalStroke"
+          }
+        },
+        "image": {
+          "$ref": "#/$defs/Blob"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "frameId",
+        "contextKey",
+        "openedAt",
+        "updatedAt",
+        "viewport",
+        "strokes",
+        "image"
+      ],
+      "additionalProperties": false
+    },
+    "ProducerSource": {
+      "type": "object",
+      "properties": {
+        "windowRef": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "windowAssignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SavedAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneRef": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "paneAssignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SavedAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "windowRef",
+        "windowAssignment",
+        "paneRef",
+        "paneAssignment"
+      ],
+      "additionalProperties": false
+    },
+    "JournalSource": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sourceId",
+        "windowId",
+        "paneId"
+      ],
+      "additionalProperties": false
+    },
+    "ProducerRecord": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sourceEpoch": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "sourceSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "sourceEventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/ProducerSource"
+            },
+            "kind": {
+              "const": "frame_commit"
+            },
+            "entryId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "frame": {
+              "$ref": "#/$defs/JournalFrame"
+            }
+          },
+          "required": [
+            "sourceEpoch",
+            "sourceSequence",
+            "sourceEventId",
+            "source",
+            "kind",
+            "entryId",
+            "frame"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sourceEpoch": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "sourceSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "sourceEventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/ProducerSource"
+            },
+            "kind": {
+              "const": "live_delta"
+            },
+            "entryId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "frameId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "viewport": {
+              "$ref": "#/$defs/Viewport"
+            },
+            "strokes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/JournalStroke"
+              }
+            },
+            "sourceTimestamp": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sourceEpoch",
+            "sourceSequence",
+            "sourceEventId",
+            "source",
+            "kind",
+            "entryId",
+            "frameId",
+            "viewport",
+            "strokes",
+            "sourceTimestamp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sourceEpoch": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "sourceSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "sourceEventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/ProducerWindowSource"
+            },
+            "kind": {
+              "const": "source_gap"
+            },
+            "lostFromSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "lostThroughSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "reason": {
+              "enum": [
+                "source_retention_overflow",
+                "source_record_rejected"
+              ]
+            }
+          },
+          "required": [
+            "sourceEpoch",
+            "sourceSequence",
+            "sourceEventId",
+            "source",
+            "kind",
+            "lostFromSequence",
+            "lostThroughSequence",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AnnotationAppend": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.append"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "record": {
+          "$ref": "#/$defs/ProducerRecord"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "record"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationAppended": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.appended"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "committedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "sourceId",
+        "cursor",
+        "duplicate",
+        "committedAt"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationWatch": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.watch"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fromCursor": {
+          "$ref": "#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationResume": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.resume"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationWatching": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.watching"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ackCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CursorPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "initialFromCursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "availableFromCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "historyCompleteSinceStart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId",
+        "leaseId",
+        "ackCursor",
+        "initialFromCursor",
+        "availableFromCursor",
+        "headCursor",
+        "historyCompleteSinceStart"
+      ],
+      "additionalProperties": false
+    },
+    "JournalRecord": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "sourceEpoch": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "sourceSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "sourceEventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/JournalSource"
+            },
+            "kind": {
+              "const": "frame_commit"
+            },
+            "entryId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "frame": {
+              "$ref": "#/$defs/JournalFrame"
+            }
+          },
+          "required": [
+            "sourceEpoch",
+            "sourceSequence",
+            "sourceEventId",
+            "source",
+            "kind",
+            "entryId",
+            "frame"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sourceEpoch": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "sourceSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "sourceEventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/JournalSource"
+            },
+            "kind": {
+              "const": "live_delta"
+            },
+            "entryId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "frameId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "viewport": {
+              "$ref": "#/$defs/Viewport"
+            },
+            "strokes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/JournalStroke"
+              }
+            },
+            "sourceTimestamp": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sourceEpoch",
+            "sourceSequence",
+            "sourceEventId",
+            "source",
+            "kind",
+            "entryId",
+            "frameId",
+            "viewport",
+            "strokes",
+            "sourceTimestamp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sourceEpoch": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "sourceSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "sourceEventId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source": {
+              "$ref": "#/$defs/JournalGapSource"
+            },
+            "kind": {
+              "const": "source_gap"
+            },
+            "lostFromSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "lostThroughSequence": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "reason": {
+              "enum": [
+                "source_retention_overflow",
+                "source_record_rejected"
+              ]
+            }
+          },
+          "required": [
+            "sourceEpoch",
+            "sourceSequence",
+            "sourceEventId",
+            "source",
+            "kind",
+            "lostFromSequence",
+            "lostThroughSequence",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "AnnotationRecord": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.record"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "record": {
+          "$ref": "#/$defs/JournalRecord"
+        },
+        "committedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "eventId",
+        "consumerId",
+        "leaseId",
+        "cursor",
+        "installationId",
+        "record",
+        "committedAt"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationHistoryGap": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.history_gap"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gapId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestedCursor": {
+          "$ref": "#/$defs/CursorPosition"
+        },
+        "availableFromCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "throughCursor": {
+          "$ref": "#/$defs/CursorPosition"
+        },
+        "headCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "enum": [
+            "cursor_expired",
+            "epoch_changed"
+          ]
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "eventId",
+        "consumerId",
+        "leaseId",
+        "gapId",
+        "requestedCursor",
+        "availableFromCursor",
+        "throughCursor",
+        "headCursor",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationAck": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.ack"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "throughCursor": {
+          "$ref": "#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId",
+        "leaseId",
+        "throughCursor"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationGapAck": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.gap.ack"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gapId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId",
+        "leaseId",
+        "gapId"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationAcked": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.acked"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ackCursor": {
+          "$ref": "#/$defs/CursorPosition"
+        },
+        "gapId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId",
+        "ackCursor"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationLeaseReplaced": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.lease_replaced"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "eventId",
+        "consumerId",
+        "leaseId"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationConsumerRetired": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.consumer_retired"
+        },
+        "eventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "eventId",
+        "consumerId",
+        "leaseId"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationRetire": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.retire"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedAckCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CursorPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discardUnacknowledged": {
+          "const": true
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId",
+        "expectedAckCursor",
+        "discardUnacknowledged"
+      ],
+      "additionalProperties": false
+    },
+    "AnnotationRetired": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "annotation.retired"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consumerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expectedAckCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/CursorPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discardedFromCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discardedThroughCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "consumerId",
+        "expectedAckCursor",
+        "discardedFromCursor",
+        "discardedThroughCursor"
+      ],
+      "additionalProperties": false
+    },
+    "FreshDisplayHello": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "hello"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "const": "display"
+        },
+        "fleetId": {
+          "type": "null"
+        },
+        "installationId": {
+          "type": "null"
+        },
+        "build": {
+          "$ref": "#/$defs/Build"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "role",
+        "fleetId",
+        "installationId",
+        "build",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "BoundDisplayHello": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "hello"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "const": "display"
+        },
+        "fleetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "build": {
+          "$ref": "#/$defs/Build"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "role",
+        "fleetId",
+        "installationId",
+        "build",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "DisplayHello": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FreshDisplayHello"
+        },
+        {
+          "$ref": "#/$defs/BoundDisplayHello"
+        }
+      ]
+    },
+    "AgentWelcome": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "welcome"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fleetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "build": {
+          "$ref": "#/$defs/Build"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "fleetId",
+        "sessionId",
+        "build",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "DisplayWelcome": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "welcome"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fleetId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "build": {
+          "$ref": "#/$defs/Build"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "highestRef": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "fleetId",
+        "sessionId",
+        "build",
+        "capabilities",
+        "installationId",
+        "highestRef"
+      ],
+      "additionalProperties": false
+    },
+    "Welcome": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AgentWelcome"
+        },
+        {
+          "$ref": "#/$defs/DisplayWelcome"
+        }
+      ]
+    },
+    "ProducerWindowSource": {
+      "type": "object",
+      "properties": {
+        "windowRef": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "windowAssignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SavedAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "windowRef",
+        "windowAssignment"
+      ],
+      "additionalProperties": false
+    },
+    "JournalGapSource": {
+      "type": "object",
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "sourceId",
+        "windowId",
+        "paneId"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
