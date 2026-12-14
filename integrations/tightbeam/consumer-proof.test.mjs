@@ -14,18 +14,17 @@ const manifestPath = fileURLToPath(manifestUrl);
 const proofScriptPath = fileURLToPath(new URL("./proof/tightbeam-skill-consumer.exs", import.meta.url));
 const tightbeamSourceRoot = process.env.TIGHTBEAM_SOURCE_ROOT;
 
-test("Tight Beam consumes the unchanged general surf-ace executable", async () => {
+test("Tight Beam consumes the standalone Surf Ace fleet CLI", async () => {
   const fixture = JSON.parse(await readFile(fixtureUrl, "utf8"));
   const skill = await readFile(skillUrl, "utf8");
   const manifest = await readFile(manifestUrl, "utf8");
 
   assert.equal(fixture.attachment.executable, "surf-ace");
   assert.match(skill, /installed `surf-ace` executable/);
-  assert.match(skill, /do not send a bare text string/);
-  assert.match(skill, /"contentType":"markdown","content":\{"markdown":"# Visible result"\}/);
-  for (const contentType of ["html", "image", "pdf", "terminal", "markdown", "video", "canvas"]) {
-    assert.match(skill, new RegExp("- `" + contentType + "`:"));
-  }
+  assert.match(skill, /surf-ace list/);
+  assert.match(skill, /surf-ace show 114 https:\/\/example\.com\//);
+  assert.match(skill, /surf-ace capture bg114 --out pane\.png/);
+  assert.match(skill, /annotations resume --consumer-id/);
   assert.match(manifest, /name = "surf-ace-cli"/);
   assert.match(manifest, /name = "surf-ace"/);
   assert.doesNotMatch(manifest.toLowerCase(), /tightbeam/);
@@ -64,20 +63,14 @@ test("standalone executes the installed general binary", async (context) => {
 
   const invocation = spawnSync(
     executablePath,
-    [
-      "--state-root",
-      join(proofRoot, "state", "direct-standalone"),
-      "read",
-      "--input-json",
-      JSON.stringify({ scopeId: "surface:proof" }),
-    ],
+    ["--help"],
     { encoding: "utf8" },
   );
   assert.equal(invocation.status, 0, invocation.stderr);
   const output = JSON.parse(invocation.stdout);
-  assert.equal(output.command, "read");
-  assert.equal(output.result.cacheStatus, "unsynchronized");
-  assert.equal(output.result.repairScheduled, undefined);
+  assert.equal(output.command, "help");
+  assert.equal(output.result.global.binary, "surf-ace");
+  assert.ok(output.result.commands.some(({ name }) => name === "capture"));
   context.diagnostic(JSON.stringify({ executablePath, executableSha256 }));
 });
 

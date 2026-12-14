@@ -5,7 +5,17 @@ use std::{net::TcpListener, path::Path, process::Command, thread};
 use tungstenite::Message;
 use uuid::Uuid;
 
-const SERVICE_TYPE: &str = "_surf-ace-demo._tcp.local.";
+const SERVICE_TYPE: &str = "_surf-ace-fleet._tcp.local.";
+
+fn directory(id: &Value, fleet: &str) -> Value {
+    json!({
+        "v": 1, "id": id, "type": "directory", "fleetId": fleet, "revision": 1,
+        "windows": [{
+            "installationId":"one","online":true,"windowId":"w1","windowLabel":"a",
+            "windowGeneration":1,"panes":[{"paneId":"p1","paneLabel":1,"paneGeneration":1}],
+        }],
+    })
+}
 
 fn list(state: &Path, hint: Option<&str>, code: i32) -> Value {
     run(&["list"], state, hint, code)
@@ -13,11 +23,12 @@ fn list(state: &Path, hint: Option<&str>, code: i32) -> Value {
 
 fn run(args: &[&str], state: &Path, hint: Option<&str>, code: i32) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_surf-ace"));
-    cmd.args(args)
-        .env("SURF_ACE_DEMO_STATE", state)
-        .env_remove("SURF_ACE_DEMO_URL");
+    cmd.arg("--state-root")
+        .arg(state)
+        .args(args)
+        .env_remove("SURF_ACE_URL");
     if let Some(hint) = hint {
-        cmd.env("SURF_ACE_DEMO_URL", hint);
+        cmd.env("SURF_ACE_URL", hint);
     }
     let output = cmd.output().unwrap();
     assert_eq!(output.status.code(), Some(code), "{output:?}");
@@ -37,7 +48,7 @@ fn advertise(service: &ServiceDaemon, port: u16) -> String {
         &format!("{name}.local."),
         "127.0.0.1",
         port,
-        &[("path", "/ws")][..],
+        &[("v", "1"), ("path", "/ws"), ("scheme", "ws")][..],
     )
     .unwrap();
     let fullname = info.get_fullname().to_owned();
@@ -81,17 +92,13 @@ fn discovers_and_finishes_without_a_service() {
             let list = receive(&mut socket);
             assert_eq!(list["type"], "list");
             socket
-                .send(Message::text(
-                    json!({
-                        "v": 1, "id": list["id"], "type": "directory",
-                        "fleetId": "demo", "revision": 1, "windows": [],
-                    })
-                    .to_string(),
-                ))
+                .send(Message::text(directory(&list["id"], "demo").to_string()))
                 .unwrap();
         }
     });
-    assert_eq!(list(&state, None, 0)["fleetId"], "demo");
+    let first = list(&state, None, 0);
+    assert_eq!(first["fleetId"], "demo");
+    assert_eq!(first["windows"][0]["panes"][0]["paneLabel"], 1);
     eprintln!("Fresh CLI resolved an advertisement and read the directory");
     assert_eq!(
         list(&temp.path().join("hint-fallback"), Some(&dead_url), 0)["fleetId"],
@@ -114,7 +121,7 @@ fn discovers_and_finishes_without_a_service() {
     let service = ServiceDaemon::new().unwrap();
     let fullname = advertise(&service, competing.local_addr().unwrap().port());
     let peer = thread::spawn(move || {
-        for stream in competing.incoming().take(2) {
+        for (index, stream) in competing.incoming().take(3).enumerate() {
             let mut socket = tungstenite::accept(stream.unwrap()).unwrap();
             let hello = receive(&mut socket);
             assert_eq!(hello["type"], "hello");
@@ -127,7 +134,17 @@ fn discovers_and_finishes_without_a_service() {
                     .to_string(),
                 ))
                 .unwrap();
-            assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+            if index < 2 {
+                assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+            } else {
+                let request = receive(&mut socket);
+                assert_eq!(request["type"], "list");
+                socket
+                    .send(Message::text(
+                        directory(&request["id"], "competing").to_string(),
+                    ))
+                    .unwrap();
+            }
         }
     });
     assert_eq!(list(&state, None, 1)["code"], "fleet_mismatch");
@@ -135,8 +152,11 @@ fn discovers_and_finishes_without_a_service() {
         run(&["show", "a1", "https://example.com/"], &state, None, 1)["code"],
         "fleet_mismatch",
     );
+    let fresh = list(&temp.path().join("explicitly-separate"), None, 0);
+    assert_eq!(fresh["fleetId"], "competing");
+    assert_eq!(fresh["windows"][0]["panes"][0]["paneLabel"], 1);
     peer.join().unwrap();
-    eprintln!("An independent Bonjour fleet received hello only, with no list or invoke");
+    eprintln!("A bound CLI stopped before list or invoke on the independently advertised fleet with the same pane number");
     service.unregister(&fullname).unwrap().recv().unwrap();
     service.shutdown().unwrap();
 }
