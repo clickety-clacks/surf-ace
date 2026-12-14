@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { registerHooks } from "node:module";
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -127,7 +127,7 @@ const requested = await replacement.setNativeTarget({
       id: "8", content_id: native.panes[0].entryId, revision: 2, target: "native_app",
       geometry: { ...viewport, coordinateSpace: "compositor_logical", paneInstanceId: "8",
         topologyEpoch: 1, surfaceEpoch, geometryRevision: 2 },
-      nativeApp: { appId: windowPath, args: ["proof-native"], launchMode: "new_instance" },
+      nativeApp: { appId: windowPath, args: ["proof-native", "accessory"], launchMode: "new_instance" },
       windowGroup: {
         launchIdentity: { launchToken: token, paneId: "8", paneInstanceId: "8", surfaceId },
         policy: {
@@ -140,9 +140,18 @@ const requested = await replacement.setNativeTarget({
 });
 assert.equal(requested.phase, "pending", requested.message);
 await observe(replacement, state => state.phase === "applied" && state.nativeGroups.some(
-  group => group.launchToken === token && group.primaryWindowId != null,
+  group => group.launchToken === token && group.primaryWindowId != null && group.acceptedSecondaryCount > 0,
 ));
+await activate("native-focus");
+for (;;) {
+  if (await access(join(output, "accessory-clicked")).then(() => true, () => false)) break;
+  await new Promise(resolve => setTimeout(resolve, 50));
+}
 await capture(replacement, native.windowRef, native.panes[0].entryId, "native-composed.png", 2, token);
+await activate("a-under-native");
+await observe(replacement, state => state.phase === "pending");
+await activate("b-after-native");
+await observe(replacement, state => state.phase === "applied");
 await assert.rejects(replacement.releaseNativeTarget(surfaceId, "8", "future-token"), /superseded/);
 await replacement.releaseNativeTarget(surfaceId, "8", token);
 await replacement.releaseNativeTarget(surfaceId, "8", token);

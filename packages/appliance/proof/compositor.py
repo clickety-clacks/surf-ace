@@ -256,11 +256,11 @@ def main():
             identity = dict(window_id="proof-window", surface_epoch="proof-instance",
                             host_incarnation=observed["host_incarnation"], request_revision=2,
                             focus=status()["runtime"].get("active_focus_target"))
+            _, unchanged = capture("unchanged-sibling", 2, observed, identity["focus"], "sibling", "sibling-entry")
+            assert BLUE in palette(unchanged)
             pending = request("capture_presentation_pane", pane_id="renderer", output_path=str(late),
                               presentation=identity, expected_entry={"entry_id": "entry-b"})
             assert not pending["ok"] and pending["pending"] and not late.is_file(), "capture did not stay pending for delayed pixels"
-            _, unchanged = capture("unchanged-sibling", 2, observed, identity["focus"], "sibling", "sibling-entry")
-            assert BLUE in palette(unchanged)
             renderer_color.write_text("28a563\n")
             _, visible_entry = capture("entry-b", 2, observed, identity["focus"], "renderer", "entry-b")
             assert GREEN in palette(visible_entry), "entry B did not arrive from its renderer"
