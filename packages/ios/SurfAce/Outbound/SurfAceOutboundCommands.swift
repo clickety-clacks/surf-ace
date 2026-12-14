@@ -284,7 +284,8 @@ enum SurfAceOutboundCommands {
                                        outbound: SurfAceOutboundState) -> SurfAceFleetFields {
         let refs = outbound.windows[surface.surfaceId]
         let name = refs.flatMap { outbound.current?.name(for: $0.ref) }
-        let window: SurfAceFleetFields = ["ref": .string(refs?.ref ?? ""), "assignment":
+        let wireRef = refs.map { outbound.current?.wireRef($0.ref) ?? $0.ref }
+        let window: SurfAceFleetFields = ["ref": .string(wireRef ?? ""), "assignment":
             name.map { .object(["windowId": .string($0.assignment.id), "windowGeneration": .integer($0.assignment.generation)]) } ?? .null]
         return [
             "inventoryRevision": .integer(outbound.inventoryRevision),
@@ -306,7 +307,8 @@ enum SurfAceOutboundCommands {
     private static func paneRef(_ pane: SurfAceLocklessPaneMaterial, surface: SurfAceLocklessSurfaceMaterial,
                                 outbound: SurfAceOutboundState) -> SurfAceLocklessJSON {
         let ref = outbound.windows[surface.surfaceId]?.panes[pane.paneLineageId] ?? ""
-        return .object(["ref": .string(ref), "assignment": paneKey(pane, surface: surface, outbound: outbound)])
+        return .object(["ref": .string(outbound.current?.wireRef(ref) ?? ref),
+                        "assignment": paneKey(pane, surface: surface, outbound: outbound)])
     }
 
     private static func layout(_ surface: SurfAceLocklessSurfaceMaterial, outbound: SurfAceOutboundState) throws
