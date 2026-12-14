@@ -275,7 +275,7 @@ async function stopService() {
   const process = service;
   service = undefined;
   const status = await process.stop();
-  await writeCanonicalJson(evidence(`${context.phase}-service-exit.json`), status);
+  await writeCanonicalJson(evidence(`${process.phase}-service-exit.json`), status);
   assert.deepEqual(status, { code: 0, signal: null }, "service must stop cleanly");
 }
 
@@ -307,7 +307,12 @@ async function launchDesktops(packages, home, phase, url, count) {
     const label = `${phase}-display-${index + 1}`;
     const diagnosticLog = evidence(`${label}-app-diagnostics.log`);
     const launchArgs = [`--user-data-dir=${profile}`];
-    if (!mac) launchArgs.push("--disable-dev-shm-usage");
+    if (!mac) {
+      launchArgs.push("--disable-dev-shm-usage");
+      if (uiDriver) {
+        launchArgs.push("--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0");
+      }
+    }
     const process = await start(executable, launchArgs, {
       ...env, SURF_ACE_CLIENT_DIAGNOSTIC_LOG: diagnosticLog,
     }, evidence(`${label}.log`));
@@ -357,9 +362,10 @@ async function launchService(packages, phase, port, fresh = false) {
     DATABASE_URL: fresh ? process.env.SURF_ACE_FRESH_DATABASE_URL : process.env.DATABASE_URL,
     WITNESS_DATABASE_URL: fresh ? process.env.SURF_ACE_FRESH_WITNESS_DATABASE_URL : process.env.WITNESS_DATABASE_URL,
   };
-  service = await start(packages.server, [], env, evidence(`${phase}-service.log`),
+  const launched = await start(packages.server, [], env, evidence(`${phase}-service.log`),
     ({ type, fleetId, port: actualPort }) => type === "listening" && fleetId && Number.isInteger(actualPort));
-  const listening = await service.listening;
+  service = { ...launched, phase };
+  const listening = await launched.listening;
   const build = await verifyServiceBuild(packages, listening);
   await writeCanonicalJson(evidence(`${phase}-service-listening.json`), { ...listening, build });
   return listening;
@@ -372,6 +378,7 @@ async function scenario(phase) {
   await writeCanonicalJson(file, {
     app, cli, skill, cliState, profile, profiles, serviceUrl,
     displays: profiles.length,
+    profilePids: desktops.map(({ pid }) => pid),
     evidenceDir: evidenceRoot,
     baseline: evidence("seed/baseline.json"),
     annotationMode: withAnnotations ? "checkpoints" : "unattended",

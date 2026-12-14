@@ -39,9 +39,6 @@ on:
       upgrade_first_artifact_id:
         description: Immutable complete artifact ID for the retained first redesign candidate
         type: string
-      upgrade_linux_ui_driver:
-        description: Linux annotation UI driver path in the exact second product commit
-        type: string
 
 permissions:
   actions: read
@@ -1807,7 +1804,7 @@ jobs:
       second_commit: ${{ needs.guard.outputs.product_commit }}
       second_run: ${{ github.run_id }}
       second_artifact_id: ${{ needs.assemble.outputs.candidate_artifact_id }}
-      ui_driver: ${{ inputs.upgrade_linux_ui_driver }}
+      ui_driver: scripts/qualification/outbound/annotation-ui-linux.mjs
 
   upgrade-macos:
     if: >-

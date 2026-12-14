@@ -154,7 +154,7 @@ jobs:
             test -x "$SURF_ACE_QUALIFICATION_UI"
           fi
           display=()
-          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a); fi
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a -s "-screen 0 1600x1000x24"); fi
           bash scripts/release/with-qualification-postgres.sh "${display[@]}" \
             node scripts/release/qualify-packaged-upgrade.mjs \
             --first-manifest "${first[0]}" --first-commit "$FIRST_COMMIT" \
