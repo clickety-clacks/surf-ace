@@ -272,7 +272,7 @@ try {
         Array.from(row.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === ${JSON.stringify(title)}))
         .map(button => {const r = button.getBoundingClientRect(); return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)]})[0]`;
       const [px, py] = await until(() => evaluate(expression), Boolean);
-      await x("mousemove", "--window", id, String(px), String(py), "click", "1");
+      await x("windowraise", id, "windowfocus", "--sync", id, "mousemove", "--window", id, String(px), String(py), "click", "1");
     }
     async function strokePosition() {
       return until(() => evaluate(`(() => {
@@ -435,7 +435,8 @@ try {
           await drawStroke([stroke[0], stroke[1] + 45]);
           const taskDir = `/proc/${desktop.pid}/task`;
           await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
-            readFile(join(taskDir, thread, "wchan"), "utf8").catch(() => ""))), (waits) => waits.includes("wait_for_partner"));
+            readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
+          (waits) => waits.includes("wait_for_partner"));
           await clickControl("Draw or save annotation", secondLabel);
           await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
           await rename(fifo, releasedFifo);
