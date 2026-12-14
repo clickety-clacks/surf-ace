@@ -69,7 +69,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: packaged-upgrade-${{ inputs.platform }}-${{ github.ref }}-${{ github.event.inputs.publish_release == 'true' && github.run_id || 'standalone' }}
+  group: packaged-upgrade-${{ inputs.platform }}-${{ github.ref }}-${{ github.workflow }}
   cancel-in-progress: true
 
 jobs:
