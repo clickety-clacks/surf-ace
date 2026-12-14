@@ -254,7 +254,9 @@ productExercise: try {
     const oldId = (await byPid())[0];
     await x("windowmove", oldId, "48", "65");
     await until(localState, (state) => state.windows[0].bounds?.x === 48);
-    await call("open", label);
+    const initialChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+    await command(initialChrome.socket, "Runtime.evaluate", { expression: 'document.querySelector("#open").click()' });
+    initialChrome.socket.close();
     await until(() => call("list"), ({ windows }) => windows?.length === 2 && windows.every(({ online }) => online));
     await until(localState, (state) => state.confirmed === state.revision && state.windows.length === 2);
     const previousInstallation = await readFile(installation);

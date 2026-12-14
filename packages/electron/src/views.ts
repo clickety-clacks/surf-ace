@@ -159,7 +159,7 @@ export class Views {
       if (frame?.window.webContents !== event.sender) return;
       const local = this.localWindow(frame.id);
       if (!local) return;
-      if ("paneRef" in edit) {
+      if ("paneRef" in edit && typeof edit.paneRef === "string") {
         const pane = panes(local.tree).find(({ blankEntryId }) => blankEntryId === edit.paneRef);
         if (!pane) return;
         await this.local({ ...edit, windowRef: local.ref, paneRef: pane.ref }).catch((error) => this.setError(String(error)));
