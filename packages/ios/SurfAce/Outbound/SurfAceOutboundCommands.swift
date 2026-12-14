@@ -167,16 +167,6 @@ enum SurfAceOutboundCommands {
         guard var surface = state.liveSurfaces[surfaceId], var pane = surface.panes[String(paneId)],
               pane.history.visible.contentId == expectedContentId, !pane.annotationMode,
               entry(pane.history.visible)?["url"] != .string(url.absoluteString) else { return nil }
-        if let back = pane.history.back.last, entry(back)?["url"] == .string(url.absoluteString) {
-            _ = try SurfAceLocklessContentOperations.navigate(state: &state, surfaceId: surfaceId,
-                paneId: paneId, direction: .back)
-            return state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.contentId
-        }
-        if let forward = pane.history.forward.last, entry(forward)?["url"] == .string(url.absoluteString) {
-            _ = try SurfAceLocklessContentOperations.navigate(state: &state, surfaceId: surfaceId,
-                paneId: paneId, direction: .forward)
-            return state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.contentId
-        }
         let previous = pane.history.visible
         let id = UUID().uuidString
         pane.history.back.append(previous)

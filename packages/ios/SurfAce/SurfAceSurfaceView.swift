@@ -2178,6 +2178,7 @@ private struct SurfAceBrowserControlsPill: View {
                 Image(systemName: "chevron.backward")
             }
             .buttonStyle(SurfAceGlassButtonStyle())
+            .accessibilityLabel("Browser Back")
             .disabled(!pane.canBrowserGoBack)
             .opacity(pane.canBrowserGoBack ? 1 : 0.4)
 
@@ -2187,6 +2188,7 @@ private struct SurfAceBrowserControlsPill: View {
                 Image(systemName: "chevron.forward")
             }
             .buttonStyle(SurfAceGlassButtonStyle())
+            .accessibilityLabel("Browser Forward")
             .disabled(!pane.canBrowserGoForward)
             .opacity(pane.canBrowserGoForward ? 1 : 0.4)
 
@@ -2414,9 +2416,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
                 self.runtime.noteOutboundPresentation(surfaceId: self.surfaceId, paneId: self.paneId,
                                                       contentId: contentId, phase: phase, message: message)
             }
-            hostView.onBrowserVisit = { [weak self] contentId, url in
+            hostView.onBrowserVisit = { [weak self] contentId, navigate in
                 guard let self else { return false }
-                return self.runtime.recordOutboundBrowserVisit(surfaceId: self.surfaceId, paneId: self.paneId, contentId: contentId, url: url)
+                return self.runtime.orderOutboundBrowserVisit(surfaceId: self.surfaceId, paneId: self.paneId,
+                                                              contentId: contentId, navigate: navigate)
             }
             hostView.onPencilContact = { [weak self] in
                 guard let self else { return }
@@ -2496,6 +2499,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
 
         func reloadBrowserURL() {
             hostView?.reloadBrowserURL()
+        }
+
+        func observeBrowserPresentation(contentId: String) {
+            hostView?.observeBrowserPresentation(contentId: contentId)
         }
 
         func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult {
@@ -2780,7 +2787,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     var onStrokeBatch: (([SurfAceStroke], Data) -> Void)?
     var onBrowserNavigationStateChanged: ((_ canGoBack: Bool, _ canGoForward: Bool) -> Void)?
     var onPresentation: ((String, String, String?) -> Void)?
-    var onBrowserVisit: ((String, URL) -> Bool)?
+    var onBrowserVisit: ((String, @escaping @MainActor (Bool) async -> URL?) -> Bool)?
+    private var outboundBrowserVisit: CheckedContinuation<URL?, Never>?
 
     private struct TrackedStroke {
         let strokeId: String
@@ -2866,6 +2874,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?) {
+        finishOutboundBrowserVisit(nil)
         presentationFailed = false
         pendingBrowserVisit = false
         presentationLoad = nil
@@ -3463,6 +3472,36 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         }
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard navigationAction.targetFrame?.isMainFrame == true,
+              let url = navigationAction.request.url, ["http", "https"].contains(url.scheme ?? ""),
+              navigationAction.navigationType != .reload, presentationLoad == nil, outboundBrowserVisit == nil,
+              let contentId = currentEntry?.contentId, let onBrowserVisit else { return .allow }
+        return await withCheckedContinuation { decision in
+            let ordered = onBrowserVisit(contentId) { [weak self] allowed in
+                guard allowed, let self else {
+                    decision.resume(returning: .cancel)
+                    return nil
+                }
+                return await withCheckedContinuation { visit in
+                    self.pendingBrowserVisit = true
+                    self.outboundBrowserVisit = visit
+                    decision.resume(returning: .allow)
+                }
+            }
+            if !ordered { decision.resume(returning: .allow) }
+        }
+    }
+
+    @discardableResult
+    private func finishOutboundBrowserVisit(_ url: URL?) -> Bool {
+        guard let visit = outboundBrowserVisit else { return false }
+        outboundBrowserVisit = nil
+        pendingBrowserVisit = false
+        visit.resume(returning: url)
+        return true
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         if presentationLoad == nil, currentEntry?.contentId != nil { pendingBrowserVisit = true }
     }
@@ -3470,14 +3509,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if let load = presentationLoad, load !== navigation { return }
         presentationLoad = nil
+        if finishOutboundBrowserVisit(webView.url) { return }
+        pendingBrowserVisit = false
         let contentId = presentationFailed ? nil : currentEntry?.contentId
-        if pendingBrowserVisit, let contentId, let location = webView.url,
-           ["http", "https"].contains(location.scheme ?? ""), location.absoluteString != currentEntry?.url {
-            pendingBrowserVisit = onBrowserVisit?(contentId, location) == true
-        } else {
-            pendingBrowserVisit = false
-        }
-        if let contentId, !pendingBrowserVisit { onPresentation?(contentId, "loaded", nil) }
+        if let contentId { onPresentation?(contentId, "loaded", nil) }
+        observeBrowserPresentation(contentId: contentId, navigation: navigation)
+    }
+
+    func observeBrowserPresentation(contentId: String?, navigation: WKNavigation? = nil) {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.restorePendingViewportIfNeeded()
@@ -3485,7 +3524,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             await self.publishCurrentWebViewportIfNeeded()
             await self.waitForWebContentPaint()
             self.finishPendingHTMLRender()
-            self.finishPendingBrowserNavigation(status: "applied", errorMessage: nil, navigation: navigation, url: self.pendingBrowserNavigationURL)
+            self.finishPendingBrowserNavigation(status: "applied", errorMessage: nil, navigation: navigation,
+                                                url: self.pendingBrowserNavigationURL)
             self.reportBrowserNavigationStateIfNeeded()
             let frame = self.bounds
             let webBounds = self.webView.bounds
@@ -3499,6 +3539,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finishOutboundBrowserVisit(nil)
         finishPendingHTMLRender()
         finishPendingBrowserNavigation(status: "failed", errorMessage: "Web content process stopped", url: webView.url?.absoluteString)
         guard let entry = currentEntry else { return }
@@ -3530,6 +3571,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if let load = presentationLoad, load !== navigation { return }
         presentationLoad = nil
+        if finishOutboundBrowserVisit(nil) { return }
         pendingBrowserVisit = false
         finishPendingHTMLRender()
         if (error as NSError).code != NSURLErrorCancelled, let contentId = currentEntry?.contentId {
@@ -3541,6 +3583,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if let load = presentationLoad, load !== navigation { return }
         presentationLoad = nil
+        if finishOutboundBrowserVisit(nil) { return }
         pendingBrowserVisit = false
         finishPendingHTMLRender()
         if (error as NSError).code != NSURLErrorCancelled, let contentId = currentEntry?.contentId {

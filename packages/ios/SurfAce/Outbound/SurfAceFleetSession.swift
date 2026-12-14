@@ -211,7 +211,7 @@ final class SurfAceFleetSession {
         defer {
             if socket === connection { publisher = nil }
         }
-        guard let joined = binding else { return }
+        guard let joined = binding, let publishingSession = sessionId else { return }
         var ceiling: Double = 1
         while socket === connection, !Task.isCancelled, let runtime {
             do {
@@ -228,7 +228,7 @@ final class SurfAceFleetSession {
                     throw SurfAceFleetError("invalid_message", "Fleet assigned a different inventory revision")
                 }
                 guard socket === connection, !Task.isCancelled else { return }
-                try await runtime.applyOutboundAssignment(result, binding: joined)
+                try await runtime.applyOutboundAssignment(result, binding: joined, session: publishingSession)
                 guard socket === connection, !Task.isCancelled else { return }
                 if runtime.outboundInventoryRevision != result.revision { continue }
                 let acknowledgement = try await socket.exchange("confirm", fields: ["revision": .integer(result.revision)])

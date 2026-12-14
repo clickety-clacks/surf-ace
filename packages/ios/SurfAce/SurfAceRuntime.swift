@@ -1404,6 +1404,10 @@ final class SurfAceRuntime {
             }
             pane.currentEntry = nextEntry
             pane.forwardStack = persistedPane.forwardStack ?? []
+            if committedOutboundState?.outbound != nil, case .browserURL = nextEntry.payload {
+                pane.canBrowserGoBack = !pane.backStack.isEmpty
+                pane.canBrowserGoForward = !pane.forwardStack.isEmpty
+            }
             pane.currentTarget = persistedPane.currentTarget
             surface.panesById[persistedPane.paneId] = pane
             // Existing representables keep their bridge when authority state changes.
@@ -1937,7 +1941,11 @@ final class SurfAceRuntime {
             return
         }
         guard case .browserURL = pane.currentEntry.payload else { return }
-        pane.bridge?.browserGoBack()
+        if committedOutboundState?.outbound != nil {
+            navigateHistory(surfaceId: surfaceId, paneId: paneId, direction: .back)
+        } else {
+            pane.bridge?.browserGoBack()
+        }
     }
 
     func browserGoForward(surfaceId: String, paneId: Int) {
@@ -1948,7 +1956,11 @@ final class SurfAceRuntime {
             return
         }
         guard case .browserURL = pane.currentEntry.payload else { return }
-        pane.bridge?.browserGoForward()
+        if committedOutboundState?.outbound != nil {
+            navigateHistory(surfaceId: surfaceId, paneId: paneId, direction: .forward)
+        } else {
+            pane.bridge?.browserGoForward()
+        }
     }
 
     func handleBrowserNavigationStateChanged(surfaceId: String, paneId: Int, canGoBack: Bool, canGoForward: Bool) {
@@ -1960,8 +1972,13 @@ final class SurfAceRuntime {
             }
             return
         }
-        pane.canBrowserGoBack = canGoBack
-        pane.canBrowserGoForward = canGoForward
+        if committedOutboundState?.outbound != nil {
+            pane.canBrowserGoBack = !pane.backStack.isEmpty
+            pane.canBrowserGoForward = !pane.forwardStack.isEmpty
+        } else {
+            pane.canBrowserGoBack = canGoBack
+            pane.canBrowserGoForward = canGoForward
+        }
     }
 
     func activateKeyboardPane(surfaceId: String, paneId: Int) {
@@ -2073,19 +2090,28 @@ final class SurfAceRuntime {
         )
     }
 
-    func recordOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String, url: URL) -> Bool {
+    func orderOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String,
+                                   navigate: @escaping @MainActor (Bool) async -> URL?) -> Bool {
         guard let adapter = locklessAdapter, adapter.committedRegistrationSnapshot().outbound != nil else { return false }
         orderOutboundWindowEdit([surfaceId]) { [self] in
+            let material = adapter.committedRegistrationSnapshot().liveSurfaces[surfaceId]?.panes[String(paneId)]
+            let stillCurrent = material?.history.visible.contentId == contentId && material?.annotationMode == false
+            guard let url = await navigate(stillCurrent) else { return }
             do {
                 let changed = try await adapter.outboundEdit { state in
                     try SurfAceOutboundCommands.recordBrowserVisit(url, surfaceId: surfaceId, paneId: Int64(paneId),
                                                                   expectedContentId: contentId, state: &state)
                 }
-                guard let changed else { return }
-                try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot(), observedBrowserEntryId: changed)
-                noteOutboundPresentation(surfaceId: surfaceId, paneId: paneId, contentId: changed, phase: "loaded", message: nil)
+                guard let pane = pane(surfaceId: surfaceId, paneId: paneId) else { return }
+                if let changed {
+                    try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot(), observedBrowserEntryId: changed)
+                    noteOutboundPresentation(surfaceId: surfaceId, paneId: paneId, contentId: changed, phase: "loaded", message: nil)
+                }
+                pane.bridge?.observeBrowserPresentation(contentId: changed ?? contentId)
             } catch {
-                pane(surfaceId: surfaceId, paneId: paneId)?.toast = error.localizedDescription
+                let pane = pane(surfaceId: surfaceId, paneId: paneId)
+                pane?.toast = error.localizedDescription
+                if let pane { pane.bridge?.render(entry: renderableEntry(pane.currentEntry), restoreViewport: nil) }
             }
         }
         return true
@@ -6853,7 +6879,7 @@ extension SurfAceRuntime {
             guard var outbound = state.outbound, outbound.selectedFleet == binding.fleetId else {
                 throw SurfAceFleetError("fleet_mismatch", "The fleet selection changed during enrollment")
             }
-            outbound.enroll(binding, at: location, highestRef: highestRef)
+            try outbound.enroll(binding, at: location, highestRef: highestRef)
             try outbound.editAnnotations { $0.bindFirstFleet(binding.fleetId) }
             if let member = outbound.current {
                 try ownership.write(SurfAceOutboundOwnership(member: member, state: outbound))
@@ -6881,13 +6907,14 @@ extension SurfAceRuntime {
         }
     }
 
-    func applyOutboundAssignment(_ reply: SurfAceFleetAssignmentReply, binding: SurfAceFleetBinding) async throws {
+    func applyOutboundAssignment(_ reply: SurfAceFleetAssignmentReply, binding: SurfAceFleetBinding,
+                                 session: String) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in
             guard state.outbound?.current?.binding == binding else {
                 throw SurfAceFleetError("fleet_mismatch", "The assignment belongs to another enrollment")
             }
-            try state.outbound?.apply(reply)
+            try state.outbound?.apply(reply, session: session)
         }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
         await updateOutboundPresentation()
@@ -6896,7 +6923,7 @@ extension SurfAceRuntime {
     func recoverOutboundInventory(_ refusal: SurfAceFleetError, binding: SurfAceFleetBinding) async -> Bool {
         guard let adapter = try? ensureLocklessAdapter() else { return false }
         let progressed = try? await adapter.outboundEdit { state in
-            state.outbound?.recoverInventory(refusal: refusal, binding: binding) ?? false
+            try state.outbound?.recoverInventory(refusal: refusal, binding: binding) ?? false
         }
         guard progressed == true else { return false }
         await updateOutboundPresentation()
@@ -7001,11 +7028,13 @@ extension SurfAceRuntime {
                                 "windowId": .string(windowName.assignment.id),
                                 "windowGeneration": .integer(windowName.assignment.generation), "panes": .array(panes)])
             }
-            let trace: SurfAceFleetFields = [
+            var trace: SurfAceFleetFields = [
                 "type": .string("badgeTrace"), "fleetId": .string(member.binding.fleetId),
                 "installationId": .string(member.binding.installationId),
                 "revision": .integer(outbound.inventoryRevision), "windows": .array(windows),
             ]
+            trace["sessionId"] = member.presentationSession.map(SurfAceLocklessJSON.string)
+            trace["confirmedRevision"] = member.confirmedRevision.map(SurfAceLocklessJSON.integer)
             if trace != lastOutboundBadgeTrace {
                 lastOutboundBadgeTrace = trace
                 runtimeFleetTrace(trace)
@@ -7352,10 +7381,17 @@ extension SurfAceRuntime {
         guard !covered else { return }
         Task { @MainActor in
             await Task.yield()
+            let key = Self.outboundFrameKey(surfaceId, pane.paneLineageId)
+            let observed = outboundObservedFrames[key]
             guard outboundPaneIsVisible(pane), let contentId = pane.currentEntry.contentId,
+                  let material = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)],
+                  material.history.visible.contentId == contentId,
+                  observed?.entryId == material.history.visible.historyEntryId,
+                  observed?.phase == "loaded" || observed?.phase == "displayed",
                   let geometry = pane.geometrySnapshot,
                   let frame = await pane.bridge?.fetchAnnotationBackgroundSnapshot(), frame.imageBase64 != nil,
                   pane.currentEntry.contentId == contentId, pane.geometrySnapshot == geometry,
+                  outboundObservedFrames[key]?.revision == observed?.revision,
                   outboundPaneIsVisible(pane) else { return }
             noteOutboundPresentation(surfaceId: surfaceId, paneId: paneId, contentId: contentId, phase: "displayed", message: nil)
         }
@@ -7555,10 +7591,18 @@ extension SurfAceRuntime {
                       pane.history.visible.contentId == entryId, pane.history.visible.revision == Int64(revision) else {
                     throw SurfAceFleetError("superseded", "The drawing source has changed")
                 }
-                if let begun, outbound.drawingDrafts?[begun.paneRef]?.entryId != begun.entryId {
-                    var drafts = outbound.drawingDrafts ?? [:]
-                    drafts[begun.paneRef] = begun
-                    outbound.drawingDrafts = drafts
+                if var begun {
+                    guard let window = outbound.windows[surfaceId], let ref = window.panes[lineage] else {
+                        throw SurfAceFleetError("superseded", "The drawing pane has changed")
+                    }
+                    begun.windowRef = window.ref
+                    begun.paneRef = ref
+                    if begun.fleetId == nil { begun.fleetId = outbound.selectedFleet }
+                    if outbound.drawingDrafts?[ref]?.entryId != begun.entryId {
+                        var drafts = outbound.drawingDrafts ?? [:]
+                        drafts[ref] = begun
+                        outbound.drawingDrafts = drafts
+                    }
                 }
                 if !enabled, let paneRef = outbound.windows[surfaceId]?.panes[lineage],
                    let draft = outbound.drawingDrafts?.removeValue(forKey: paneRef),

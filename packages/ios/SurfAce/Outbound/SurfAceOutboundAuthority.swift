@@ -16,6 +16,7 @@ struct SurfAceOutboundMembership: Codable, Equatable, Sendable {
     var annotationRefMoves: [String: String]?
     var announcement: SurfAceFleetInventory?
     var confirmedRevision: Int64?
+    var presentationSession: String?
     var ownershipPending = false
 }
 
@@ -130,17 +131,17 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         inventoryRevision += 1
     }
 
-    mutating func enroll(_ binding: SurfAceFleetBinding, at location: URL, highestRef: UInt64) {
+    mutating func enroll(_ binding: SurfAceFleetBinding, at location: URL, highestRef: UInt64) throws {
         selectedFleet = binding.fleetId
         if current?.binding != binding {
             current = SurfAceOutboundMembership(binding: binding, location: location, releases: unboundReleases)
             unboundReleases.removeAll()
         }
         current?.location = location
-        repairUnsubmittedRefs(through: highestRef)
+        try repairUnsubmittedRefs(through: highestRef)
     }
 
-    private mutating func repairUnsubmittedRefs(through highestRef: UInt64) {
+    private mutating func repairUnsubmittedRefs(through highestRef: UInt64) throws {
         if highestRef >= nextRef {
             nextRef = highestRef + 1
             current?.ownershipPending = true
@@ -149,13 +150,16 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             UInt64(ref).map { $0 <= highestRef } ?? false
         }.sorted(by: Self.refLess)
         guard !collisions.isEmpty else { return }
-        moveUnverifiedRefs(collisions)
+        try moveUnverifiedRefs(collisions, rebindPending: true)
     }
 
-    private mutating func moveUnverifiedRefs(_ refs: [String]) {
+    private mutating func moveUnverifiedRefs(_ refs: [String], rebindPending: Bool = false) throws {
         var moves: [String: String] = [:]
         for ref in refs { moves[ref] = createRef() }
         unsubmittedRefs?.subtract(refs)
+        if rebindPending {
+            try editAnnotations { $0.rebindUnsubmittedRefs(moves) }
+        }
 
         for key in windows.keys.sorted() {
             guard let window = windows[key] else { continue }
@@ -189,23 +193,24 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         inventoryRevision += 1
     }
 
-    mutating func recoverInventory(refusal: SurfAceFleetError, binding: SurfAceFleetBinding) -> Bool {
+    mutating func recoverInventory(refusal: SurfAceFleetError, binding: SurfAceFleetBinding) throws -> Bool {
         guard var member = current, member.binding == binding else { return false }
         let details = refusal.details ?? [:]
         let authoritativeRevision = details["acceptedRevision"]?.fleetInteger
-        if let highest = details["highestRef"]?.fleetString.flatMap(UInt64.init) {
-            repairUnsubmittedRefs(through: highest)
+        let highestRef = details["highestRef"]?.fleetString.flatMap(UInt64.init)
+        if let highest = highestRef {
+            try repairUnsubmittedRefs(through: highest)
             if let updated = current { member = updated }
         }
         if refusal.code == "stale_assignment", let ref = details["ref"]?.fleetString {
             guard member.names[ref] != nil || member.releases.contains(where: { $0.ref == ref }) else { return false }
-            moveUnverifiedRefs([ref])
+            try moveUnverifiedRefs([ref])
             if let updated = current { member = updated }
         } else if refusal.code == "retired_ref" && details["retiredRefs"] == nil,
                   let ref = details["ref"]?.fleetString {
             // A ref-only refusal does not establish which local object owned that ref.
             guard member.releases.contains(where: { $0.ref == ref }) else { return false }
-            moveUnverifiedRefs([ref])
+            try moveUnverifiedRefs([ref])
             if let updated = current { member = updated }
         } else if refusal.code == "retired_ref" || refusal.code == "stale_inventory" ||
                     (refusal.code == "invalid_inventory" && authoritativeRevision != nil) {
@@ -218,7 +223,10 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
                     retire(window.ref)
                     let windowRef = createRef()
                     for (lineage, previous) in window.panes.sorted(by: { $0.key < $1.key }) {
-                        if retired.contains(previous) { retire(previous) }
+                        // Leave a terminal origin for queued drawings with this historical parent.
+                        // The refusal's high-water mark proves the abandoned new child was never allocated.
+                        let unused = highestRef.flatMap { highest in UInt64(previous).map { $0 > highest } } ?? false
+                        if retired.contains(previous) || unused { retire(previous) }
                         let preservesAssignment = !retired.contains(previous) && member.names[previous] != nil
                         let next = preservesAssignment ? previous : createRef()
                         panes[lineage] = next
@@ -340,7 +348,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         left.count == right.count ? left < right : left.count < right.count
     }
 
-    mutating func apply(_ reply: SurfAceFleetAssignmentReply) throws {
+    mutating func apply(_ reply: SurfAceFleetAssignmentReply, session: String) throws {
         guard var member = current, let snapshot = member.announcement,
               snapshot.revision == reply.revision else {
             throw SurfAceFleetError("stale_inventory", "Assignment no longer matches the announced inventory")
@@ -369,7 +377,10 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         member.retired.formUnion(released)
         member.releases.removeAll { released.contains($0.ref) }
         for ref in released { member.names.removeValue(forKey: ref) }
-        if reply.revision == inventoryRevision { member.ownershipPending = false }
+        if reply.revision == inventoryRevision {
+            member.ownershipPending = false
+            member.presentationSession = session
+        }
         current = member
     }
 
@@ -408,13 +419,20 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         // A definitively rejected frame can be replaced by a window-scoped gap with the same event ID.
         if let existing = sentAnnotationOrigins?[eventId]?[kind] { return existing }
         let aliases = member.annotationRefMoves ?? [:]
-        var prepared = origin
-        if let next = aliases[origin.windowRef], origin.windowAssignment == member.names[next]?.assignment {
-            prepared.windowRef = next
+        func savedAssignment(_ ref: String) -> SurfAceFleetAssignment? {
+            member.names[ref]?.assignment ?? member.historicalAssignments?[ref]
         }
-        if let pane = origin.paneRef, let next = aliases[pane],
-           origin.paneAssignment == member.names[next]?.assignment {
-            prepared.paneRef = next
+        var prepared = origin
+        if kind == "source_gap", let rejected = sentAnnotationOrigins?[eventId],
+           let prior = rejected["frame_commit"] ?? rejected["live_delta"] {
+            prepared = prior.windowOnly
+        } else {
+            if let next = aliases[origin.windowRef], origin.windowAssignment == savedAssignment(next) {
+                prepared.windowRef = next
+            }
+            if let pane = origin.paneRef, let next = aliases[pane], origin.paneAssignment == savedAssignment(next) {
+                prepared.paneRef = next
+            }
         }
         var submitted = sentAnnotationOrigins ?? [:]
         submitted[eventId, default: [:]][kind] = prepared
@@ -553,6 +571,10 @@ struct SurfAceOutboundJournalOrigin: Codable, Equatable, Sendable {
         paneRef = source.paneRef
         windowAssignment = source.windowAssignment.map { .init(id: $0.id, generation: Int64($0.generation)) }
         paneAssignment = source.paneAssignment.map { .init(id: $0.id, generation: Int64($0.generation)) }
+    }
+
+    var windowOnly: Self {
+        Self(.init(windowRef: windowRef, windowAssignment: windowAssignment?.annotationAssignment))
     }
 
     var wire: PendingOutboundAnnotation.Record.Origin {

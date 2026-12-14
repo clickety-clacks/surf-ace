@@ -1069,6 +1069,7 @@ struct SurfAcePersistedSurfaceTopology: Codable {
 protocol SurfAcePaneBridging: AnyObject {
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?)
     func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool
+    func observeBrowserPresentation(contentId: String)
     func reloadBrowserURL()
     func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult
     func setContentScale(_ scale: CGFloat)
@@ -1090,6 +1091,7 @@ protocol SurfAcePaneBridging: AnyObject {
 
 extension SurfAcePaneBridging {
     func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool { false }
+    func observeBrowserPresentation(contentId: String) {}
     func captureStrokes() -> [SurfAceStroke] { [] }
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot? { nil }
     func reloadBrowserURL() {}

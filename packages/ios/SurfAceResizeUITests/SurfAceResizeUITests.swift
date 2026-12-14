@@ -67,6 +67,50 @@ final class SurfAceResizeUITests: XCTestCase {
     @MainActor
     func testOutboundOfflineNewWindowDoneAndClose() {
         let app = createAndDrawInOfflineWindow()
+        closeOutboundWindow(app)
+    }
+
+    @MainActor
+    func testOutboundClosePendingWindow() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch.waitForExistence(timeout: 15))
+        closeOutboundWindow(app)
+    }
+
+    @MainActor
+    func testOutboundOfflineDoneInSplitPane() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sketch = app.buttons["hand.draw"].element(boundBy: 1)
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        let toolbar = sketch.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: toolbar.midX - 48, dy: toolbar.minY - 130))
+        let end = origin.withOffset(CGVector(dx: toolbar.midX + 45, dy: toolbar.minY - 60))
+        drawOffline(app, sketch: sketch, start: start, end: end)
+    }
+
+    @MainActor
+    func testOutboundBrowserLinkBackToEarlierURL() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let next = app.links["Open next card"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        next.tap()
+        let linkToFirst = app.links["Visit first card as a link"].firstMatch
+        XCTAssertTrue(linkToFirst.waitForExistence(timeout: 15))
+        linkToFirst.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        let back = app.buttons["Browser Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(linkToFirst.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Browser Back restored the second visit")
+    }
+
+    @MainActor
+    private func closeOutboundWindow(_ app: XCUIApplication) {
         let statusBarAppName = app.coordinate(withNormalizedOffset: CGVector(dx: 0.236, dy: 0.013))
         statusBarAppName.tap()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -88,19 +132,24 @@ final class SurfAceResizeUITests: XCTestCase {
         attachRecoveryScreenshot("Local New Window before fleet recovery")
 
         let sketch = app.buttons["hand.draw"].firstMatch
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        drawOffline(app, sketch: sketch, start: start, end: end)
+        return app
+    }
+
+    @MainActor
+    private func drawOffline(_ app: XCUIApplication, sketch: XCUIElement, start: XCUICoordinate, end: XCUICoordinate) {
         XCTAssertTrue(sketch.waitForExistence(timeout: 15))
         sketch.tap()
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10))
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
         start.press(forDuration: 0.15, thenDragTo: end)
         done.tap()
         let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
         XCTAssertTrue(saved.label.contains("Saved on device"))
-        attachRecoveryScreenshot("Offline Done on the newly created window")
-        return app
+        attachRecoveryScreenshot("Offline Done with a saved drawing")
     }
 
     @MainActor
