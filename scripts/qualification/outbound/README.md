@@ -89,7 +89,7 @@ navigation, resize, cover and rotation checks after that sequence.
 ## Prove interleaving with a held upload credit
 
 Use a fresh test service and a new run directory. Start the displays
-and use `list` to choose two different panes. The PDF must span
+and use `list` to choose two different panes on one installation. The PDF must span
 multiple parts, so generate the longer fixture for this run. Use a
 unique file name for matching the intended upload.
 
@@ -112,7 +112,9 @@ The launcher holds the next credit on the original upload socket after
 the first complete part. A separate public CLI process reads the
 unrelated pane. The driver releases the credit only after that read
 returns and checks the receipt, both part offsets and corresponding
-service log lines. Keep the trace and the CLI transcript together.
+service log lines. It also checks that both directions of the read
+exchange fall between the first two parts on the same display socket.
+Keep the trace and the CLI transcript together.
 
 ## Check a service interruption during a real command
 

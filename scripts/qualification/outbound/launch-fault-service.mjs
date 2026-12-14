@@ -54,7 +54,8 @@ function control(socket, direction, message) {
   } else if (message.type === 'list' || message.type === 'directory' ||
              message.type === 'invoke' || message.type === 'status' || message.type === 'result') {
     trace({ type: 'controlTrace', direction, ...session, exchangeId: message.id,
-            operation: message.type, action: message.action, requestId: message.requestId });
+            operation: message.type, action: message.action, requestId: message.requestId,
+            transferId: message.args?.file?.transferId });
   }
 }
 
@@ -81,7 +82,7 @@ WebSocket.prototype.emit = function (event, data, binary) {
     control(this, 'received', message);
     if (boundary === 'between-upload-parts' && !upload && message?.type === 'invoke' &&
         message.action === 'show' && message.args?.file?.name === marker) {
-      upload = { socket: this, transferId: message.args.file.transferId };
+      upload = { socket: this, transferId: message.args.file.transferId, requestId: message.requestId };
     }
     if (!ack && message?.type === 'annotation.ack' && message.consumerId === marker &&
         (boundary === 'before-consumer-ack' || boundary === 'after-consumer-ack')) {
@@ -131,7 +132,7 @@ WebSocket.prototype.send = function (data, options) {
       message.transferId === upload.transferId && message.nextOffset !== '0') {
     upload.held = true;
     const fields = { type: 'interleaveFault', ...enrollments.get(this), marker,
-                     transferId: message.transferId, nextOffset: message.nextOffset };
+                     transferId: message.transferId, nextOffset: message.nextOffset, requestId: upload.requestId };
     trace({ ...fields, phase: 'held' });
     void readFile(releasePipe).then(() => {
       trace({ ...fields, phase: 'released' });

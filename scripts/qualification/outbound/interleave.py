@@ -9,19 +9,23 @@ from analyze import events
 from drive import ProofError, Run, common, panes, require, wait_for
 
 
+def upload_parts(rows, direction, session, transfer):
+    uuid_hex = transfer.replace("-", "")
+    parts = [(number, item) for number, item in rows if item["type"] == "transferTrace"
+             and item["phase"] == "part" and item["direction"] == direction
+             and item["sessionId"] == session and item["uuidHex"] == uuid_hex]
+    require(len(parts) >= 2, f"expected two complete upload parts on {direction} session {session}")
+    return parts[:2]
+
+
 def verify(rows, gate, read):
     held_line, hold = gate
     session = hold["sessionId"]
     transfer = hold["transferId"]
-    uuid_hex = transfer.replace("-", "")
     released_line = next(number for number, item in rows if item["type"] == "interleaveFault"
                          and item["phase"] == "released" and item["sessionId"] == session
                          and item["transferId"] == transfer)
-    parts = [(number, item) for number, item in rows if item["type"] == "transferTrace"
-             and item["phase"] == "part" and item["direction"] == "received"
-             and item["sessionId"] == session and item["uuidHex"] == uuid_hex]
-    require(len(parts) >= 2, "expected at least two parts on the original upload socket")
-    (first_line, first), (next_line, following) = parts[:2]
+    (first_line, first), (next_line, following) = upload_parts(rows, "received", session, transfer)
     require(first["offset"] == "0" and following["offset"] == hold["nextOffset"] == str(first["payloadBytes"]),
             "held credit did not separate the first two contiguous parts")
     dispatch_line, dispatch = next(
@@ -38,10 +42,35 @@ def verify(rows, gate, read):
     require(dispatch["sessionId"] != session and dispatch["fleetId"] == hold["fleetId"]
             and first_line < held_line < dispatch_line < complete_line < released_line < next_line,
             "read did not finish between the first part and the next upload credit")
+
+    forwarded = next(item for _, item in rows if item["type"] == "controlTrace"
+                     and item["operation"] == "invoke" and item["direction"] == "sent"
+                     and item.get("transferId") and item.get("requestId") == hold["requestId"])
+    display_session = forwarded["sessionId"]
+    (first_sent, first_display), (next_sent, next_display) = upload_parts(
+        rows, "sent", display_session, forwarded["transferId"],
+    )
+    read_dispatch, read_forward = next(
+        (number, item) for number, item in rows if item["type"] == "controlTrace"
+        and item["direction"] == "sent" and item["operation"] == "invoke"
+        and item["sessionId"] == display_session and item.get("requestId") == read["requestId"]
+    )
+    read_received = next(
+        number for number, item in rows if item["type"] == "controlTrace"
+        and item["direction"] == "received" and item["operation"] == "result"
+        and item["sessionId"] == display_session and item["exchangeId"] == read_forward["exchangeId"]
+        and item.get("requestId") == read["requestId"]
+    )
+    require(first_display["offset"] == "0" and next_display["offset"] == hold["nextOffset"]
+            and first_sent < read_dispatch < read_received < next_sent,
+            "read did not interleave between complete parts on the display socket")
     return {"type": "interleavingVerified", "transferId": transfer, "sessionId": session,
             "readRequestId": read["requestId"], "firstPartLine": first_line, "creditHeldLine": held_line,
             "readReceivedLine": dispatch_line, "readResultLine": complete_line,
-            "creditReleasedLine": released_line, "nextPartLine": next_line}
+            "creditReleasedLine": released_line, "nextPartLine": next_line,
+            "displaySessionId": display_session, "displayTransferId": forwarded["transferId"],
+            "displayFirstPartLine": first_sent, "displayReadLine": read_dispatch,
+            "displayReadResultLine": read_received, "displayNextPartLine": next_sent}
 
 
 def exercise(run, args):
@@ -49,7 +78,9 @@ def exercise(run, args):
     require(args.pdf.stat().st_size > 65536, "the PDF must span at least two upload parts")
     targets = {pane["address"]: pane for pane in panes(run.list()).values()}
     require(args.upload_address in targets and args.control_address in targets
-            and args.upload_address != args.control_address, "select two current panes")
+            and args.upload_address != args.control_address
+            and targets[args.upload_address]["owner"] == targets[args.control_address]["owner"],
+            "select two current panes on the same installation")
     before = run.cli("reader", "read", args.control_address)
     run.prompt(f"Foreground {args.upload_address} for the PDF upload")
     trace_types = ("interleaveFault", "transferTrace", "controlTrace")
