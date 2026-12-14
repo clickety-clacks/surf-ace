@@ -239,10 +239,9 @@ final class SurfAceResizeUITests: XCTestCase {
         sketch.tap()
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10))
-        let toolbar = done.frame
-        let origin = app.coordinate(withNormalizedOffset: .zero)
-        origin.withOffset(CGVector(dx: toolbar.midX - 55, dy: toolbar.minY - 140))
-            .press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: toolbar.midX + 42, dy: toolbar.minY - 68)))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let finish = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.56))
+        start.press(forDuration: 0.15, thenDragTo: finish)
         let (_, response) = try await URLSession.shared.data(from: gate)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
         XCTAssertTrue(done.exists)
