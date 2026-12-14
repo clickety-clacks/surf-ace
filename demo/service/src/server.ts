@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { Bonjour } from 'bonjour-service';
 import WebSocket, { WebSocketServer } from 'ws';
 import { Store, type Window } from './store.js';
-import { integer, inventory, ProtocolError, string, target, wire, type Fields, type Wire } from './protocol.js';
+import { integer, inventory, object, ProtocolError, string, target, wire, type Fields, type Wire } from './protocol.js';
 
 type Session = {
   socket: WebSocket;
@@ -239,10 +239,13 @@ function result(display: Session, message: Wire): void {
 
 async function receive(session: Session, data: string): Promise<void> {
   let message: Wire;
+  let id: string | undefined;
   try {
-    message = wire(JSON.parse(data));
+    const fields = object(JSON.parse(data));
+    if (typeof fields.id === 'string') id = fields.id;
+    message = wire(fields);
   } catch (error) {
-    reportError(session, undefined, error instanceof SyntaxError ? new ProtocolError('invalid_message', 'Expected JSON') : error);
+    reportError(session, id, error instanceof SyntaxError ? new ProtocolError('invalid_message', 'Expected JSON') : error);
     return;
   }
   try {

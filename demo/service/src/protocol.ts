@@ -35,8 +35,7 @@ export function integer(value: unknown): number {
   return value;
 }
 
-export function wire(value: unknown): Wire {
-  const message = object(value);
+export function wire(message: Fields): Wire {
   if (message.v !== 1) {
     throw new ProtocolError('invalid_message', 'Expected wire version 1');
   }
