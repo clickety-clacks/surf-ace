@@ -222,13 +222,16 @@ export function replaceRetiredRef(state: State, ref: string) {
   const window = state.windows.find((item) => item.ref === ref || panes(item.tree).some((pane) => pane.ref === ref));
   if (!window) return false;
   state.releases.push({ ref, assignment: null });
+  const replacePane = (pane: Pane) => {
+    pane.ref = makeRef(state);
+    for (const target of Object.values(pane.targets ?? {})) delete target.launchToken;
+  };
   if (window.ref === ref) {
     finalizeWindow(state.annotations, ref);
     window.ref = makeRef(state);
-    for (const pane of panes(window.tree)) pane.ref = makeRef(state);
+    for (const pane of panes(window.tree)) replacePane(pane);
   } else {
-    const pane = panes(window.tree).find((item) => item.ref === ref)!;
-    pane.ref = makeRef(state);
+    replacePane(panes(window.tree).find((item) => item.ref === ref)!);
   }
   return true;
 }

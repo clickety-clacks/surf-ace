@@ -14,6 +14,8 @@ A packaged launcher accepts the same runtime hint and profile argument. The
 default profile uses the platform's Surf Ace application data directory.
 Builds from an exported source tree use `SURF_ACE_BUILD_COMMIT` to provide
 the exact revision for the fleet hello.
+Set `SURF_ACE_CLIENT_DIAGNOSTIC_LOG` to append the actual running version and
+source revision to a diagnostic JSONL file at launch.
 
 The app tries the hint and saved service address before attempting Bonjour
 discovery. After enrollment, it reconnects only to that fleet ID. To move
@@ -58,7 +60,12 @@ and verifies clean-quit restoration from the same profile. Set
 executable paths to verify an in-place upgrade. Set `SURF_ACE_TEST_XDOTOOL`
 to the path of xdotool on the isolated X11 display to check keyboard input,
 resized capture geometry, hidden and restored views, a renderer crash, and
-offline mouse drawing and delivery after a relaunch. An
+offline mouse drawing and delivery after a relaunch. With a separate,
+disposable witness instance, set `SURF_ACE_TEST_PRIMARY_CONTROL` to a helper
+that accepts `stop` and `start` for the exercise's own primary database.
+Set `SURF_ACE_TEST_ROLLBACK=1` with a service that returns the accepted
+inventory revision to exercise rollback against a durably retired pane.
+An
 unprivileged virtual display that cannot start Electron's sandbox can use
 `SURF_ACE_TEST_UNSANDBOXED=1` for this test process. The packaging and
 appliance exercises separately verify their actual shipped environments.

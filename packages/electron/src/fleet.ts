@@ -15,6 +15,7 @@ type Reply = Envelope & {
   sessionId: string;
   installationId: string;
   highestRef?: string;
+  acceptedRevision?: number;
   revision: number;
   windows: WindowName[];
   released?: { ref: string }[];
@@ -47,6 +48,7 @@ class Connection {
   private outgoing = Promise.resolve();
   private pending = new Map<string, { type: string; resolve: (message: Reply) => void; reject: (error: Error) => void }>();
   published = 0;
+  blockedRevision?: number;
   publishing = false;
   binding?: PresentingSession;
   joined = false;
@@ -338,6 +340,13 @@ export class Fleet {
         this.hooks.trustBadges();
         changed = true;
       }
+      if (typeof welcome.acceptedRevision === "number" && welcome.acceptedRevision > state.revision) {
+        this.hooks.trustBadges();
+        state.revision = welcome.acceptedRevision;
+        state.names = [];
+        changeInventory(state);
+        changed = true;
+      }
       if (parked && !state.binding) {
         state.releases = parked.releases;
         delete state.parkedFleets[welcome.fleetId];
@@ -365,7 +374,8 @@ export class Fleet {
 
   changed() {
     const connection = this.connection;
-    if (!connection?.joined || connection.publishing || connection.published === this.store.state.revision) return;
+    const { revision } = this.store.state;
+    if (!connection?.joined || connection.publishing || connection.published === revision || connection.blockedRevision === revision) return;
     connection.publishing = true;
     void this.publish(connection).catch((error) => {
       if (connection.socket.readyState === WebSocket.OPEN) console.error("Fleet inventory:", String(error));
@@ -451,7 +461,12 @@ export class Fleet {
       const state = structuredClone(this.store.state);
       const accepted = error.details?.acceptedRevision;
       if ((error.code === "stale_inventory" || error.code === "invalid_inventory") &&
-          (typeof accepted !== "number" || !Number.isSafeInteger(accepted) || accepted < revision)) return false;
+          (typeof accepted !== "number" || !Number.isSafeInteger(accepted) || accepted < revision)) {
+        connection.blockedRevision = revision;
+        console.error(JSON.stringify({ type: "inventoryReconciliation", code: error.code, revision, ...connection.binding }));
+        this.hooks.status("Fleet inventory requires reconciliation · local controls available");
+        return true;
+      }
       if (typeof accepted === "number") state.revision = Math.max(state.revision, accepted);
       if (error.code === "retired_ref") {
         const ref = error.details?.ref;

@@ -385,7 +385,8 @@ try {
   await assert.rejects(stat(join(out, "interrupted.png")), { code: "ENOENT" });
   gatedPage?.end();
 
-  if (process.env.SURF_ACE_TEST_ROLLBACK === "1") {
+  const rollback = process.env.SURF_ACE_TEST_ROLLBACK;
+  if (rollback === "1" || rollback === "quarantine") {
     const before = await call("list");
     const extra = before.windows[0].panes.find((item) => item.paneId !== pane.paneId);
     assert(extra, "The rollback exercise requires the X11 proof's second pane");
@@ -397,17 +398,28 @@ try {
     await stop(desktop);
     await writeFile(statePath, snapshot);
     desktop = launch(buildB, "desktop-rollback.log");
-    const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
-    assert.equal(recovered.windows[0].windowId, first.windowId);
-    const replacement = recovered.windows[0].panes.find((item) => item.paneId !== pane.paneId);
-    assert.notEqual(replacement.paneId, extra.paneId);
-    const reboundLabel = `${first.windowLabel}${replacement.paneLabel}`;
-    assert.equal((await call("inspect", reboundLabel)).entryId, saved);
-    assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
-    const traces = (await readFile(join(out, "desktop-rollback.log"), "utf8")).split("\n").filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line)).filter((event) => event.type === "badgeTrace");
+    const rollbackTrace = async () => (await readFile(join(out, "desktop-rollback.log"), "utf8"))
+      .split("\n").filter((line) => line.startsWith("{") && line.endsWith("}")).map((line) => JSON.parse(line));
+    if (rollback === "1") {
+      const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
+      assert.equal(recovered.windows[0].windowId, first.windowId);
+      const replacement = recovered.windows[0].panes.find((item) => item.paneId !== pane.paneId);
+      assert.notEqual(replacement.paneId, extra.paneId);
+      const reboundLabel = `${first.windowLabel}${replacement.paneLabel}`;
+      assert.equal((await call("inspect", reboundLabel)).entryId, saved);
+      assert.equal((await screenshot("rollback-restored.png", ["206c9e"], reboundLabel)).entryId, saved);
+      console.log("An older installation snapshot retained its content and live assignments, and the retired ref received a fresh identity without painting its old badge.");
+    } else {
+      const blocked = await until(async () => (await rollbackTrace()).find((event) => event.type === "inventoryReconciliation"), Boolean);
+      assert.equal(blocked.code, "stale_inventory");
+      assert.equal((await call("list")).windows[0].online, false);
+      const { state } = JSON.parse(await readFile(statePath, "utf8"));
+      assert(JSON.stringify(state.windows).includes(saved));
+      assert.equal((await rollbackTrace()).filter(({ message }) => message?.type === "announce").length, 1);
+      console.log("An older snapshot stayed unnamed and kept local content when the service lacked the accepted-revision recovery detail.");
+    }
+    const traces = (await rollbackTrace()).filter((event) => event.type === "badgeTrace");
     assert(traces.every((trace) => trace.windows.every((window) => window.panes.every((item) => item.paneId !== extra.paneId))));
-    console.log("An older installation snapshot retained its content and live assignments, and the retired ref received a fresh identity without painting its old badge.");
   }
   console.log("Real service and CLI drove protected Chromium, immediate binary PDF capture, and receipt/history restoration across clean quit.");
   if (process.env.SURF_ACE_TEST_XDOTOOL) console.log("Native X11 pointer and keyboard input reached the page; resize changed actual capture geometry.");
