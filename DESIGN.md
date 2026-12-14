@@ -3,16 +3,33 @@
 Status: Design draft
 Depends on: `<spec-root>/clawline/specs/clawline-invariants.md`
 
-## Outbound display demonstration
+## Outbound display product · governing ruling
 
-Mike’s green-field ruling (i7097) and demonstration approval and fleet-wide
-identity ruling (i7100), 14 December 2026, establish a separate demonstration
-under [the outbound display specification](specs/outbound-display-demo.md).
-For that demonstration only, the linked specification takes precedence over
-all conflicting legacy requirements. It replaces the direct client
-listener, pairing, endpoint publication, client-local public IDs, CLI routing
-and compatibility requirements below. Existing releases retain their contract.
-Expansion beyond the demonstration requires Mike’s review.
+On 14 December 2026, after reviewing the outbound demonstration, Mike approved
+building the full product on that design (“Yeah, do it.” via Claude Duet).
+This extends his green-field ruling (i7097) and fleet-wide identity ruling
+(i7100). The [outbound product contract](specs/outbound-display-product.md)
+is normative and governs the new release. It supersedes the demonstration-only
+boundary and conflicting requirements below for discovery, admission, control,
+identity, naming, durability, annotation transport, compatibility and migration.
+The [demo specification](specs/outbound-display-demo.md) records the earlier
+milestone. Retain all nonconflicting product behavior, supported platforms,
+presentation, input, content, history, diagnostics and conformance requirements.
+
+For clarity, apply the following replacements throughout this document.
+
+- Phase 1 and multi-controller routing retain both committed history entries.
+  [Presentation](specs/outbound-display-product.md#presentation-input-and-annotations)
+  can be superseded before a frame becomes visible.
+- [Command recovery](specs/outbound-display-product.md#commands-transfers-and-recovery)
+  replaces §4.9's blocking receipt, pairing, capacity and new-request-ID retry
+  rules. Keep cross-platform standalone and shipped skill proof.
+- [Offline Done](specs/outbound-display-product.md#presentation-input-and-annotations)
+  replaces §4.10's direct flush and commit-event prerequisites for journal
+  publication. Keep the durable journal, deduplication and consumer semantics.
+- The [shipped CLI](specs/outbound-display-product.md#shipped-behavior-and-proof)
+  replaces the old provider and tool calls in native launch and other proof
+  requirements. Retain the real end-to-end presentation and input evidence.
 
 ## 1. Purpose and Goals
 
