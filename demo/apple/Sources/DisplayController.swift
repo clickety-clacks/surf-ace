@@ -8,6 +8,8 @@ final class DisplayController: UIViewController {
     private var paintedRevision: Int?
     private var paintSequence = 0
     private var lastTrace: Data?
+    private var tracedEnrollment: Enrollment?
+    private var tracedRevision: Int?
     private var captureJobs = Set<CommandKey>()
     private var commandPaintPending = false
     private lazy var link = FleetLink(display: self)
@@ -387,10 +389,19 @@ final class DisplayController: UIViewController {
             name.panes = window.panes.compactMap(\.name)
             return name.panes.isEmpty ? nil : name
         }()
+        if let previous = tracedEnrollment, let revision = tracedRevision, previous != state.enrollment {
+            writeBadgeTrace(enrollment: previous, revision: revision, windows: [])
+        }
+        tracedEnrollment = state.enrollment
+        tracedRevision = state.revision
+        writeBadgeTrace(enrollment: state.enrollment, revision: state.revision, windows: [traceWindow].compactMap { $0 })
+    }
+
+    private func writeBadgeTrace(enrollment: Enrollment?, revision: Int, windows: [WindowName]) {
         let fields: [String: Any] = [
-            "type": "badgeTrace", "installationId": state.enrollment?.installationId as Any? ?? NSNull(),
-            "fleetId": state.enrollment?.fleetId as Any? ?? NSNull(),
-            "revision": state.revision, "windows": (try? jsonObject([traceWindow].compactMap { $0 })) ?? [],
+            "type": "badgeTrace", "installationId": enrollment?.installationId as Any? ?? NSNull(),
+            "fleetId": enrollment?.fleetId as Any? ?? NSNull(),
+            "revision": revision, "windows": (try? jsonObject(windows)) ?? [],
         ]
         if let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys), data != lastTrace {
             lastTrace = data
@@ -464,7 +475,8 @@ final class DisplayController: UIViewController {
 
     private func windowActions() -> [UIAction] {
         var actions = state.windows.enumerated().map { index, window in
-            UIAction(title: "Window \(index + 1)", state: window.ref == selectedWindow?.ref ? .on : .off) { [weak self] _ in
+            let label = state.ownershipHeld ? nil : window.name?.windowLabel
+            return UIAction(title: "Window \(label ?? String(index + 1))", state: window.ref == selectedWindow?.ref ? .on : .off) { [weak self] _ in
                 self?.localEdit { $0.selected = window.ref }
             }
         }

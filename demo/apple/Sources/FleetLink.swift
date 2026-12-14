@@ -86,86 +86,98 @@ final class FleetLink {
     private func connect() async {
         var ceiling: Double = 1
         while !Task.isCancelled {
-            guard let display else { return }
+            guard let display, display.stateReady else { return }
             let locations = candidates
             if locations.isEmpty {
                 display.linkStatus = "Looking for fleet"
                 return
             }
-            var replacements: [(URL, Enrollment)] = []
-            var knownStoreUnavailable = false
-            var joinedThisRound = false
-            for location in locations {
-                do {
-                    if let replacement = try await session(at: location) {
-                        replacements.append((location, replacement))
-                    }
-                } catch let error as JoinRejection {
-                    knownStoreUnavailable = knownStoreUnavailable ||
-                        (error.code == "service_unavailable" && location == display.state.location)
-                    if error.code == "unknown_installation", location == display.state.location {
-                        display.holdNames(error.localizedDescription)
-                        knownStoreUnavailable = true
-                    }
-                    display.linkStatus = error.localizedDescription
-                } catch {
-                    if Task.isCancelled { return }
-                    display.linkStatus = error.localizedDescription
-                }
+            do {
+                let candidate = try await locateFleet(in: locations)
+                try Task.checkCancellation()
+                try await displaySession(at: candidate.url, fleet: candidate.fleet)
+            } catch let error as JoinRejection {
                 if Task.isCancelled { return }
-                joinedThisRound = joinedThisRound || confirmed
-                let message = display.linkStatus
-                endSocket()
-                display.linkStatus = message
-                if joinedThisRound { break }
-            }
-            // A saved fleet wins over a different advertisement. Move only after
-            // the candidates have answered or failed and a service identified itself.
-            if !joinedThisRound, !knownStoreUnavailable, let replacement = replacements.first {
-                do {
-                    try display.move(to: replacement.1, at: replacement.0)
-                    ceiling = 1
-                    continue
-                } catch {
-                    display.linkStatus = error.localizedDescription
+                if error.code == "unknown_installation" {
+                    display.holdNames(error.localizedDescription)
                 }
+                display.linkStatus = error.localizedDescription
+            } catch {
+                if Task.isCancelled { return }
+                display.linkStatus = error.localizedDescription
             }
-            if joinedThisRound { ceiling = 1 }
+            if confirmed { ceiling = 1 }
+            let message = display.linkStatus
+            endSocket()
+            display.linkStatus = message
             try? await Task.sleep(for: .seconds(Double.random(in: 0...ceiling)))
             ceiling = min(30, ceiling * 2)
         }
     }
 
-    // Returns only when the socket ends or the peer explicitly identifies a different fleet.
-    private func session(at location: URL) async throws -> Enrollment? {
-        guard let display, display.stateReady else { throw DemoError("Local display state is unavailable") }
-        let task = transport.webSocketTask(with: location)
-        task.maximumMessageSize = Int.max
-        socket = task
-        task.resume()
+    private func locateFleet(in locations: [URL]) async throws -> (url: URL, fleet: String) {
+        let savedFleet = display?.state.enrollment?.fleetId
+        let savedLocation = display?.state.location
+        var fallback: (url: URL, fleet: String)?
+        var unavailable: JoinRejection?
+        var lastError: Error = DemoError("No reachable demonstration fleet")
+        for location in locations {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let fleet = try await probe(at: location)
+                if savedFleet == nil || fleet == savedFleet { return (location, fleet) }
+                if fallback == nil { fallback = (location, fleet) }
+            } catch let error as JoinRejection where location == savedLocation && error.code == "service_unavailable" {
+                unavailable = error
+            } catch {
+                lastError = error
+            }
+        }
+        if let unavailable { throw unavailable }
+        if let fallback { return fallback }
+        throw lastError
+    }
+
+    private func probe(at location: URL) async throws -> String {
+        let task = openSocket(at: location)
+        defer {
+            task.cancel(with: .normalClosure, reason: nil)
+            if socket === task { socket = nil }
+        }
+        let helloID = UUID().uuidString
+        try await sendDirect("hello", fields: [
+            "id": helloID, "role": "agent", "controllerId": UUID().uuidString,
+        ], on: task)
+        let welcome = try await readWelcome(helloID, on: task)
+        guard let fleet = welcome.fleetId else { throw DemoError("Fleet probe returned no fleet ID") }
+        return fleet
+    }
+
+    private func displaySession(at location: URL, fleet: String) async throws {
+        guard let display else { throw CancellationError() }
+        let task = openSocket(at: location)
         display.linkStatus = "Joining fleet"
         let helloID = UUID().uuidString
         let enrollment = display.state.enrollment
+        let saved = enrollment?.fleetId == fleet ? enrollment : nil
         try await sendDirect("hello", fields: [
             "id": helloID, "role": "display",
-            "installationId": enrollment?.installationId as Any? ?? NSNull(),
-            "fleetId": enrollment?.fleetId as Any? ?? NSNull(),
+            "installationId": saved?.installationId as Any? ?? NSNull(),
+            "fleetId": saved?.fleetId as Any? ?? NSNull(),
         ], on: task)
-        let welcome = try await receive(task)
-        guard socket === task, !Task.isCancelled else { throw CancellationError() }
-        guard welcome.id == helloID else { throw DemoError("Unexpected fleet response to hello") }
-        if welcome.type == "error" {
-            throw JoinRejection(code: welcome.code, errorDescription: welcome.message ?? "Fleet rejected hello")
+        let welcome = try await readWelcome(helloID, on: task)
+        guard welcome.fleetId == fleet, let installation = welcome.installationId else {
+            throw DemoError("Fleet changed between discovery and display join")
         }
-        guard welcome.type == "welcome", let fleet = welcome.fleetId, let installation = welcome.installationId else {
-            throw DemoError("Invalid welcome from fleet")
-        }
-        let incoming = Enrollment(fleetId: fleet, installationId: installation)
-        if let enrollment, enrollment.fleetId != fleet { return incoming }
-        if let enrollment, enrollment.installationId != installation {
+        if let saved, saved.installationId != installation {
             throw DemoError("Fleet returned a different installation ID")
         }
-        try display.saveEnrollment(incoming, at: location)
+        let incoming = Enrollment(fleetId: fleet, installationId: installation)
+        if let enrollment, enrollment.fleetId != fleet {
+            try display.move(to: incoming, at: location)
+        } else {
+            try display.saveEnrollment(incoming, at: location)
+        }
         joined = true
         publish()
         while !Task.isCancelled {
@@ -174,6 +186,25 @@ final class FleetLink {
             try handle(message)
         }
         throw CancellationError()
+    }
+
+    private func openSocket(at location: URL) -> URLSessionWebSocketTask {
+        let task = transport.webSocketTask(with: location)
+        task.maximumMessageSize = Int.max
+        socket = task
+        task.resume()
+        return task
+    }
+
+    private func readWelcome(_ helloID: String, on task: URLSessionWebSocketTask) async throws -> Incoming {
+        let message = try await receive(task)
+        guard socket === task, !Task.isCancelled else { throw CancellationError() }
+        guard message.id == helloID else { throw DemoError("Unexpected fleet response to hello") }
+        if message.type == "error" {
+            throw JoinRejection(code: message.code, errorDescription: message.message ?? "Fleet rejected hello")
+        }
+        guard message.type == "welcome" else { throw DemoError("Invalid welcome from fleet") }
+        return message
     }
 
     func publish() {
