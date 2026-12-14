@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import PencilKit
 import SwiftUI
 import UIKit
@@ -2128,4 +2129,173 @@ final class SurfAceWebCanvasRenderingTests: XCTestCase {
         host.render(entry: nil, restoreViewport: nil)
         XCTAssertFalse(web.isOpaque, "idle retains its transparent presentation")
     }
+}
+
+// Incident reproduction through the production pane, using a loopback HTTP
+// fixture that sends CSP frame-ancestors 'none' and X-Frame-Options: DENY.
+@MainActor
+final class SurfAceFrameAncestorsRenderingTests: XCTestCase {
+    func testDocumentedCLIWebsitePath() async throws {
+        let fixture = try FrameAncestorsHTTPFixture()
+        let url = try await fixture.start() + "documented-cli"
+        defer { fixture.stop() }
+        let name = "SurfAceWebsiteCLI-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        let runtime = SurfAceRuntime(userDefaults: defaults,
+            locklessStateURL: directory.appendingPathComponent("state.json"),
+            configuredRegistryURL: URL(string: "ws://127.0.0.1:1/ws")!,
+            annotationClientId: name, enableFleetDiscovery: false, isolatedTestLoopback: true)
+        await runtime.start()
+        addTeardownBlock { await runtime.stop() }
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let registered = await runtime.registerSurfaceForScene(sceneKey: name)
+        let surface = try XCTUnwrap(registered)
+        let pane = try XCTUnwrap(surface.panes.first)
+        let controller = UIHostingController(rootView: SurfAceWindowView(runtime: runtime, surface: surface))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let completion = directory.appendingPathComponent("cli-result.json")
+        let ready: [String: Any] = ["endpoint": "ws://127.0.0.1:\(runtime.serverPort)/ws",
+            "surfaceId": surface.surfaceId, "paneId": pane.paneId,
+            "url": url, "completionPath": completion.path]
+        print("WEBSITE_CLI_READY " + String(decoding: try JSONSerialization.data(withJSONObject: ready), as: UTF8.self))
+        let claim = completion.appendingPathExtension("claimed")
+        for _ in 0..<30 {
+            if FileManager.default.fileExists(atPath: claim.path) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: claim.path),
+                         "Run scripts/run-website-cli-proof.py with the actual Rust CLI")
+        for _ in 0..<300 {
+            if FileManager.default.fileExists(atPath: completion.path) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let result = try Data(contentsOf: completion)
+        let report = try XCTUnwrap(try JSONSerialization.jsonObject(with: result) as? [String: Any])
+        XCTAssertEqual(report["ok"] as? Bool, true, String(decoding: result, as: UTF8.self))
+        func findWeb(_ view: UIView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            return view.subviews.lazy.compactMap { findWeb($0) }.first
+        }
+        var rendered: WKWebView?
+        for _ in 0..<100 {
+            if let web = findWeb(controller.view),
+               (try? await web.evaluateJavaScript("window.top === window && location.href === '\(url)' && document.getElementById('proof')?.textContent === 'Standard site loaded'") as? Bool) == true {
+                rendered = web; break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let web = try XCTUnwrap(rendered, "Documented CLI request must display the protected site in the actual pane")
+        let attachment = XCTAttachment(image: try await web.takeSnapshot(configuration: nil))
+        attachment.name = "documented-cli-protected-site"; attachment.lifetime = .keepAlways
+        add(attachment)
+        print("WEBSITE_CLI_VISIBLE passed=true")
+    }
+
+
+    func testTopLevelNavigationAndFramedNegativeControl() async throws {
+        let fixture = try FrameAncestorsHTTPFixture()
+        let baseURL = try await fixture.start()
+        defer { fixture.stop() }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        let host = SurfAceSurfaceHostView(frame: window.bounds)
+        controller.view.addSubview(host)
+        let web = try XCTUnwrap(host.subviews.compactMap { $0 as? WKWebView }.first)
+        for name in ["browser-url", "meta-refresh", "location-replace", "framed-negative-control"] {
+            let url = baseURL + name
+            let html: String?
+            switch name {
+            case "meta-refresh": html = "<meta http-equiv='refresh' content='0;url=\(url)'>"
+            case "location-replace": html = "<script>location.replace('\(url)')</script>"
+            case "framed-negative-control": html = "<iframe src='\(url)'></iframe>"
+            default: html = nil
+            }
+            if let html {
+                let frame = SurfAceFrame(contentId: name, revision: 1, contentType: .html,
+                    payload: .html(html: html, baseURL: url), reloadSource: nil,
+                    title: name, scrollable: true, interactive: true)
+                host.render(entry: SurfAcePaneEntry.from(frame: frame), restoreViewport: nil)
+            } else {
+                let result = await host.renderBrowserURL(entry: .browserURL(targetId: name, targetEpoch: 1, url: url))
+                XCTAssertEqual(result.status, "applied", String(describing: result.errorMessage))
+            }
+            var loaded = false
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(100))
+                loaded = (try? await web.evaluateJavaScript("document.getElementById('proof')?.textContent === 'Standard site loaded' && window.top === window && location.href === '\(url)'") as? Bool) == true
+                if loaded { break }
+                if name == "framed-negative-control", !web.isLoading { break }
+            }
+            if name == "framed-negative-control" {
+                try await Task.sleep(for: .seconds(1))
+                let blocked = try await web.evaluateJavaScript("document.querySelector('iframe').contentDocument?.getElementById('proof') == null") as? Bool
+                XCTAssertEqual(blocked, true)
+                XCTAssertFalse(loaded)
+            } else {
+                XCTAssertTrue(loaded, name)
+            }
+            let attachment = XCTAttachment(image: try await web.takeSnapshot(configuration: nil))
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            print("FRAME_ANCESTORS_PROOF \(name) loaded=\(loaded)")
+        }
+    }
+}
+
+// A real HTTP response is necessary: frame-ancestors in a meta tag does not
+// exercise the browser's response-header enforcement.
+private final class FrameAncestorsHTTPFixture: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "frame-ancestors-fixture")
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    func start() async throws -> String {
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: self.queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, error in
+                guard error == nil else { connection.cancel(); return }
+                let body = "<!doctype html><title>Unframed site</title><h1 id='proof'>Standard site loaded</h1>"
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    self.listener.stateUpdateHandler = nil
+                    continuation.resume(returning: "http://localhost:\(self.listener.port!.rawValue)/")
+                case .failed(let error):
+                    self.listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel(); listener.newConnectionHandler = nil }
 }

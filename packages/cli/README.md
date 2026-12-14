@@ -109,6 +109,14 @@ uses `{"data":"..."}`, `terminal` uses `{"lines":["..."],"scrollback":0}`,
 `markdown` uses `{"markdown":"..."}`, `video` uses a string, and `canvas`
 uses `""` or an object with optional `color` and `grid` fields.
 
+To open an existing website, use `target-apply` with `targetKind: "browser_url"`
+and `targetPayload: {"url":"https://example.com/"}`. Run `help target-apply`
+for a complete request example, including the selected pane and target identity.
+The [portable skill](../../integrations/tightbeam/skills/surf-ace/SKILL.md#open-a-website-in-a-pane)
+explains the initial target and later materialization result. This navigates the
+pane's browser directly; HTML iframe wrappers remain subject to the site's
+framing policy. Authored HTML continues to use `push`.
+
 The existing public command set is `fleet-list`, `window-describe`, `list`,
 `pane-describe`, `push`, `read`, `topology-intent`, `topology-realize`,
 `clear`, `annotations-remove`, `capture-pane`, `surface-intent`,

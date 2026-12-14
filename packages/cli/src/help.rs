@@ -607,7 +607,7 @@ fn command_spec(command: Command) -> Value {
         Command::TargetApply => (
             "direct-client",
             "client_mutation",
-            "Apply one registered target intent using its exact request, target, and epoch identities.",
+            "Open a website with a browser_url target, or apply another target intent using its request, target, and epoch identities.",
             "Correlated target.apply intent receipt; later materialization outcome is reported separately by the client.",
             vec!["missing_endpoint", "missing_product_label", "outcome_unknown", "still_pending"],
         ),
@@ -1027,6 +1027,20 @@ fn examples(command: Command) -> Value {
                 "expectedControllerInstanceId": "ctl_fixture",
                 "surfaceId": "sf_fixture",
                 "paneId": 1
+            }
+        }]),
+        Command::TargetApply => json!([{
+            "purpose": "Open a website directly in a pane. Replace the fixture surface/pane and use fresh request and target IDs for this new target. Existing target replay retains its ID and epoch. The receipt commits intent; observe the later materialization result.",
+            "input": {
+                "surfaceId": "sf_fixture", "paneId": 1,
+                "requestId": "request-new-site", "restoreReason": "initial_apply",
+                "targetId": "target-new-site", "targetEpoch": 1,
+                "targetKind": "browser_url",
+                "targetHeader": {
+                    "replaySemantics": "navigate",
+                    "requiredCapabilities": ["target.browser_url.v1"]
+                },
+                "targetPayload": {"url": "https://example.com/"}
             }
         }]),
         Command::TopologyRealize => json!([{

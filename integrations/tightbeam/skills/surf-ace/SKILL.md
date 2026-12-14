@@ -251,6 +251,32 @@ confirms the same target is offline. A healthy direct session keeps working
 while the registry reports offline. An uncertain write still reports
 `outcome_unknown` with its original request correlation.
 
+## Open a website in a pane
+
+For “show this website”, open its URL with `target-apply` and
+`targetKind: "browser_url"`. This navigates the pane's browser directly.
+An HTML iframe embeds the site inside another document and can be refused by
+the site's `frame-ancestors` or `X-Frame-Options` headers. Keep those headers
+intact and use the browser URL path. Use `push` with `html` for HTML content
+you authored, rather than as a wrapper for an existing website.
+
+Inspect `help target-apply` and select the actual surface and internal numeric
+pane ID first. For a new website target, choose fresh request and target IDs
+and start its epoch at 1. The values below are fixtures:
+
+```sh
+"$CLI" --state-root "$STATE_ROOT" --endpoint "$CLIENT_WS" \
+  --product-label "Surf Ace" target-apply --input-json \
+  '{"surfaceId":"sf_fixture","paneId":1,"requestId":"request-new-site","restoreReason":"initial_apply","targetId":"target-new-site","targetEpoch":1,"targetKind":"browser_url","targetHeader":{"replaySemantics":"navigate","requiredCapabilities":["target.browser_url.v1"]},"targetPayload":{"url":"https://example.com/"}}'
+```
+
+This is a direct client target intent; it does not require a separate
+`target-register` call. Replaying an existing target keeps its target ID and
+epoch. An `intent_committed` receipt confirms that the request was saved,
+not that the site loaded. The later correlated `event.target_apply_result`
+and surface `target_result` report materialization. A subsequent client
+invocation reconciles that result; a pane capture can verify the visible page.
+
 Example markdown push:
 
 ```sh
