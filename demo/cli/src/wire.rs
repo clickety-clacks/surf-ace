@@ -181,7 +181,6 @@ pub fn locate(
         .chain(saved_urls.iter().copied())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let wait_for_discovery = hint.is_none();
     let mut seen = HashSet::new();
     let mut replacement = None;
     let mut last_error = failure(
@@ -189,6 +188,7 @@ pub fn locate(
         "No demo fleet service was discovered",
     );
     let mut discovery = None;
+    let mut search_started = false;
     loop {
         for url in urls.drain(..) {
             if !seen.insert(url.clone()) {
@@ -218,29 +218,34 @@ pub fn locate(
             (daemon, events)
         });
         if let Some(events) = receiver {
-            let first = if wait_for_discovery && replacement.is_none() {
-                events.recv().ok()
-            } else {
-                events.try_recv().ok()
-            };
-            for event in first
-                .into_iter()
-                .chain(std::iter::from_fn(|| events.try_recv().ok()))
-            {
-                if let ServiceEvent::ServiceResolved(service) = event {
-                    for address in service.get_addresses() {
-                        let authority = if address.to_string().contains(':') {
-                            format!("[{address}]:{}", service.get_port())
-                        } else {
-                            format!("{address}:{}", service.get_port())
-                        };
-                        urls.push(format!("ws://{authority}/ws"));
+            for event in events.iter() {
+                match event {
+                    ServiceEvent::SearchStarted(_) => {
+                        // mdns-sd emits this for the initial query and again on
+                        // retransmission. The latter ends our first browse round.
+                        if search_started {
+                            break;
+                        }
+                        search_started = true;
                     }
+                    ServiceEvent::ServiceResolved(service) => {
+                        for address in service.get_addresses() {
+                            let authority = if address.to_string().contains(':') {
+                                format!("[{address}]:{}", service.get_port())
+                            } else {
+                                format!("{address}:{}", service.get_port())
+                            };
+                            urls.push(format!("ws://{authority}/ws"));
+                        }
+                        if !urls.is_empty() {
+                            break;
+                        }
+                    }
+                    ServiceEvent::SearchStopped(_) => break,
+                    _ => {}
                 }
             }
-            if !urls.is_empty()
-                || (wait_for_discovery && replacement.is_none() && !events.is_disconnected())
-            {
+            if !urls.is_empty() {
                 continue;
             }
         }
