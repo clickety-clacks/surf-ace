@@ -406,7 +406,7 @@ final class DisplayController: UIViewController {
             recordViewer(entry, outcome: outcome, message: message)
             runCaptures()
         }
-        viewer.editMenu = { [weak self] in self?.paneMenu(ref) ?? UIMenu() }
+        viewer.editMenu = { [weak self] in self?.paneMenu(ref) ?? UIMenu(children: []) }
         return viewer
     }
 
@@ -480,7 +480,7 @@ final class DisplayController: UIViewController {
 
     private func paneMenu(_ ref: String) -> UIMenu {
         guard let window = state.windows.firstIndex(where: { $0.panes.contains { $0.ref == ref } }),
-              let pane = state.windows[window].panes.firstIndex(where: { $0.ref == ref }) else { return UIMenu() }
+              let pane = state.windows[window].panes.firstIndex(where: { $0.ref == ref }) else { return UIMenu(children: []) }
         let current = state.windows[window].panes[pane]
         return UIMenu(children: [
             UIAction(title: "Open URL") { [weak self] _ in self?.openURL(in: ref) },
