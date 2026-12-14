@@ -2789,7 +2789,9 @@
       },
       "required": [
         "windowRef",
-        "windowAssignment"
+        "windowAssignment",
+        "paneRef",
+        "paneAssignment"
       ],
       "additionalProperties": false
     },
@@ -2944,7 +2946,7 @@
               "minLength": 1
             },
             "source": {
-              "$ref": "#/$defs/ProducerSource"
+              "$ref": "#/$defs/ProducerWindowSource"
             },
             "kind": {
               "const": "source_gap"
@@ -3895,6 +3897,30 @@
           "$ref": "#/$defs/DisplayWelcome"
         }
       ]
+    },
+    "ProducerWindowSource": {
+      "type": "object",
+      "properties": {
+        "windowRef": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "windowAssignment": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SavedAssignment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "windowRef",
+        "windowAssignment"
+      ],
+      "additionalProperties": false
     }
   }
 }

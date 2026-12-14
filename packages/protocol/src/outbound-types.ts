@@ -611,8 +611,8 @@ export type JournalFrame = {
 export type ProducerSource = {
   windowRef: string;
   windowAssignment: SavedAssignment | null;
-  paneRef?: string;
-  paneAssignment?: SavedAssignment | null;
+  paneRef: string;
+  paneAssignment: SavedAssignment | null;
 };
 
 export type JournalSource = {
@@ -644,7 +644,7 @@ export type ProducerRecord = {
   sourceEpoch: string;
   sourceSequence: string;
   sourceEventId: string;
-  source: ProducerSource;
+  source: ProducerWindowSource;
   kind: "source_gap";
   lostFromSequence: string;
   lostThroughSequence: string;
@@ -861,5 +861,10 @@ export type DisplayWelcome = {
 };
 
 export type Welcome = AgentWelcome | DisplayWelcome;
+
+export type ProducerWindowSource = {
+  windowRef: string;
+  windowAssignment: SavedAssignment | null;
+};
 
 export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired;
