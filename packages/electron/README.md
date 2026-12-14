@@ -65,7 +65,7 @@ disposable witness instance, set `SURF_ACE_TEST_PRIMARY_CONTROL` to a helper
 that accepts `stop` and `start` for the exercise's own primary database.
 Set `SURF_ACE_TEST_ROLLBACK=1` with a service that returns the accepted
 inventory revision to exercise rollback against a durably retired pane.
-An
-unprivileged virtual display that cannot start Electron's sandbox can use
+Set it to `quarantine` when checking a service without that recovery detail.
+An unprivileged virtual display that cannot start Electron's sandbox can use
 `SURF_ACE_TEST_UNSANDBOXED=1` for this test process. The packaging and
 appliance exercises separately verify their actual shipped environments.

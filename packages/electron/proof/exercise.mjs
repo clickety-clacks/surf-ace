@@ -398,7 +398,10 @@ try {
     await stop(desktop);
     await writeFile(statePath, snapshot);
     desktop = launch(buildB, "desktop-rollback.log");
-    const rollbackTrace = async () => (await readFile(join(out, "desktop-rollback.log"), "utf8"))
+    const rollbackTrace = async () => (await readFile(join(out, "desktop-rollback.log"), "utf8").catch((error) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    }))
       .split("\n").filter((line) => line.startsWith("{") && line.endsWith("}")).map((line) => JSON.parse(line));
     if (rollback === "1") {
       const recovered = await until(() => call("list"), (value) => value.windows?.[0]?.online && value.windows[0].panes.length === 2);
