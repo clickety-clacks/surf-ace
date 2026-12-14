@@ -82,7 +82,14 @@ with its identity and geometry, or report the specific failure.
 
 ## Demonstration evidence
 
-Exercise an iPad and multiple desktops through the public CLI. Join and
+Mike’s i7107 decision on 14 December 2026 selects the Electron desktop app
+and the iPad simulator for this demonstration. Use multiple independent
+Electron instances alongside the running iPad app in Simulator. No physical
+iPad, signing or TestFlight is part of the demonstration. Pencil input,
+physical rotation and real Wi-Fi switching belong to the full hardware build.
+All other evidence requirements apply to this demonstration.
+
+Exercise these displays through the public CLI. Join and
 create windows and panes concurrently, including identical local counters
 and offline work. List and capture before pushing. Check every assignment,
 directory revision and displayed badge transition against actual screen
