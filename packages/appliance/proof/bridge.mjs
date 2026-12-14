@@ -109,13 +109,18 @@ assert.notEqual(recovered.host_incarnation, next.host_incarnation);
 assert.equal(recovered.window_incarnation, next.window_incarnation);
 const token = "proof-native-launch";
 const { surfaceId, surfaceEpoch } = b.materialization.focus;
+const nativePane = {
+  id: "8", content_id: "fixture-native-entry", binding_id: token, revision: 2,
+  geometry: { ...viewport, coordinateSpace: "compositor_logical", paneInstanceId: "8",
+    topologyEpoch: 1, surfaceEpoch, geometryRevision: 2 },
+};
 const native = {
   ...b, revision: 2, selected: null,
-  panes: [{ paneRef: "8", entryId: "fixture-native-entry", viewport, nativeBinding: token }],
+  panes: [{ paneRef: nativePane.id, entryId: nativePane.content_id, viewport, nativeBinding: token }],
   materialization: {
     ...b.materialization,
     focus: { ...b.materialization.focus, geometryRevision: 2 },
-    panes: [],
+    panes: [nativePane],
   },
 };
 await replacement.applyPresentation(native);
@@ -124,9 +129,7 @@ const requested = await replacement.setNativeTarget({
   launch: {
     ...native.materialization,
     panes: [{
-      id: "8", content_id: native.panes[0].entryId, revision: 2, target: "native_app",
-      geometry: { ...viewport, coordinateSpace: "compositor_logical", paneInstanceId: "8",
-        topologyEpoch: 1, surfaceEpoch, geometryRevision: 2 },
+      ...nativePane, target: "native_app",
       nativeApp: { appId: windowPath, args: ["proof-native", "accessory"], launchMode: "new_instance" },
       windowGroup: {
         launchIdentity: { launchToken: token, paneId: "8", paneInstanceId: "8", surfaceId },
