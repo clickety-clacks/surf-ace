@@ -225,19 +225,46 @@ def main():
                   lambda: status()["runtime"].get("active_focus_target") == "main_app")
             _, unfocused = capture("unfocused", 1, observed, "main_app", "renderer")
             assert ORANGE not in palette(unfocused)
+            resized_left = rect(left["x"], left["y"], left["width"] - 20, left["height"])
+            resized_right = rect(resized_left["width"], right["y"], right["width"] + 20, right["height"])
+            resized = layout_for(observed, 2, dict(generation, geometry_revision=2),
+                                 dict(native=resized_left, renderer=resized_right), overlays)
+            reply = applied(request("pane_presentation.set", request=resized))
+            assert reply["pane_presentation"] == resized
+            assert reply["status"]["overlay_regions"]["activeRevision"] == 2
+            stale = request("capture_presentation_pane", pane_id="renderer", output_path=str(scratch / "stale.png"),
+                            presentation=dict(window_id="proof-window", surface_epoch="proof-instance",
+                                              host_incarnation=observed["host_incarnation"],
+                                              request_revision=1, focus="main_app"))
+            assert not stale["ok"] and not (scratch / "stale.png").exists()
+            geometry, resized_image = capture("resized", 2, observed, "main_app", "renderer")
+            assert geometry["logicalRect"] == resized_right and BLUE in palette(resized_image)
+            assert geometry["physicalPixelRect"]["width"] == round(resized_right["width"] * scale)
+            restored_layout = layout_for(observed, 3, dict(generation, geometry_revision=3), tiles, overlays)
+            applied(request("pane_presentation.set", request=restored_layout))
             click(left["width"] / 2, left["height"] / 2, "click", "1")
             until("native pane did not regain focus", lambda: status()["runtime"].get("active_focus_target") == focus)
-            restored = next(member for member in group_ready()["members"] if member["role"] != "primary")
-            assert restored["id"] == accessory["id"] and restored["bounds"] == bounds
+            def restored_accessory():
+                return next((member for member in group_ready()["members"]
+                             if member["id"] == accessory["id"] and member["bounds"] == bounds), None)
+
+            until("client did not restore the surviving accessory bounds", restored_accessory)
             click(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2, "mousedown", "1")
             until("accessory did not receive the held press", lambda: "accessory pressed" in native_log.read_text())
             host_pane = next(pane for pane in status()["panes"] if pane["id"] == "native")
             os.kill(host_pane["external_native_state"]["pid"], signal.SIGTERM)
             until("native owner loss did not cancel held grab", lambda:
                   "grab canceled=true" in (status()["runtime"].get("last_diagnostic") or ""))
+            (scratch / "owner-loss.txt").write_text(status()["runtime"]["last_diagnostic"] + "\n")
+            previous = main_log.read_text().splitlines()
             subprocess.run(["xdotool", "mouseup", "1"], check=True)
             click(right["x"] + right["width"] / 2, right["height"] / 2, "click", "1")
-            until("ordinary input did not return to Surf Ace", lambda: "primary pressed" in main_log.read_text())
+            new_press = "primary pressed 272"
+            new_release = "primary released 272"
+            for result in (new_press, new_release):
+                until("ordinary click did not reach Surf Ace after owner loss",
+                      lambda: result in main_log.read_text().splitlines()[len(previous):])
+            assert main_log.read_text().splitlines()[len(previous):] == [new_press, new_release]
             stop(compositor)
             compositor = launch()
             restart = until("new compositor did not bind the main host", host)
