@@ -48,8 +48,8 @@ xcodebuild build-for-testing -project SurfAceDemo.xcodeproj -scheme SurfAceDemo 
   -destination 'generic/platform=iOS Simulator' -derivedDataPath ./DerivedData \
   CODE_SIGNING_ALLOWED=NO
 
-test_runs=("$PWD"/DerivedData/Build/Products/SurfAceDemo_iphonesimulator*.xctestrun)
-./UITests/run-ui-test.sh "${test_runs[0]}" "$SIMULATOR_ID" select a
+./UITests/run-ui-test.sh "$PWD"/DerivedData/Build/Products/SurfAceDemo_iphonesimulator*.xctestrun \
+  "$SIMULATOR_ID" select a
 ```
 
 After this command succeeds, capture the corresponding pane through the demo CLI.
