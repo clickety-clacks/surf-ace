@@ -1,0 +1,81 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        000000000000000000000001 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+        000000000000000000000002 /* DisplayController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayController.swift; sourceTree = "<group>"; };
+        000000000000000000000003 /* DisplayState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayState.swift; sourceTree = "<group>"; };
+        000000000000000000000004 /* FleetLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FleetLink.swift; sourceTree = "<group>"; };
+        000000000000000000000005 /* PaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaneView.swift; sourceTree = "<group>"; };
+        000000000000000000000006 /* Wire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
+        000000000000000000000015 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000001; };
+        000000000000000000000016 /* DisplayController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000002; };
+        000000000000000000000017 /* DisplayState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000003; };
+        000000000000000000000018 /* FleetLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000004; };
+        000000000000000000000019 /* PaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000005; };
+        00000000000000000000001A /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000006; };
+
+        AA0000000000000000000001 = {isa = PBXGroup; children = (AA0000000000000000000002, AA0000000000000000000003, AA0000000000000000000004); sourceTree = "<group>"; };
+        AA0000000000000000000002 = {isa = PBXGroup; path = Sources; sourceTree = "<group>"; children = (000000000000000000000001, 000000000000000000000002, 000000000000000000000003, 000000000000000000000004, 000000000000000000000005, 000000000000000000000006); };
+        AA0000000000000000000003 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (AA0000000000000000000005); };
+        AA0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+        AA0000000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SurfAceDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+
+        AA0000000000000000000006 = {
+            isa = PBXProject;
+            buildConfigurationList = AA0000000000000000000007;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            mainGroup = AA0000000000000000000001;
+            productRefGroup = AA0000000000000000000003;
+            targets = (AA0000000000000000000008);
+        };
+        AA0000000000000000000008 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = AA0000000000000000000009;
+            buildPhases = (AA000000000000000000000A);
+            name = SurfAceDemo;
+            productName = SurfAceDemo;
+            productReference = AA0000000000000000000005;
+            productType = "com.apple.product-type.application";
+        };
+        AA000000000000000000000A = {isa = PBXSourcesBuildPhase; files = (000000000000000000000015, 000000000000000000000016, 000000000000000000000017, 000000000000000000000018, 000000000000000000000019, 00000000000000000000001A); };
+        AA0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (AA000000000000000000000B, AA000000000000000000000C); defaultConfigurationName = Release; };
+        AA0000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (AA000000000000000000000D, AA000000000000000000000E); defaultConfigurationName = Release; };
+        AA000000000000000000000B = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; };
+        AA000000000000000000000C = {isa = XCBuildConfiguration; name = Release; buildSettings = {}; };
+        AA000000000000000000000D = {
+            isa = XCBuildConfiguration;
+            name = Debug;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                INFOPLIST_FILE = Info.plist;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = com.clicketyclacks.surfacedemo.outbound;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = 2;
+            };
+        };
+        AA000000000000000000000E = {
+            isa = XCBuildConfiguration;
+            name = Release;
+            buildSettings = {
+                CODE_SIGN_STYLE = Automatic;
+                INFOPLIST_FILE = Info.plist;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                PRODUCT_BUNDLE_IDENTIFIER = com.clicketyclacks.surfacedemo.outbound;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SDKROOT = iphoneos;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                SWIFT_VERSION = 5.0;
+                TARGETED_DEVICE_FAMILY = 2;
+            };
+        };
+    };
+    rootObject = AA0000000000000000000006;
+}
