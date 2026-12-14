@@ -179,14 +179,17 @@ final class SurfAceResizeUITests: XCTestCase {
     func testOutboundChooseFleetWithConfirmation() throws {
         let destination = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_FLEET"])
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
-        app.launch()
+        if app.state == .notRunning { app.launch() } else { app.activate() }
         let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
-        if restoreToolbar.exists { restoreToolbar.tap() }
-        let settings = app.buttons["surf-ace-registry-settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
-        settings.tap()
+        if restoreToolbar.exists && restoreToolbar.isHittable { restoreToolbar.tap() }
+        let settings = app.buttons.matching(identifier: "surf-ace-registry-settings")
+        XCTAssertTrue(settings.firstMatch.waitForExistence(timeout: 15))
         let field = app.textFields["surf-ace-registry-url-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        for button in settings.allElementsBoundByIndex.reversed() where button.isHittable {
+            button.tap()
+            if field.waitForExistence(timeout: 3) { break }
+        }
+        guard field.exists else { return XCTFail("Registry settings did not open in the active window") }
         let clear = app.buttons["Clear saved URL"]
         if clear.isEnabled { clear.tap() }
         field.tap()
