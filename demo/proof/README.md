@@ -77,37 +77,50 @@ navigation, resize, cover and rotation checks after that sequence.
 
 ## Check a service interruption during a real command
 
-Use an isolated service launcher executable that starts the service in the
-foreground, with the same URL and PostgreSQL store before and after restart.
-The runner owns this process group. Provide the service's documented demo
-fault settings and the exact JSON event that identifies a blocking point.
-The launcher must respect those settings as received from its environment.
-Arm the fault for the next **show** so the preceding inspect can finish.
-The blocking event must be emitted from the fault boundary, not inferred
-from a timer or printed by the launcher.
+Build the adjacent demonstration service with
+`npm --prefix demo/service ci` and `npm --prefix demo/service run build`.
+Use a disposable PostgreSQL database for these runs. Stop any earlier
+service on the selected test port. Keep the fixture origin running and
+the displays configured to reconnect to the test service URL. The
+runner starts and stops its own service process and takes the port from
+`--service` so both starts use the same address. Set `HOST` to the test
+bind address. Loopback works when all displays are local.
+
+Use the current full address of the pane under test. On a fresh fleet
+with one test display and one pane, that address is `a1`. Start the
+driver before launching displays for a fresh run. With a populated test
+store, the displays can reconnect to their prior addresses.
 
 ```sh
-python3 "$proof/restart.py" \
-  --cli "$PWD/demo/cli/target/debug/surf-ace" \
-  --service "$test_service_url" --site "$test_fixture_origin" \
-  --address "$live_full_address" --launch "$isolated_service_launcher" \
-  --gate-env "$service_fault_setting" --gate "$blocking_event_json" \
-  --expect committed --evidence "$run/after-commit" --review-screens
+export DATABASE_URL="$restart_test_database_url"
+export HOST=127.0.0.1
+# test_service_url includes the chosen test port, such as ws://127.0.0.1:18787/ws
+for boundary in before-dispatch after-receipt; do
+  python3 "$proof/restart.py" \
+    --cli "$PWD/demo/cli/target/debug/surf-ace" \
+    --service "$test_service_url" --site "$test_fixture_origin" \
+    --address a1 --boundary "$boundary" \
+    --evidence "$run/$boundary" --review-screens || break
+done
 ```
 
-For `committed`, use the service boundary after it receives the original
-display's durable receipt and before returning it to the CLI. For
-`not_committed`, use the boundary before dispatch to the display, choose
-a fresh evidence directory and change `--expect` accordingly. A log
-event without a blocking gate cannot make either exercise deterministic.
-The runner kills the service after observing the gate, requires the CLI's
-unknown receipt and original request ID, restarts against the same
-database, waits for restored routing and reconciles through the same
-agent's `status`. It checks unchanged assignments and either exactly
-one edit or an unchanged history. Test local content and input during
-the stopped-service checkpoint without editing the target's history.
-Retain a service trace covering the initial allocation and the restart in
-causal order, even if the fault run begins with a populated database.
+The test launcher runs the built service and holds exactly one outgoing
+WebSocket message for the runner's unique show URL. At `before-dispatch`
+it holds the invoke before the display can receive it. At `after-receipt`
+it holds the display's matching commit result before the CLI can receive
+it. The runner observes a `restartFault` event, kills the service,
+checks the CLI's unknown receipt and restarts the ordinary service on
+the same database without arming the fault. It waits for restored
+routing and calls `status` with the original request ID and agent state.
+
+The before-dispatch run must reconcile as `not_committed` with unchanged
+history. The after-receipt run must match the observed receipt's exact
+entry ID with one durable edit. Asking for status again must leave that
+history unchanged. At the stopped-service checkpoint use the page's
+interaction button or other local input that preserves the saved history.
+Keep the recording running over the interruption. Retain a service trace
+covering the initial allocation and the restart in order, including any
+earlier traces if the fault run begins with a populated database.
 
 ## Replay allocation and reuse through the service
 
