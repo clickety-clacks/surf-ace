@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [sourcePath, socketPath, output] = process.argv.slice(2);
+const [sourcePath, socketPath, output, windowPath] = process.argv.slice(2);
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL?.includes("/packages/electron/src/") &&
@@ -54,12 +54,13 @@ function observe(bridge, wanted) {
   });
 }
 
-async function capture(bridge, windowRef, entryId, file) {
+async function capture(bridge, windowRef, entryId, file, revision = 1, nativeToken) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const frame = await bridge.capture({ windowRef, paneRef: "8", entryId, presentationRevision: 1 });
+    const frame = await bridge.capture({ windowRef, paneRef: "8", entryId, presentationRevision: revision });
     if (frame.ok) {
       assert.equal(frame.geometry.presentedEntry.entry_id, entryId);
-      assert.equal(frame.geometry.rendererFrameId, entryId + "-frame");
+      if (nativeToken) assert.equal(frame.geometry.nativeLaunchToken, nativeToken);
+      else assert.equal(frame.geometry.rendererFrameId, entryId + "-frame");
       assert.equal(frame.geometry.rotation, 0);
       assert.ok(frame.geometry.outputId);
       await writeFile(join(output, file), frame.png);
@@ -106,5 +107,48 @@ await observe(replacement, state => state.phase === "applied");
 const recovered = await capture(replacement, b.windowRef, b.panes[0].entryId, "route-b-after-restart.png");
 assert.notEqual(recovered.host_incarnation, next.host_incarnation);
 assert.equal(recovered.window_incarnation, next.window_incarnation);
+const token = "proof-native-launch";
+const { surfaceId, surfaceEpoch } = b.materialization.focus;
+const native = {
+  ...b, revision: 2, selected: null,
+  panes: [{ paneRef: "8", entryId: "fixture-native-entry", viewport, nativeBinding: token }],
+  materialization: {
+    ...b.materialization,
+    focus: { ...b.materialization.focus, geometryRevision: 2 },
+    panes: [],
+  },
+};
+await replacement.applyPresentation(native);
+const requested = await replacement.setNativeTarget({
+  operationId: token,
+  launch: {
+    ...native.materialization,
+    panes: [{
+      id: "8", content_id: native.panes[0].entryId, revision: 2, target: "native_app",
+      geometry: { ...viewport, coordinateSpace: "compositor_logical", paneInstanceId: "8",
+        topologyEpoch: 1, surfaceEpoch, geometryRevision: 2 },
+      nativeApp: { appId: windowPath, args: ["proof-native"], launchMode: "new_instance" },
+      windowGroup: {
+        launchIdentity: { launchToken: token, paneId: "8", paneInstanceId: "8", surfaceId },
+        policy: {
+          accessoryVisibility: "focused_pane_only", clipToPane: false, constrainToPane: false,
+          denyForeignToplevels: true, primaryVisibility: "always", sameLaunchSecondaryToplevels: "accept",
+        },
+      },
+    }],
+  },
+});
+assert.equal(requested.phase, "pending", requested.message);
+await observe(replacement, state => state.phase === "applied" && state.nativeGroups.some(
+  group => group.launchToken === token && group.primaryWindowId != null,
+));
+await capture(replacement, native.windowRef, native.panes[0].entryId, "native-composed.png", 2, token);
+await assert.rejects(replacement.releaseNativeTarget(surfaceId, "8", "future-token"), /superseded/);
+await replacement.releaseNativeTarget(surfaceId, "8", token);
+await replacement.releaseNativeTarget(surfaceId, "8", token);
+await replacement.applyPresentation({
+  ...b, revision: 3, materialization: { ...b.materialization, focus: { ...b.materialization.focus, geometryRevision: 3 } },
+});
+await capture(replacement, b.windowRef, b.panes[0].entryId, "native-detached.png", 3);
 clearInterval(alive);
 replacement.dispose();

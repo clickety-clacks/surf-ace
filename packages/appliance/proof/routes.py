@@ -51,7 +51,7 @@ def main():
     with (scratch / "compositor.log").open("wb") as log:
         process = compositor(log)
         node = subprocess.Popen(["node", "--experimental-transform-types", str(script), str(bridge),
-                                 str(socket), str(scratch)],
+                                 str(socket), str(scratch), str(options.window.resolve())],
                                 env=env, stdout=log, stderr=log, start_new_session=True)
         def rpc(kind, **body):
             with unix_socket.socket(unix_socket.AF_UNIX, unix_socket.SOCK_STREAM) as link:
@@ -93,9 +93,9 @@ def main():
             process = compositor(log)
             activate("b-after-restart", "second")
             assert node.wait(timeout=25) == 0
-            for file in ("route-a.png", "route-a-return.png"):
+            for file in ("route-a.png", "route-a-return.png", "native-composed.png"):
                 assert BLUE in palette(scratch / file)
-            for file in ("route-b.png", "route-b-after-dispose.png", "route-b-after-restart.png"):
+            for file in ("route-b.png", "route-b-after-dispose.png", "route-b-after-restart.png", "native-detached.png"):
                 assert GREEN in palette(scratch / file)
         except Exception:
             print((scratch / "compositor.log").read_text(errors="replace"), flush=True)
