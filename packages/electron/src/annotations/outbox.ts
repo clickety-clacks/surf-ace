@@ -161,16 +161,17 @@ export function reconcileAssignments(state: AnnotationOutboxState, outcomes: Rea
   }
 }
 
-/** Record matching durable release evidence. Undefined means unresolved; null means retired without a known assignment. */
+/** Resolve released attribution and retain history still used by live local windows. */
 export function reconcileReleases(
   state: AnnotationOutboxState, fleetId: string, releasedRefs: ReadonlyArray<string>,
+  retainedWindowRefs?: ReadonlySet<string>,
 ): void {
   const released = new Set(releasedRefs);
   for (const window of state.windows) {
     if (window.fleetId !== fleetId) continue;
     const windowClosed = released.has(window.windowRef);
     if (windowClosed) {
-      window.finalized = true;
+      if (!retainedWindowRefs?.has(window.windowRef)) window.finalized = true;
       if (window.windowAssignment === undefined) window.windowAssignment = null;
     }
     for (const pending of window.pending) {
@@ -180,11 +181,12 @@ export function reconcileReleases(
       }
     }
   }
-  removeDrainedWindows(state);
+  removeDrainedWindows(state, fleetId);
 }
 
-function removeDrainedWindows(state: AnnotationOutboxState): void {
-  state.windows = state.windows.filter(window => !window.finalized || window.pending.length || window.trailingGap);
+function removeDrainedWindows(state: AnnotationOutboxState, fleetId?: string): void {
+  state.windows = state.windows.filter(window => (fleetId !== undefined && window.fleetId !== fleetId) ||
+    !window.finalized || window.pending.length || window.trailingGap);
 }
 
 /** A local final close stops new records but leaves any queued work in its original fleet. */
