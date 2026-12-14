@@ -13,7 +13,7 @@ runs:
         set -euo pipefail
         sudo apt-get update
         sudo apt-get install --yes --no-install-recommends \
-          iproute2 postgresql-16 postgresql-client-16 tar unzip xauth xdotool xvfb
+          iproute2 libpq-dev postgresql-16 postgresql-client-16 tar unzip xauth xvfb
         echo "/usr/lib/postgresql/${POSTGRES_VERSION}/bin" >> "$GITHUB_PATH"
     - name: Run packaged service, CLI and Linux display acceptance
       shell: bash

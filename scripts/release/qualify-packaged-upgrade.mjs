@@ -114,14 +114,17 @@ async function cliJson(context, args) {
   return record.result ?? record;
 }
 
-async function waitForDisplay(context, desktop) {
+async function waitForDisplays(context) {
   const waiting = (async () => {
     while (!context.finished) {
       const directory = await cliJson(context, ["list"]);
-      if (directory.windows.some(({ online, panes }) => online && panes.length)) {
-        const identity = await verifyClientAppVersion(context.diagnosticLog, context.version);
-        await writeCanonicalJson(evidence(`${context.phase}-app-identity.json`), identity);
-        await recordDisplayProcesses(desktop.pid, context.phase);
+      const online = directory.windows.filter(({ online, panes }) => online && panes.length);
+      if (new Set(online.map(({ installationId }) => installationId)).size === desktops.length) {
+        for (const desktop of desktops) {
+          const identity = await verifyClientAppVersion(desktop.diagnosticLog, context.version);
+          await writeCanonicalJson(evidence(`${desktop.label}-app-identity.json`), identity);
+          await recordDisplayProcesses(desktop.pid, desktop.label);
+        }
         return directory;
       }
       await delay(200);
@@ -129,9 +132,9 @@ async function waitForDisplay(context, desktop) {
   })();
   return Promise.race([
     waiting,
-    desktop.exited.then((status) => {
-      throw new Error(`desktop exited before joining: ${JSON.stringify(status)}`);
-    }),
+    ...desktops.map((desktop) => desktop.exited.then((status) => {
+      throw new Error(`desktop ${desktop.label} exited before joining: ${JSON.stringify(status)}`);
+    })),
   ]);
 }
 
@@ -199,7 +202,7 @@ async function snapshot(context, directory) {
 }
 
 const args = parseArgs(process.argv.slice(2), ["first-manifest", "first-commit", "evidence-dir"], [
-  "second-manifest", "second-commit", "scenario", "server-manifest",
+  "second-manifest", "second-commit", "scenario", "server-manifest", "annotation-checkpoints",
 ]);
 const mac = process.platform === "darwin";
 assert.ok(mac || process.platform === "linux", "qualification requires Linux or macOS");
@@ -214,7 +217,7 @@ assert.ok(process.env.DATABASE_URL && process.env.WITNESS_DATABASE_URL, "require
 assert.notEqual(process.env.DATABASE_URL, process.env.WITNESS_DATABASE_URL);
 
 async function readUpgradeCandidate() {
-  assert.ok(args["second-commit"] && args.scenario, "upgrade requires a second commit and the shared scenario");
+  assert.ok(args["second-commit"], "upgrade requires a second commit");
   const candidate = await readCandidate(path.resolve(args["second-manifest"]), args["second-commit"]);
   assert.notEqual(first.commit, candidate.commit, "requires two different new source commits");
   assert.ok(process.env.SURF_ACE_FRESH_DATABASE_URL && process.env.SURF_ACE_FRESH_WITNESS_DATABASE_URL,
@@ -234,31 +237,21 @@ const state = path.join(scratch, "state");
 const freshState = path.join(scratch, "fresh-state");
 let ownsApp = false;
 let service;
-let desktop;
+let desktops = [];
 let context;
 
-async function stopDesktop() {
-  if (!desktop) return;
+async function stopDesktops(requireClean = false) {
   if (context) context.finished = true;
-  const process = desktop;
-  desktop = undefined;
-  const status = await process.stop();
-  await writeCanonicalJson(evidence(`${context.phase}-desktop-exit.json`), status);
-  assert.ok(status.code === 0 || status.signal === "SIGTERM", JSON.stringify(status));
-}
-
-async function quitDesktop() {
-  if (mac) {
-    await run("osascript", ["-e", 'tell application "/Applications/Surf Ace.app" to quit']);
-  } else {
-    const windows = await capture("xdotool", ["search", "--onlyvisible", "--pid", String(desktop.pid)]);
-    await run("xdotool", ["windowfocus", "--sync", windows.split("\n")[0], "key", "ctrl+q"]);
+  const stopping = desktops;
+  desktops = [];
+  const results = await Promise.all(stopping.map(async (desktop) => ({
+    label: desktop.label,
+    status: await desktop.stop(),
+  })));
+  for (const { label, status } of results) {
+    await writeCanonicalJson(evidence(`${label}-desktop-exit.json`), status);
+    if (requireClean) assert.deepEqual(status, { code: 0, signal: null }, "app must quit cleanly");
   }
-  const status = await desktop.exited;
-  desktop = undefined;
-  context.finished = true;
-  await writeCanonicalJson(evidence(`${context.phase}-desktop-exit.json`), status);
-  assert.deepEqual(status, { code: 0, signal: null }, "app must quit cleanly");
 }
 
 async function stopService() {
@@ -282,25 +275,28 @@ async function install(packages) {
   else await fs.cp(packages.app, app, { recursive: true });
 }
 
-async function launchDesktop(packages, home, phase, url) {
-  await fs.mkdir(home, { recursive: true });
-  const diagnosticLog = evidence(`${phase}-app-diagnostics.log`);
-  const env = {
-    ...process.env,
-    HOME: home,
-    SURF_ACE_URL: url,
-    SURF_ACE_CLIENT_DIAGNOSTIC_LOG: diagnosticLog,
-  };
-  // This runtime belongs to the display and the CLI. It does not need database credentials.
+async function launchDesktops(packages, home, phase, url, count) {
+  const env = { ...process.env, HOME: home, SURF_ACE_URL: url };
+  // Display and CLI processes do not need PostgreSQL credentials.
   for (const key of ["DATABASE_URL", "WITNESS_DATABASE_URL", "SURF_ACE_FRESH_DATABASE_URL", "SURF_ACE_FRESH_WITNESS_DATABASE_URL"]) delete env[key];
+
   const executable = path.join(app, mac ? "Contents/MacOS/Surf Ace" : "surf-ace");
-  const launchArgs = [`--user-data-dir=${path.join(home, "user-data")}`];
-  if (!mac) launchArgs.push("--disable-dev-shm-usage");
-  desktop = await start(executable, launchArgs, env, evidence(`${phase}-desktop.log`));
+  const profiles = Array.from({ length: count }, (_, index) => path.join(home, `display-${index + 1}`));
   context = {
-    cli: packages.cli, skill: packages.skill, env, phase, diagnosticLog, version: packages.version,
-    cliState: path.join(home, "cli"), profile: home, serviceUrl: url,
+    cli: packages.cli, skill: packages.skill, env, phase, profiles, version: packages.version,
+    cliState: path.join(home, "cli"), profile: profiles[0], serviceUrl: url,
   };
+  for (const [index, profile] of profiles.entries()) {
+    await fs.mkdir(profile, { recursive: true });
+    const label = `${phase}-display-${index + 1}`;
+    const diagnosticLog = evidence(`${label}-app-diagnostics.log`);
+    const launchArgs = [`--user-data-dir=${profile}`];
+    if (!mac) launchArgs.push("--disable-dev-shm-usage");
+    const process = await start(executable, launchArgs, {
+      ...env, SURF_ACE_CLIENT_DIAGNOSTIC_LOG: diagnosticLog,
+    }, evidence(`${label}.log`));
+    desktops.push({ ...process, label, diagnosticLog });
+  }
 }
 
 async function launchService(packages, phase, port, fresh = false) {
@@ -320,12 +316,25 @@ async function launchService(packages, phase, port, fresh = false) {
 
 async function scenario(phase) {
   const file = evidence(`${phase}-context.json`);
-  const { cli, skill, cliState, profile, serviceUrl } = context;
+  const { cli, skill, cliState, profile, profiles, serviceUrl } = context;
+  const checkpoints = args["annotation-checkpoints"];
   await writeCanonicalJson(file, {
-    app, cli, skill, cliState, profile, serviceUrl,
+    app, cli, skill, cliState, profile, profiles, serviceUrl,
+    displays: profiles.length,
     evidenceDir: evidenceRoot,
+    baseline: evidence("seed/baseline.json"),
+    annotationMode: checkpoints ? "checkpoints" : "unattended",
+    ...(checkpoints ? { annotationCheckpoints: path.resolve(checkpoints) } : {}),
   });
-  await run(process.execPath, [path.resolve(args.scenario), phase, file], { env: context.env });
+  const driver = path.resolve(args.scenario ?? "scripts/qualification/outbound/packaged.mjs");
+  const child = spawn(process.execPath, [driver, phase, file], { env: context.env, stdio: "inherit" });
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`scenario ${phase} failed: ${signal ?? code}`));
+    });
+  });
 }
 
 async function complete(context, result, states) {
@@ -365,7 +374,7 @@ async function packagedSmoke(packages) {
   });
   try {
     const targetUrl = `http://127.0.0.1:${site.address().port}/`;
-    const directory = await waitForDisplay(context, desktop);
+    const directory = await waitForDisplays(context);
     const window = directory.windows.find(({ online, panes }) => online && panes.length);
     const address = `${window.windowLabel}${window.panes[0].paneLabel}`;
     const before = await snapshot(context, directory);
@@ -404,14 +413,14 @@ try {
   await install(firstPackages);
   const listening = await launchService(firstPackages, "first", 0);
   const url = `ws://127.0.0.1:${listening.port}/ws`;
-  await launchDesktop(firstPackages, state, "first", url);
+  await launchDesktops(firstPackages, state, "first", url, second ? 2 : 1);
   if (!second) {
     await packagedSmoke(firstPackages);
-    await quitDesktop();
+    await stopDesktops(true);
     await stopService();
   } else {
     const secondPackages = await unpackCandidate(second, path.join(scratch, "second"), mac);
-    await waitForDisplay(context, desktop);
+    await waitForDisplays(context);
     await scenario("seed-first");
     const expected = await snapshot(context, await cliJson(context, ["list"]));
     assert.equal(expected.fleetId, listening.fleetId);
@@ -420,35 +429,38 @@ try {
     await writeCanonicalJson(evidence("first-state.json"), expected);
     await captureSavedEntries(context, expected);
     await stopService();
-    await scenario("save-first-offline");
-    await quitDesktop();
+    if (args["annotation-checkpoints"]) await scenario("save-first-offline");
+    await stopDesktops(true);
 
     await install(secondPackages);
-    await launchDesktop(secondPackages, state, "upgrade", url);
-    await scenario("observe-upgrade-offline");
+    await launchDesktops(secondPackages, state, "upgrade", url, 2);
+    if (args["annotation-checkpoints"]) await scenario("observe-upgrade-offline");
     const upgraded = await launchService(secondPackages, "upgrade", listening.port);
     assert.equal(upgraded.fleetId, listening.fleetId);
-    const actual = await snapshot(context, await waitForDisplay(context, desktop));
+    const actual = await snapshot(context, await waitForDisplays(context));
     await writeCanonicalJson(evidence("upgrade-state.json"), actual);
     assert.deepEqual(actual, expected, "upgraded fleet addresses, topology and readable work");
     await captureSavedEntries(context, actual);
     await scenario("verify-upgrade");
-    await quitDesktop();
+    await stopDesktops(true);
     await stopService();
 
     await install(secondPackages);
     const fresh = await launchService(secondPackages, "fresh-second", 0, true);
     assert.notEqual(fresh.fleetId, listening.fleetId, "fresh candidate must start its own fleet");
-    await launchDesktop(secondPackages, freshState, "fresh-second", `ws://127.0.0.1:${fresh.port}/ws`);
-    await waitForDisplay(context, desktop);
+    await launchDesktops(secondPackages, freshState, "fresh-second", `ws://127.0.0.1:${fresh.port}/ws`, 2);
+    await waitForDisplays(context);
     await scenario("fresh-second");
-    await quitDesktop();
+    await stopDesktops(true);
     await stopService();
-    await writeCanonicalJson(evidence("result.json"), { status: "passed", first: first.commit, second: second.commit });
+    await writeCanonicalJson(evidence("result.json"), {
+      status: "passed", first: first.commit, second: second.commit, displays: 2,
+      annotation: args["annotation-checkpoints"] ? "observed" : "unrun",
+    });
   }
 } finally {
   try {
-    await stopDesktop();
+    await stopDesktops();
   } finally {
     try {
       await stopService();

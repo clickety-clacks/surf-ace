@@ -29,7 +29,7 @@ on:
         type: string
       scenario:
         description: Shared package qualification scenario module in the selected tooling commit
-        required: true
+        default: scripts/qualification/outbound/packaged.mjs
         type: string
 
 permissions:

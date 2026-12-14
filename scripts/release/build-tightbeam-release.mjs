@@ -198,6 +198,14 @@ export async function assembleTightbeamCliStage({ binary, stageDir, platform }) 
   return verifyTightbeamCliStage(stage);
 }
 
+function releaseBuildEnvironment() {
+  return {
+    ...process.env,
+    SURF_ACE_BUILD_COMMIT: TIGHTBEAM.candidateCommit,
+    SURF_ACE_BUILD_VERSION: TIGHTBEAM.version,
+  };
+}
+
 async function buildTightbeamCli(source, target) {
   const toolchain = TOOLCHAINS.rust;
   const rustc = await capture("rustup", ["which", "--toolchain", toolchain, "rustc"]);
@@ -209,7 +217,7 @@ async function buildTightbeamCli(source, target) {
   await run("rustup", ["run", toolchain, "cargo",
     "build", "--manifest-path", path.join(source, "packages/cli/Cargo.toml"),
     "--target-dir", path.join(source, "packages/cli/target"), "--release", "--locked", "--target", target,
-  ], { env: { ...process.env, RUSTC: rustc } });
+  ], { env: { ...releaseBuildEnvironment(), RUSTC: rustc } });
 }
 
 export async function buildTightbeamLinuxStage({ sourceDir, stageDir, target = TOOLCHAINS.linuxRustTarget }) {
@@ -217,8 +225,8 @@ export async function buildTightbeamLinuxStage({ sourceDir, stageDir, target = T
   await verifyStandaloneElectronSource(source);
   await buildTightbeamCli(source, target);
   await run("pnpm", ["--dir", source, "--filter", "@surf-ace/protocol", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/allocator", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"]);
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/allocator", "build"], { env: releaseBuildEnvironment() });
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"], { env: releaseBuildEnvironment() });
   return assembleTightbeamLinuxStage({ sourceDir: source, stageDir, target });
 }
 
@@ -351,7 +359,7 @@ export async function buildTightbeamMacosPackages({ sourceDir, outputDir, unsign
   await verifyStandaloneElectronSource(source);
   await buildTightbeamCli(source, target);
   await run("pnpm", ["--dir", source, "--filter", "@surf-ace/protocol", "build"]);
-  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"]);
+  await run("pnpm", ["--dir", source, "--filter", "@surf-ace/electron", "build"], { env: releaseBuildEnvironment() });
   const cliStage = path.join(output, ".macos-cli-stage");
   const cliArchive = path.join(output, TIGHTBEAM.assets[3]);
   const electronArchive = path.join(output, TIGHTBEAM.assets[4]);
