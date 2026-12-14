@@ -459,12 +459,12 @@ export class Fleet {
         return true;
       }
       if (typeof accepted === "number") state.revision = Math.max(state.revision, accepted);
-      const highest = error.details?.highestRef;
-      if (typeof highest === "string") reserveRefs(state, highest);
+      const highest = typeof error.details?.highestRef === "string" ? error.details.highestRef : undefined;
+      if (highest) reserveRefs(state, highest);
       const ref = error.details?.ref;
       const retired = error.details?.retiredRefs;
-      if (Array.isArray(retired)) replaceRetiredRefs(state, retired.filter((value): value is string => typeof value === "string"));
-      else if (error.code === "retired_ref" && typeof ref === "string") replaceRetiredRefs(state, [ref]);
+      if (Array.isArray(retired)) replaceRetiredRefs(state, retired.filter((value): value is string => typeof value === "string"), highest);
+      else if (error.code === "retired_ref" && typeof ref === "string") replaceRetiredRefs(state, [ref], highest);
       if (error.code === "stale_assignment" && typeof ref === "string") forgetClaims(state, new Set([ref]));
       changeInventory(state);
       await this.store.save(state);

@@ -7,11 +7,11 @@ import { Fleet, type Command, type MediaLane } from "./fleet.js";
 import {
   Store, type Entry, type LocalWindow, type Pane, type PaneKey, type Receipt, type State, type Target,
   changeInventory, closePane, closeWindow, createWindow, current, findSplit, layoutState, locate, makeEntry, nearestSplit, paneKey,
-  panes, resolve, sameTarget, split,
+  panes, resolve, sameTarget, split, windowViewId,
 } from "./model.js";
 import type { BlobDescriptor } from "./transfers.js";
 import type { Capabilities, NativeSpec, RestoreReason } from "@surf-ace/protocol/outbound";
-import { configuredAppliance, type NativeIntent, type NativeTarget } from "./appliance-host.js";
+import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeTarget } from "./appliance-host.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { type LocalEdit, Views } from "./views.js";
@@ -118,14 +118,18 @@ function savedDrawing(pane: Pane) {
   return pane.drawings?.[current(pane)?.entryId ?? pane.blankEntryId];
 }
 
-async function commitDrawing(windowRef: string, paneRef: string, frame: CompletedAnnotationFrame,
+async function commitDrawing(windowId: string, paneId: string, frame: CompletedAnnotationFrame,
   done: boolean, delta: CompletedAnnotationFrame["strokes"]) {
-  await windowEdit(windowRef, () => store.order(async () => {
+  const local = store.state.windows.find((window) => windowViewId(window) === windowId);
+  await windowEdit(local?.ref ?? windowId, () => store.order(async () => {
     const state = structuredClone(store.state);
-    const found = locate(state, windowRef, paneRef);
-    if (!found || (current(found.pane)?.entryId ?? found.pane.blankEntryId) !== frame.entryId) {
+    const local = state.windows.find((window) => windowViewId(window) === windowId);
+    const livePane = local && panes(local.tree).find(({ blankEntryId }) => blankEntryId === paneId);
+    if (!local || !livePane || (current(livePane)?.entryId ?? livePane.blankEntryId) !== frame.entryId) {
       throw new Error("The drawing's content is no longer current");
     }
+    const windowRef = local.ref;
+    const paneRef = livePane.ref;
     const window = state.names.find(({ ref }) => ref === windowRef);
     const pane = window?.panes.find(({ ref }) => ref === paneRef);
     const source = {
@@ -141,8 +145,8 @@ async function commitDrawing(windowRef: string, paneRef: string, frame: Complete
     }
     if (done) {
       const eventId = stageDone(state.annotations, frame, source);
-      found.pane.drawings ??= {};
-      found.pane.drawings[frame.entryId] = { eventId, frame };
+      livePane.drawings ??= {};
+      livePane.drawings[frame.entryId] = { eventId, frame };
     }
     await store.save(state);
     if (done) {
@@ -275,9 +279,17 @@ function wireReceipt(message: Command, receipt: Receipt, media: MediaLane, reque
   }
   const {
     target: _target, paneRef: _pane, action: _action, capture, fields,
-    fingerprint: _fingerprint, includeDrawings: _includeDrawings, captureReservation: _reservation, nativeIntent: _intent, ...result
+    fingerprint: _fingerprint, includeDrawings: _includeDrawings, captureReservation: _reservation, nativeIntent, ...result
   } = receipt;
-  if (!capture) return { ...result, ...fields };
+  if (!capture) {
+    if (!nativeIntent || receipt.state === "failed") return { ...result, ...fields };
+    const { windowRef, paneRef, operationId } = nativeIntent;
+    const current = locate(store.state, windowRef, paneRef);
+    const active = current && activeNativeTarget(current.pane)?.launchToken === operationId;
+    const observed = active ? appliance.bridge?.nativeStatus(windowRef, paneRef, operationId) : undefined;
+    const fallback = active ? "pending" : "unavailable";
+    return { ...result, ...fields, nativeHost: observed?.nativeHost ?? fallback, overlayRegions: observed?.overlayRegions ?? fallback };
+  }
   const { width, height, viewport, composition } = capture;
   const png = media.offer(store.assetPath(capture.asset), capture.blob);
   return { ...result, ...fields, png, width, height, viewport, composition };
@@ -392,19 +404,23 @@ async function readNative(message: Command) {
   }
   const { window, pane } = found;
   const entry = current(pane);
-  const active = "targetId" in (entry ?? {}) ? pane.targets?.[(entry as Entry & { targetId: string }).targetId] : undefined;
+  const active = activeNativeTarget(pane);
   const targetId = message.args.targetId;
   const target = typeof targetId === "string" ? pane.targets?.[targetId] : active;
   if (typeof targetId === "string" && !target) {
     return resultFor(message, "failed", { code: "stale_target_epoch", message: "The registered native target is unavailable" });
   }
-  const status = views.nativeStatus(window.ref);
+  const launchToken = target === active ? target?.launchToken : undefined;
+  const status = appliance.bridge?.nativeStatus(window.ref, pane.ref, launchToken);
+  const failed = launchToken && Object.values(store.state.receipts).some((receipt) =>
+    receipt.nativeIntent?.operationId === launchToken && receipt.code === "native_launch_failed");
   return {
     ...result, entryId: entry?.entryId ?? null, targetId: target?.targetId, targetEpoch: target?.targetEpoch,
     registrationState: target?.registrationState, launchToken: target?.launchToken,
-    nativeHost: status.nativeHost ?? "unavailable", overlayRegions: status.overlayRegions ?? "unavailable",
-    presentationRevision: status.presentationRevision, focused: status.focusPaneRef === pane.ref,
-    accessoryCount: status.accessoryCount ?? 0,
+    nativeHost: failed ? "failed" : status?.nativeHost ?? (launchToken ? "pending" : "unavailable"),
+    overlayRegions: failed ? "unavailable" : status?.overlayRegions ?? (launchToken ? "pending" : "unavailable"),
+    presentationRevision: status?.presentationRevision, focused: status?.focused ?? false,
+    accessoryCount: status?.accessoryCount ?? 0,
   };
 }
 
@@ -725,7 +741,9 @@ async function finishCapture(key: string, receipt: Receipt, restored = false) {
       },
     };
   } catch (error) {
-    update = { state: "failed", code: "capture_unavailable", stage: "capture", message: String(error) };
+    update = error instanceof ApplianceCaptureError && error.code === "superseded" ?
+      { state: "superseded", message: error.message } :
+      { state: "failed", code: "capture_unavailable", stage: "capture", message: String(error) };
   }
   await store.order(async () => {
     const state = structuredClone(store.state);

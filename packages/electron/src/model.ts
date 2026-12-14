@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Layout, PaneKey, SavedAssignment, Target, Viewport, WindowAssignment, PaneAssignment } from "@surf-ace/protocol/outbound";
 import type { BlobInfo } from "./transfers.js";
 import type { NativeTarget } from "./appliance-host.js";
-import { emptyAnnotationOutbox, finalizeWindow, type AnnotationOutboxState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
+import { emptyAnnotationOutbox, finalizeWindow, reparentUnsubmittedAnnotations, type AnnotationOutboxState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 
 export type { Layout, PaneKey, Target, Viewport };
 export type WindowName = WindowAssignment;
@@ -33,7 +33,9 @@ export type Tree = Pane | {
   splitId: string; children: Tree[]; direction: "horizontal" | "vertical"; weights: number[];
 };
 export type LocalWindow = {
-  ref: string; tree: Tree; topologyRevision: number; name?: string | null;
+  ref: string;
+  viewId?: string;
+  tree: Tree; topologyRevision: number; name?: string | null;
   bounds?: { x: number; y: number; width: number; height: number };
 };
 export type Release = { ref: string; assignment: AssignmentKey | null };
@@ -112,9 +114,13 @@ function createPane(state: State): Pane {
 }
 
 export function createWindow(state: State) {
-  const window = { ref: makeCreationRef(state), tree: createPane(state), topologyRevision: 1 };
+  const window = { ref: makeCreationRef(state), viewId: randomUUID(), tree: createPane(state), topologyRevision: 1 };
   state.windows.push(window);
   return window;
+}
+
+export function windowViewId(window: LocalWindow) {
+  return window.viewId ?? window.ref;
 }
 
 export function panes(tree: Tree): Pane[] {
@@ -251,6 +257,7 @@ export function reserveRefs(state: State, highestRef: string) {
   const replacements = new Map(collisions.map((ref) => [ref, makeRef(state)]));
   const rewrite = (ref: string) => replacements.get(ref) ?? ref;
   for (const window of state.windows) {
+    if (replacements.has(window.ref)) window.viewId ??= window.ref;
     window.ref = rewrite(window.ref);
     for (const pane of panes(window.tree)) pane.ref = rewrite(pane.ref);
   }
@@ -270,14 +277,26 @@ export function reserveRefs(state: State, highestRef: string) {
   return true;
 }
 
-export function replaceRetiredRefs(state: State, refs: string[]) {
+export function replaceRetiredRefs(state: State, refs: string[], highestRef?: string) {
   const retired = new Set(refs);
+  const unsubmitted = new Set(state.unsubmittedRefs);
+  const fleetId = state.binding?.fleetId ?? state.selectedFleet ?? null;
+  const highest = highestRef === undefined ? undefined : BigInt(highestRef);
   for (const window of state.windows) {
+    const leaves = panes(window.tree);
     if (retired.has(window.ref)) {
-      finalizeWindow(state.annotations, window.ref);
+      const old = window.ref;
+      window.viewId ??= old;
       window.ref = makeCreationRef(state);
+      // The rejected offer removed its refs from the local unpublished set.
+      // A ref above the service's high-water mark could not have been allocated.
+      const freshPanes = new Set(leaves.filter(({ ref }) => !retired.has(ref) &&
+        (unsubmitted.has(ref) || (highest !== undefined && BigInt(ref) > highest))).map(({ ref }) => ref));
+      reparentUnsubmittedAnnotations(state.annotations, fleetId, old, window.ref, freshPanes);
+      finalizeWindow(state.annotations, old);
+      for (const pane of leaves) clearLaunchBindings(pane);
     }
-    for (const pane of panes(window.tree)) {
+    for (const pane of leaves) {
       if (!retired.has(pane.ref)) continue;
       pane.ref = makeCreationRef(state);
       clearLaunchBindings(pane);
@@ -369,7 +388,7 @@ function document({ nextRef, windows }: State): Document {
     }));
     return pane;
   };
-  return { nextRef, windows: windows.map((window) => ({ ...window, tree: portable(window.tree) })) };
+  return { nextRef, windows: windows.map(({ viewId: _viewId, tree, ...window }) => ({ ...window, tree: portable(tree) })) };
 }
 
 async function readJSON<T>(file: string): Promise<T | undefined> {

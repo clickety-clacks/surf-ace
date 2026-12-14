@@ -240,6 +240,135 @@ productExercise: try {
     await until(() => typed, (value) => value === "real terminal input persists");
   }
 
+  if (process.env.SURF_ACE_TEST_RETIRED_PARENT === "1") {
+    assert(xdotool, "Retired-window recovery uses X11 input");
+    const x = (...args) => exec(xdotool, args);
+    const byPid = () => x("search", "--onlyvisible", "--pid", String(desktop.pid), "--name", "Surf Ace")
+      .then(({ stdout }) => stdout.trim().split("\n"));
+    const installation = join(profile, "outbound", "installation.json");
+    const documents = join(profile, "outbound", "state.json");
+    const localState = async () => JSON.parse(await readFile(installation, "utf8")).state;
+    const layoutPanes = (tree) => "ref" in tree ? [tree] : tree.children.flatMap(layoutPanes);
+    const initial = (await localState()).windows[0];
+    const stablePane = initial.tree.blankEntryId;
+    const oldId = (await byPid())[0];
+    await x("windowmove", oldId, "48", "65");
+    await until(localState, (state) => state.windows[0].bounds?.x === 48);
+    await call("open", label);
+    await until(() => call("list"), ({ windows }) => windows?.length === 2 && windows.every(({ online }) => online));
+    await until(localState, (state) => state.confirmed === state.revision && state.windows.length === 2);
+    const previousInstallation = await readFile(installation);
+    const previousDocuments = await readFile(documents);
+
+    await call("close", label);
+    await until(() => call("list"), ({ windows }) => windows?.length === 1 && windows[0].windowId !== first.windowId);
+    await stop(desktop);
+    partitioned = true;
+    await writeFile(installation, previousInstallation);
+    await writeFile(documents, previousDocuments);
+    desktop = launch(buildB, "desktop-retired-restored.log");
+
+    const evaluate = async (socket, expression) => (await command(socket, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    const browser = await debugTarget(({ url }) => url === siteUrl);
+    const liveWindow = await until(async () => {
+      for (const id of await byPid().catch(() => [])) {
+        const { stdout } = await x("getwindowgeometry", "--shell", id);
+        if (stdout.includes("X=48\n")) return id;
+      }
+    }, Boolean);
+    const chrome = await until(async () => {
+      const targets = await targetList();
+      for (const target of targets.filter(({ url }) => url.endsWith("/chrome.html"))) {
+        const view = await debugTarget(({ id }) => id === target.id);
+        const source = await evaluate(view.socket, 'document.querySelector(".pane input")?.value');
+        if (source === siteUrl) return view;
+        view.socket.close();
+      }
+    }, Boolean);
+    const press = async (paneIndex, label) => {
+      await evaluate(chrome.socket, `Array.from(document.querySelectorAll(".pane"))[${paneIndex}]
+        ?.querySelector('button[aria-label="${label}"]')?.click()`);
+    };
+    async function drawStroke() {
+      const [left, top] = await until(() => evaluate(chrome.socket, `(() => {
+        const canvas = document.querySelector("canvas.drawing");
+        if (!canvas) return;
+        const bounds = canvas.getBoundingClientRect();
+        return [Math.round(bounds.left + 36), Math.round(bounds.top + 46)];
+      })()`), Boolean);
+      await x("windowraise", liveWindow, "windowfocus", "--sync", liveWindow,
+        "mousemove", "--window", liveWindow, String(left), String(top), "mousedown", "1",
+        "mousemove", "--window", liveWindow, String(left + 40), String(top + 25), "mouseup", "1");
+    }
+
+    await x("windowraise", liveWindow, "windowfocus", "--sync", liveWindow,
+      "mousemove", "--window", liveWindow, "70", "172", "click", "1", "type", "Offline form draft");
+    await until(() => typed, (value) => value === "Offline form draft");
+    assert.equal(await evaluate(browser.socket, "document.activeElement?.value"), "Offline form draft");
+    await press(0, "Split pane");
+    const withSplit = await until(localState, (state) => layoutPanes(state.windows[0].tree).length === 2);
+    const newPane = layoutPanes(withSplit.windows[0].tree)[1];
+    await until(() => evaluate(chrome.socket, 'document.querySelectorAll(".pane").length'), (count) => count === 2);
+
+    await press(1, "Draw or save annotation");
+    await drawStroke();
+    await press(1, "Draw or save annotation");
+    const offline = await until(async () => {
+      const state = await localState();
+      return state.annotations.windows.find(({ windowRef }) => windowRef === initial.ref)?.pending
+        .filter(({ paneRef }) => paneRef === newPane.ref);
+    }, (events) => events?.some(({ kind }) => kind === "frame_commit"));
+    assert.deepEqual(offline.map(({ kind }) => kind), ["live_delta", "frame_commit"]);
+    await until(() => evaluate(chrome.socket, '!document.querySelector("canvas.drawing")'), Boolean);
+    await press(1, "Draw or save annotation");
+    await drawStroke();
+    const draftBefore = await evaluate(chrome.socket, `(() => {
+      window.visibleDraft = document.querySelector("canvas.drawing");
+      return window.visibleDraft.toDataURL();
+    })()`);
+
+    partitioned = false;
+    for (const socket of desktopSockets) socket.terminate();
+    const repaired = await until(localState, (state) => {
+      const window = state.windows.find(({ tree }) => layoutPanes(tree).some(({ blankEntryId }) => blankEntryId === stablePane));
+      return window?.ref !== initial.ref && state.confirmed === state.revision && state.names.some(({ ref }) => ref === window?.ref);
+    });
+    const newWindow = repaired.windows.find(({ tree }) => layoutPanes(tree).some(({ blankEntryId }) => blankEntryId === stablePane));
+    const assignments = repaired.names.find(({ ref }) => ref === newWindow.ref);
+    const newPaneName = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[1].ref);
+    assert.notEqual(assignments.windowId, first.windowId);
+    assert((await targetList()).some(({ id }) => id === browser.target.id));
+    assert.equal(await evaluate(browser.socket, "document.querySelector('input').value"), "Offline form draft");
+    assert(await evaluate(chrome.socket, 'window.visibleDraft === document.querySelector("canvas.drawing")'));
+    assert.equal(await evaluate(chrome.socket, 'window.visibleDraft.toDataURL()'), draftBefore);
+    await press(1, "Draw or save annotation");
+
+    const journal = [];
+    const observer = spawn(cli, ["--service", address, "--state-root", join(out, "parent-reader"),
+      "annotations", "watch", "--consumer-id", "retired-parent-proof"], { stdio: ["ignore", "pipe", "pipe"] });
+    observer.stderr.pipe(createWriteStream(join(out, "parent-reader.log")));
+    children.add(observer);
+    observer.once("exit", () => children.delete(observer));
+    createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
+    const received = await until(() => journal.map(({ record }) => record).filter((record) =>
+      record?.source?.windowId === assignments.windowId && record?.source?.paneId === newPaneName.paneId),
+    (records) => records.filter(({ kind }) => kind === "frame_commit").length === 2);
+    assert.deepEqual(received.map(({ kind }) => kind), ["live_delta", "frame_commit", "live_delta", "frame_commit"]);
+    assert.deepEqual(received.map(({ sourceSequence }) => sourceSequence), ["1", "2", "3", "4"]);
+    assert.deepEqual(received.slice(0, 2).map(({ sourceEventId }) => sourceEventId), offline.map(({ sourceEventId }) => sourceEventId));
+    assert.equal(received[1].frame.frameId, offline[1].frame.frameId);
+    await writeFile(join(out, "retired-parent-journal.jsonl"), journal.map((record) => JSON.stringify(record)).join("\n") + "\n");
+    await writeFile(join(out, "retired-parent-ui.json"), JSON.stringify({
+      priorRef: initial.ref, priorWindowId: first.windowId, repairedRef: newWindow.ref,
+      repairedWindowId: assignments.windowId, repairedPaneId: newPaneName.paneId,
+      liveForm: "Offline form draft", sameBrowser: true, sameDrawingCanvas: true,
+    }, null, 2));
+    chrome.socket.close();
+    browser.socket.close();
+    console.log("Restored retired window kept the real browser form and open drawing canvas. The public journal recorded both completed frames under the repaired parent and pane, preserving the offline event IDs and order.");
+    break productExercise;
+  }
+
   const file = join(out, "fixture.pdf");
   await writeFile(file, testPdf());
   const pdf = await call("show", label, "--pdf", file);
