@@ -2,6 +2,7 @@
 """Run the documented website command against an isolated native iPad pane."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -59,7 +60,8 @@ command = ["xcodebuild", "-project", "packages/ios/SurfAce.xcodeproj",
            "-parallel-testing-enabled", "NO",
            "-only-testing:SurfAceTests/SurfAceFrameAncestorsRenderingTests",
            "CODE_SIGNING_ALLOWED=NO", "test"]
-process = subprocess.Popen(command, cwd=source, stdout=subprocess.PIPE,
+environment = dict(os.environ, TEST_RUNNER_SURF_ACE_WEBSITE_CLI_PROOF="1")
+process = subprocess.Popen(command, cwd=source, env=environment, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True)
 visible = False
 with (output / "test.log").open("w") as log:

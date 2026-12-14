@@ -2136,6 +2136,9 @@ final class SurfAceWebCanvasRenderingTests: XCTestCase {
 @MainActor
 final class SurfAceFrameAncestorsRenderingTests: XCTestCase {
     func testDocumentedCLIWebsitePath() async throws {
+        // Skip before creating a runtime or mounting UI when the companion is absent.
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SURF_ACE_WEBSITE_CLI_PROOF"] == "1",
+                         "Run scripts/run-website-cli-proof.py with the actual Rust CLI")
         let fixture = try FrameAncestorsHTTPFixture()
         let url = try await fixture.start() + "documented-cli"
         defer { fixture.stop() }
