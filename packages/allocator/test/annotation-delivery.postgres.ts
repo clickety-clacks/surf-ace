@@ -18,7 +18,7 @@ const png = Buffer.from(
   "hex",
 );
 
-test("offline Done survives restart and retirement, append reply loss, and independent consumer resume", async () => {
+test("offline Done survives restart and retirement, append reply loss, and independent consumer resume", { timeout: 30_000 }, async () => {
   if (!database) throw new Error("Set SURF_ACE_ANNOTATION_TEST_DATABASE_URL to an empty disposable PostgreSQL database");
   let pool = new Pool({ connectionString: database });
   const store: AnnotationJournalStore = {
@@ -350,6 +350,43 @@ test("offline Done survives restart and retirement, append reply loss, and indep
       await assert.rejects(racingSubscription.ack(cursorOne), { code: "annotation_cursor_invalid" });
     } finally {
       racingSubscription.close();
+    }
+
+    // A complete backlog already exists before watch. ACK alone must release record-window credit.
+    const backlogProducer = { fleetId: "backlog", installationId: "I1" };
+    await pool.query("INSERT INTO historical_origins VALUES ('backlog','I1','9','10',NULL,NULL)");
+    for (let index = 1; index <= 33; index++) {
+      await journal.append(backlogProducer, {
+        ...vectors[0]!.record, sourceSequence: String(index), sourceEventId: `backlog-${index}`,
+      }, png);
+    }
+    const backlogReader = { fleetId: "backlog", consumerId: "credit-reader" };
+    const backlogLease = { ...backlogReader, leaseId: (await journal.watch(backlogReader)).leaseId };
+    let batchComplete!: () => void;
+    const firstBatch = new Promise<void>(resolve => { batchComplete = resolve; });
+    let lastDelivered!: () => void;
+    const finalRecord = new Promise<void>(resolve => { lastDelivered = resolve; });
+    let reportBacklogFailure!: (error: unknown) => void;
+    const backlogFailure = new Promise<never>((_, reject) => { reportBacklogFailure = reject; });
+    const observed: string[] = [];
+    const backlogSubscription = new AnnotationSubscription(backlogLease, journal, async event => {
+      observed.push(event.cursor.sequence);
+      if (event.cursor.sequence === "32") batchComplete();
+      if (event.cursor.sequence === "33") lastDelivered();
+    }, async () => { throw new Error("unexpected backlog history gap"); }, reportBacklogFailure);
+    try {
+      backlogSubscription.wake();
+      await Promise.race([firstBatch, backlogFailure]);
+      await setImmediate();
+      assert.deepEqual(observed, Array.from({ length: 32 }, (_, index) => String(index + 1)));
+      const first = (await journal.read(backlogLease)).record!.cursor;
+      const outcome = await backlogSubscription.ack({ ...first, sequence: "32" });
+      assert.equal(outcome.ackCursor.sequence, "32");
+      await Promise.race([finalRecord, backlogFailure]);
+      assert.equal(observed.length, 33);
+      assert.equal(observed.at(-1), "33");
+    } finally {
+      backlogSubscription.close();
     }
 
     // Existing publisher record bound reserves a slot for a sticky, independently sealed gap.

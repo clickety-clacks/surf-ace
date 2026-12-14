@@ -48,7 +48,10 @@ export class AnnotationSubscription {
     }
     const outcome = await this.journal.ack(this.lease, cursor, this.delivered);
     const sequence = BigInt(outcome.ackCursor.sequence);
+    const previousCount = this.outstanding.length;
     this.outstanding = this.outstanding.filter(item => BigInt(item.cursor.sequence) > sequence);
+    // The drain may be idle with unread records waiting for acknowledgement credit.
+    if (this.outstanding.length < previousCount) this.wake();
     return outcome;
   }
 
