@@ -48,7 +48,7 @@ async function installation(profile) {
   }
 }
 
-async function connectChrome(profile, address) {
+async function connectChrome(profile, selection) {
   return observeWhen("the target Chromium chrome", async signal => {
     let list;
     try {
@@ -88,9 +88,7 @@ async function connectChrome(profile, address) {
           socket.addEventListener("open", resolve, { once: true });
           socket.addEventListener("error", reject, { once: true });
         });
-        const present = await evaluate(chrome,
-          `Array.from(document.querySelectorAll(".pane:not([hidden]) .badge"))
-            .some(badge => badge.textContent === ${JSON.stringify(address)})`);
+        const present = await evaluate(chrome, `Boolean(${drawButton(selection)})`);
         if (present) return chrome;
       } catch (error) {
         chrome.close();
@@ -107,15 +105,18 @@ async function evaluate(chrome, expression) {
   return reply.result.value;
 }
 
-function drawButton(address) {
-  return `Array.from(document.querySelectorAll(".pane:not([hidden])"))
-    .find(row => row.querySelector(".badge").textContent === ${JSON.stringify(address)})
-    ?.querySelector('button[aria-label="Draw or save annotation"]')`;
+function drawButton({ windowRef: localWindow, pane }) {
+  // Restored windows retain their private refs while their public badge is pending.
+  return `(() => {
+    if (typeof windowRef === "undefined" || windowRef !== ${JSON.stringify(localWindow)}) return;
+    const control = controls.get(${JSON.stringify(pane.ref)});
+    if (control?.row.isConnected && !control.row.hidden && control.draw.getClientRects().length) return control.draw;
+  })()`;
 }
 
-async function clickDrawButton(chrome, xdo, window, address, caption) {
+async function clickDrawButton(chrome, xdo, window, selection, caption) {
   const point = await observeWhen(`the ${caption} drawing control`, () => evaluate(chrome, `(() => {
-    const button = ${drawButton(address)};
+    const button = ${drawButton(selection)};
     if (button?.textContent !== ${JSON.stringify(caption)} || button.disabled) return null;
     const rect = button.getBoundingClientRect();
     return [Math.round((rect.x + rect.width / 2) * devicePixelRatio),
@@ -129,8 +130,8 @@ async function screenshot(chrome, path) {
   await writeFile(path, Buffer.from(data, "base64"));
 }
 
-async function draw(chrome, xdo, window, address, phase, evidence) {
-  await clickDrawButton(chrome, xdo, window, address, "Draw");
+async function draw(chrome, xdo, window, selection, phase, evidence) {
+  await clickDrawButton(chrome, xdo, window, selection, "Draw");
   const offset = phase === "seed-first" ? 0 : 1;
   const points = await observeWhen("the actual drawing canvas", () => evaluate(chrome, `(() => {
     const canvas = document.querySelector(".drawing");
@@ -145,7 +146,7 @@ async function draw(chrome, xdo, window, address, phase, evidence) {
     "mousemove", "--window", window, ...points[1].map(String),
     "mousemove", "--window", window, ...points[2].map(String), "mouseup", "1"]);
   await screenshot(chrome, join(evidence, "drawing-gesture.png"));
-  await clickDrawButton(chrome, xdo, window, address, "Done");
+  await clickDrawButton(chrome, xdo, window, selection, "Done");
 }
 
 async function main(phase, contextPath) {
@@ -179,10 +180,10 @@ async function main(phase, contextPath) {
   });
   await exec(xdo, ["windowraise", window, "windowfocus", "--sync", window]);
 
-  const chrome = await connectChrome(selection.profile, target.address);
+  const chrome = await connectChrome(selection.profile, selection);
   try {
     const savedBefore = selection.pane.drawings?.[target.entryId]?.eventId;
-    if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, target.address, phase, evidence);
+    if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, selection, phase, evidence);
     const saved = await observeWhen("Done to commit the drawing in the original pane", async () => {
       const state = await installation(selection.profile);
       const located = state && findSource(state, target);
@@ -195,7 +196,7 @@ async function main(phase, contextPath) {
     assert.ok(saved.frame.strokes.some(stroke => stroke.points.length >= 2), "Committed drawing has no pointer stroke");
     if (phase !== "seed-first") assert.ok(saved.pending, "The offline frame is missing its pending delivery intent");
     await observeWhen("the drawing tool to close", () => evaluate(chrome,
-      `(${drawButton(target.address)})?.textContent === "Draw"`));
+      `(${drawButton(selection)})?.textContent === "Draw"`));
     const screenshotPath = join(evidence, "annotation-ui.png");
     await screenshot(chrome, screenshotPath);
     const { frame } = saved;
