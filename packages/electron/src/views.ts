@@ -500,7 +500,9 @@ export class Views {
     const revision = frame.presentationRevision;
     if (!bridge) return;
     const eligible = (ref: string) => {
-      const candidate = frame.panes.get(ref)?.rendererFrame;
+      const pane = frame.panes.get(ref);
+      if (pane?.entry && "targetId" in pane.entry) return;
+      const candidate = pane?.rendererFrame;
       return candidate?.revision === revision ? candidate : undefined;
     };
     const key = JSON.stringify([revision, leaves.map(({ ref }) => eligible(ref)?.frameId)]);
@@ -695,6 +697,7 @@ export class Views {
 
   private observeFrame(frame: Frame, pane: PaneView) {
     const { entry, epoch, view } = pane;
+    if (this.appliance.configured && entry && "targetId" in entry) return;
     const needsApplianceFrame = this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision;
     if (pane.observing || (pane.phase !== "loaded" && !(pane.phase === "displayed" && (needsApplianceFrame || entry?.kind === "pdf"))) ||
         !this.visible(frame) || !view.getVisible()) return;
