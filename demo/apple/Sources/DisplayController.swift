@@ -436,7 +436,7 @@ final class DisplayController: UIViewController {
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         statusBar.axis = .horizontal
-        statusBar.alignment = .center
+        statusBar.alignment = .fill
         statusBar.spacing = 18
         for item in [windows, statusLabel, settings] { statusBar.addArrangedSubview(item) }
         windows.setContentHuggingPriority(.required, for: .horizontal)
@@ -446,17 +446,21 @@ final class DisplayController: UIViewController {
         paneStack.axis = .horizontal
         paneStack.distribution = .fillEqually
         paneStack.spacing = 8
-        let layout = UIStackView(arrangedSubviews: [statusBar, paneStack])
-        layout.axis = .vertical
-        layout.spacing = 8
-        layout.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(layout)
+        windows.setContentHuggingPriority(.required, for: .vertical)
+        settings.setContentHuggingPriority(.required, for: .vertical)
+        for section in [statusBar, paneStack] {
+            section.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(section)
+        }
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            layout.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
-            layout.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 10),
-            layout.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
-            layout.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
+            statusBar.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
+            statusBar.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 10),
+            statusBar.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -10),
+            paneStack.topAnchor.constraint(equalTo: statusBar.bottomAnchor, constant: 8),
+            paneStack.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
+            paneStack.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
+            paneStack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -6),
         ])
         updateStatus()
     }

@@ -34,6 +34,7 @@ final class PaneView: UIView, WKNavigationDelegate {
         chrome.isLayoutMarginsRelativeArrangement = true
         chrome.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
         controls.setContentHuggingPriority(.required, for: .horizontal)
+        controls.setContentHuggingPriority(.required, for: .vertical)
         let column = UIStackView(arrangedSubviews: [chrome, content])
         column.axis = .vertical
         pin(column, to: self)
