@@ -7,6 +7,7 @@ import signal
 import shlex
 import socket as unix_socket
 import subprocess
+import sys
 from pathlib import Path
 
 from compositor import BLUE, GREEN, ORANGE, palette, until
@@ -33,6 +34,8 @@ def main():
     runtime = scratch / "runtime"
     runtime.mkdir(mode=0o700)
     socket = scratch / "control"
+    relay_socket = scratch / "relay"
+    relay_trace = scratch / "capture-ipc.jsonl"
     events = scratch / "pointer.events"
     ready = scratch / "map-second"
     native_events = scratch / "native-pointer.events"
@@ -70,9 +73,13 @@ def main():
                                 env=env, stdout=log, stderr=log, start_new_session=True)
 
     with (scratch / "compositor.log").open("wb") as log:
+        relay = subprocess.Popen([sys.executable, str(script.with_name("capture_relay.py")),
+                                  str(relay_socket), str(socket), str(relay_trace),
+                                  "--detach-fault-dir", str(scratch)],
+                                 env=env, stdout=log, stderr=log, start_new_session=True)
         process = compositor(log)
         node = subprocess.Popen(["node", "--experimental-transform-types", str(script), str(bridge),
-                                 str(socket), str(scratch), str(native_client)],
+                                 str(relay_socket), str(scratch), str(native_client)],
                                 env=env, stdout=log, stderr=log, start_new_session=True)
         def rpc(kind, **body):
             with unix_socket.socket(unix_socket.AF_UNIX, unix_socket.SOCK_STREAM) as link:
@@ -158,6 +165,18 @@ def main():
             activate("a-under-native", "primary", 300, 200)
             assert window_incarnation() == "fixture-incarnation-a"
             activate("b-after-native", "second", 300, 200)
+
+            def held_retry():
+                trace = scratch / "detach.jsonl"
+                rows = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+                return rows if any(row["reply_held"] for row in rows) else None
+
+            detach = until("exact detach acknowledgement was not lost and retried", held_retry)
+            acknowledged = [row for row in detach if row["acknowledged"]]
+            assert len(acknowledged) == 2 and acknowledged[0]["reply_dropped"] and acknowledged[1]["reply_held"], detach
+            assert acknowledged[0]["binding"] == acknowledged[1]["binding"]
+            assert native_group() is None, "the acknowledged token still has a compositor group"
+            (scratch / "release-retry").touch()
             assert node.wait(timeout=25) == 0
             assert ORANGE in palette(scratch / "native-composed.png")
             for file in ("route-a.png", "route-a-return.png"):
@@ -174,6 +193,7 @@ def main():
         finally:
             stop(node)
             stop(process)
+            stop(relay)
     print("verified distinct window incarnations, disposed-route isolation and automatic capture recovery")
 
 

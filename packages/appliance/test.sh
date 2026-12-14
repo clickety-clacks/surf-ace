@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mode=${1:?Usage: test.sh nested|routes COMPOSITOR EVIDENCE_DIR | product|product-held CLI ADDRESS EVIDENCE_DIR}
+mode=${1:?Usage: test.sh nested|routes COMPOSITOR EVIDENCE_DIR | product|product-held CLI ADDRESS EVIDENCE_DIR | detach-recovery CLI ADDRESS EVIDENCE_DIR FAULT_DIR}
 package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${XDG_RUNTIME_DIR:?Set the job-owned runtime directory before running appliance proof}"
 fixture=$(mktemp -d "$XDG_RUNTIME_DIR/surf-ace-proof.XXXXXXXX")
@@ -37,6 +37,9 @@ case "$mode" in
     fi
     python3 "$package_dir/proof/product.py" --cli "$2" --address "$3" --window "$fixture/window" \
       --evidence "$4" "${app_args[@]}"
+    ;;
+  detach-recovery)
+    python3 "$package_dir/proof/detach_recovery.py" "$2" "$3" "$fixture/window" "$4" "$5"
     ;;
   *)
     printf 'Unknown appliance proof mode %s\n' "$mode" >&2
