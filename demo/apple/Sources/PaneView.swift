@@ -178,7 +178,7 @@ final class PaneView: UIView, WKNavigationDelegate {
             }
             var rendered = false
             let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-                rendered = drawHierarchy(in: bounds, afterScreenUpdates: true)
+                rendered = self.drawHierarchy(in: currentBounds, afterScreenUpdates: true)
                 browserImage?.draw(in: imageRect)
             }
             if rendered {

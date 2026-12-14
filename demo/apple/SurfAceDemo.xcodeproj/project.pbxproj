@@ -50,6 +50,7 @@
             isa = XCBuildConfiguration;
             name = Debug;
             buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
                 CODE_SIGN_STYLE = Automatic;
                 INFOPLIST_FILE = Info.plist;
                 IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -65,6 +66,7 @@
             isa = XCBuildConfiguration;
             name = Release;
             buildSettings = {
+                ALWAYS_SEARCH_USER_PATHS = NO;
                 CODE_SIGN_STYLE = Automatic;
                 INFOPLIST_FILE = Info.plist;
                 IPHONEOS_DEPLOYMENT_TARGET = 17.0;

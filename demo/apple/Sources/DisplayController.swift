@@ -349,11 +349,11 @@ final class DisplayController: UIViewController {
             // Always return the assignment callback, even if a newer paint replaced this one.
             DispatchQueue.main.async {
                 guard let self else { return }
-                if paintSequence == sequence {
-                    paintedRevision = revision
-                    traceBadges()
-                    link.publish()
-                    runCaptures()
+                if self.paintSequence == sequence {
+                    self.paintedRevision = revision
+                    self.traceBadges()
+                    self.link.publish()
+                    self.runCaptures()
                 }
                 completion?()
             }
