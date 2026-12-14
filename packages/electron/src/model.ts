@@ -35,6 +35,8 @@ export type Tree = Pane | {
 export type LocalWindow = {
   ref: string;
   viewId?: string;
+  historicalRefs?: string[];
+  localNativeClose?: { paneId?: string };
   tree: Tree; topologyRevision: number; name?: string | null;
   bounds?: { x: number; y: number; width: number; height: number };
 };
@@ -70,6 +72,7 @@ export type Receipt = {
   includeDrawings?: boolean;
   captureReservation?: CaptureReservation;
   nativeIntent?: import("./appliance-host.js").NativeIntent;
+  nativeClose?: import("./fleet.js").Command;
   capture?: { asset: string; width: number; height: number; viewport: Viewport; blob: BlobInfo; composition?: import("@surf-ace/protocol/outbound").Composition };
   fields?: Record<string, unknown>;
   code?: string;
@@ -238,16 +241,29 @@ export function closeWindow(state: State, window: LocalWindow) {
     return retire(names, releases, window.ref);
   };
   state.names = retireTree(state.names, state.releases);
-  for (const fleet of Object.values(state.parkedFleets)) {
+  for (const [fleetId, fleet] of Object.entries(state.parkedFleets)) {
     fleet.names = retireTree(fleet.names, fleet.releases);
+    for (const previous of window.historicalRefs ?? []) {
+      const journal = state.annotations.windows.find(({ windowRef, fleetId: owner }) => windowRef === previous && owner === fleetId);
+      const known = fleet.names.find(({ ref }) => ref === previous);
+      if (!known && !journal?.pending.length && !journal?.trailingGap) continue;
+      const queued = journal?.pending.flatMap((event) => event.kind !== "source_gap" && event.paneAssignment === undefined ?
+        [event.paneRef] : []) ?? [];
+      for (const ref of new Set(queued)) {
+        if (!known?.panes.some((pane) => pane.ref === ref) && !fleet.releases.some((item) => item.ref === ref)) {
+          fleet.releases.push({ ref, assignment: null });
+        }
+      }
+      if (!fleet.releases.some(({ ref }) => ref === previous)) fleet.names = retire(fleet.names, fleet.releases, previous);
+    }
   }
+  for (const previous of window.historicalRefs ?? []) finalizeWindow(state.annotations, previous);
   state.windows = state.windows.filter(({ ref }) => ref !== window.ref);
 }
 
 function clearLaunchBindings(pane: Pane) {
   for (const target of Object.values(pane.targets ?? {})) {
-    delete target.launchToken;
-    delete target.detachPending;
+    if (!target.detachPending) delete target.launchToken;
   }
 }
 
@@ -296,7 +312,7 @@ export function replaceRetiredRefs(state: State, refs: string[], highestRef?: st
       const freshPanes = new Set(leaves.filter(({ ref }) => !retired.has(ref) &&
         (unsubmitted.has(ref) || (highest !== undefined && BigInt(ref) > highest))).map(({ ref }) => ref));
       reparentUnsubmittedAnnotations(state.annotations, fleetId, old, window.ref, freshPanes);
-      finalizeWindow(state.annotations, old);
+      (window.historicalRefs ??= []).push(old);
       for (const pane of leaves) clearLaunchBindings(pane);
     }
     for (const pane of leaves) {
@@ -391,7 +407,7 @@ function document({ nextRef, windows }: State): Document {
     }));
     return pane;
   };
-  return { nextRef, windows: windows.map(({ viewId: _viewId, tree, ...window }) => ({ ...window, tree: portable(tree) })) };
+  return { nextRef, windows: windows.map(({ viewId: _viewId, historicalRefs: _historicalRefs, localNativeClose: _localNativeClose, tree, ...window }) => ({ ...window, tree: portable(tree) })) };
 }
 
 async function readJSON<T>(file: string): Promise<T | undefined> {

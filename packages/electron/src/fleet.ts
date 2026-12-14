@@ -426,7 +426,8 @@ export class Fleet {
       const released = new Set(assignment.released?.map(({ ref }) => ref));
       const releases = state.releases.filter(({ ref }) => !released.has(ref));
       const annotations = structuredClone(state.annotations);
-      reconcileReleases(annotations, connection.binding!.fleetId, [...released]);
+      const historicalRefs = new Set(state.windows.flatMap((window) => window.historicalRefs ?? []));
+      reconcileReleases(annotations, connection.binding!.fleetId, [...released], historicalRefs);
       if (state.confirmed !== revision || releases.length !== state.releases.length ||
         JSON.stringify(state.annotations) !== JSON.stringify(annotations)) {
         await this.store.save({ ...state, confirmed: revision, releases, annotations });

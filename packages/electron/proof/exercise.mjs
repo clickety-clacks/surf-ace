@@ -255,7 +255,24 @@ productExercise: try {
     await x("windowmove", oldId, "48", "65");
     await until(localState, (state) => state.windows[0].bounds?.x === 48);
     const initialChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
-    await command(initialChrome.socket, "Runtime.evaluate", { expression: 'document.querySelector("#open").click()' });
+    const initialEval = async (expression) => (await command(initialChrome.socket, "Runtime.evaluate", {
+      expression, returnByValue: true,
+    })).result.value;
+    const drawingButton = `document.querySelector('.pane button[aria-label="Draw or save annotation"]')`;
+    await initialEval(`${drawingButton}.click()`);
+    const [drawX, drawY] = await until(() => initialEval(`(() => {
+      const rect = document.querySelector("canvas.drawing")?.getBoundingClientRect();
+      return rect && [rect.left + 48, rect.top + 60];
+    })()`), Boolean);
+    const mouse = (type, x, y, buttons) => command(initialChrome.socket, "Input.dispatchMouseEvent",
+      { type, x, y, button: "left", buttons, clickCount: 1 });
+    await mouse("mousePressed", drawX, drawY, 1);
+    await mouse("mouseMoved", drawX + 64, drawY + 38, 1);
+    await mouse("mouseReleased", drawX + 64, drawY + 38, 0);
+    await until(() => initialEval("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
+    await initialEval(`${drawingButton}.click()`);
+    await until(() => call("read", label), ({ annotation }) => annotation?.delivery === "delivered");
+    await initialEval('document.querySelector("#open").click()');
     initialChrome.socket.close();
     await until(() => call("list"), ({ windows }) => windows?.length === 2 && windows.every(({ online }) => online));
     await until(localState, (state) => state.confirmed === state.revision && state.windows.length === 2);
@@ -340,6 +357,9 @@ productExercise: try {
     const newWindow = repaired.windows.find(({ tree }) => layoutPanes(tree).some(({ blankEntryId }) => blankEntryId === stablePane));
     const assignments = repaired.names.find(({ ref }) => ref === newWindow.ref);
     const newPaneName = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[1].ref);
+    const historicalPane = assignments.panes.find(({ ref }) => ref === layoutPanes(newWindow.tree)[0].ref);
+    const retainedDrawing = await call("read", `${assignments.windowLabel}${historicalPane.paneLabel}`);
+    assert.deepEqual(retainedDrawing.annotation, { saved: true, delivery: "delivered" });
     assert.notEqual(assignments.windowId, first.windowId);
     assert((await targetList()).some(({ id }) => id === browser.target.id));
     assert.equal(await evaluate(browser.socket, "document.querySelector('input').value"), "Offline form draft");
@@ -366,6 +386,7 @@ productExercise: try {
       priorRef: initial.ref, priorWindowId: first.windowId, repairedRef: newWindow.ref,
       repairedWindowId: assignments.windowId, repairedPaneId: newPaneName.paneId,
       liveForm: "Offline form draft", sameBrowser: true, sameDrawingCanvas: true,
+      historicalDrawing: retainedDrawing.annotation.delivery,
     }, null, 2));
     chrome.socket.close();
     browser.socket.close();
@@ -475,8 +496,13 @@ productExercise: try {
         await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
         const draftBase = await screenshot("open-pdf-draft-base.png", ["b54f1f"]);
         const draftPaint = await screenshot("open-pdf-draft-drawing.png", ["b54f1f", "f2654c"], label, "--include-drawings");
+        const draftBasePixels = (await readFile(join(out, "open-pdf-draft-base.png"))).toString("base64");
+        assert.throws(() => pixelEvidence.inspectScreenshotPixels(draftBasePixels, ["f2654c"]),
+          /capture_screenshot_expected_pixels_missing:f2654c/);
         assert.equal(draftBase.entryId, zoomed.entryId);
         assert.equal(draftPaint.entryId, zoomed.entryId);
+        assert.equal(draftBase.presentationRevision, draftPaint.presentationRevision);
+        assert.deepEqual(draftBase.composition, draftPaint.composition);
         assert.deepEqual([draftPaint.width, draftPaint.height], [draftBase.width, draftBase.height]);
         await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))');
         await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);

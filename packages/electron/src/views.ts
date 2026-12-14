@@ -123,6 +123,8 @@ type Strokes = CompletedAnnotationFrame["strokes"];
 type DrawingDraft = {
   windowId: string;
   frame: CompletedAnnotationFrame;
+  composition?: Composition;
+  initialStrokes: Strokes;
   pending: Strokes;
   lastFlush: number;
   lastStroke: number;
@@ -513,8 +515,10 @@ export class Views {
         const pane = panes(local.tree).find((candidate) => candidate.ref === ref)!;
         const entry = current(pane);
         const native = entry && "targetId" in entry ? pane.targets?.[entry.targetId] : undefined;
+        const currentSurface = `${frame.ref}/${frame.incarnation}`;
+        const nativeBinding = !native?.detachPending || native.detachPending.surfaceRef === currentSurface ? native?.launchToken : undefined;
         return {
-          paneRef: ref, entryId: entry?.entryId ?? null, nativeBinding: native?.launchToken,
+          paneRef: ref, entryId: entry?.entryId ?? null, nativeBinding,
           rendererFrame: eligible(ref),
           rect: { ...rect, y: rect.y + header, height: Math.max(0, rect.height - header) },
         };
@@ -761,9 +765,13 @@ export class Views {
       openedAt: at, updatedAt: at, strokes: [],
       image: image.bytes.toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
     };
-    this.drawings.set(id, { windowId: frame.id, frame: draft, pending: [], lastFlush: 0, lastStroke: at, closing: false });
+    const initialStrokes = pane.drawings?.[draft.entryId]?.frame.strokes ?? [];
+    this.drawings.set(id, {
+      windowId: frame.id, frame: draft, composition: image.composition, initialStrokes,
+      pending: [], lastFlush: 0, lastStroke: at, closing: false,
+    });
     this.redraw();
-    return { frameId, image: draft.image, strokes: pane.drawings?.[draft.entryId]?.frame.strokes ?? [] };
+    return { frameId, image: draft.image, strokes: initialStrokes };
   }
 
   private dropDrawing(ref: string) {
@@ -865,27 +873,35 @@ export class Views {
         if (JSON.stringify(current) !== JSON.stringify(reservation)) throw new Error("The reserved capture presentation changed");
       };
       requireReservedPresentation();
-      await pane.ready;
-      requireReservedPresentation();
-      if (pane.phase === "failed") throw new Error(pane.message);
       const drawing = this.drawings.get(pane.id);
       if (!this.visible(frame) || (frame.popOut && frame.popOut !== paneRef) || (!drawing && !pane.view.getVisible())) {
         throw new Error("The pane has no visible viewport");
       }
-      if (drawing && !this.appliance.configured) {
-        const drawn = includeDrawings ?
-          await frame.window.webContents.executeJavaScript(`drawingPng(${JSON.stringify(pane.id)})`) as string | undefined : undefined;
-        const image = Buffer.from(drawn ?? drawing.frame.image, "base64");
+      if (drawing) {
+        const contents = frame.window.webContents;
+        let encoded = drawing.frame.image;
+        if (includeDrawings) {
+          const inked = await contents.executeJavaScript(`drawingPng(${JSON.stringify(pane.id)})`) as string | undefined;
+          if (inked) encoded = inked;
+          else if (drawing.initialStrokes.length) {
+            encoded = await contents.executeJavaScript(`renderAnnotatedPng(${JSON.stringify({
+              image: encoded, strokes: drawing.initialStrokes,
+            })})`) as string;
+          }
+        }
         requireReservedPresentation();
-        const native = nativeImage.createFromBuffer(image);
+        const bytes = Buffer.from(encoded, "base64");
         return {
-          bytes: image, ...native.getSize(), viewport: drawing.frame.viewport,
-          presentationRevision: drawing.frame.presentationRevision,
+          bytes, ...nativeImage.createFromBuffer(bytes).getSize(), viewport: drawing.frame.viewport,
+          presentationRevision: drawing.frame.presentationRevision, composition: drawing.composition,
         };
       }
+      await pane.ready;
+      requireReservedPresentation();
+      if (pane.phase === "failed") throw new Error(pane.message);
       const presentationRevision = frame.presentationRevision;
       const viewport = reservation.viewport;
-      const livePdf = !drawing && pane.entry?.kind === "pdf";
+      const livePdf = pane.entry?.kind === "pdf";
       const pdf = livePdf ? pane.pdfPaint : undefined;
       if (livePdf) {
         if (!pdf) throw new Error("The PDF page has no visible presentation");
@@ -897,7 +913,7 @@ export class Views {
       }
       if (this.appliance.configured) {
         if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
-        if (!drawing && !(pane.entry && "targetId" in pane.entry)) {
+        if (!(pane.entry && "targetId" in pane.entry)) {
           if (!pdf) {
             while (pane.rendererFrame?.revision !== presentationRevision) {
               await frame.changed.promise;

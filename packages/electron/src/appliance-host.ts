@@ -15,7 +15,7 @@ export type NativeTarget = {
   registrationState: "before_attach" | "attached";
   spec: NativeSpec;
   launchToken?: string;
-  detachPending?: boolean;
+  detachPending?: { surfaceRef: string; paneRef: string };
 };
 
 export type PresentationSnapshot = {
@@ -177,18 +177,14 @@ export class ProductAppliance {
         throw new Error("The compositor reports a different active native binding");
       }
     }
+    return surfaceIdentity(snapshot);
   }
 
-  async detachNativeTarget(windowRef: string, paneRef: string, launchToken: string) {
+  async detachNativeTarget(windowRef: string, route: { surfaceRef: string; paneRef: string }, launchToken: string) {
     const window = this.windows.get(windowRef);
     if (!window) throw new Error("Native window presentation is unavailable");
-    await window.updating;
-    if (this.windows.get(windowRef) !== window ||
-      !window.snapshot.panes.some((pane) => pane.paneRef === paneRef && pane.nativeBinding === launchToken)) {
-      throw new Error("The active native binding changed before detach");
-    }
     if (window.detached.has(launchToken)) return;
-    await window.bridge.releaseNativeTarget(surfaceIdentity(window.snapshot), paneRef, launchToken);
+    await window.bridge.releaseNativeTarget(route.surfaceRef, route.paneRef, launchToken);
     window.detached.add(launchToken);
   }
 
