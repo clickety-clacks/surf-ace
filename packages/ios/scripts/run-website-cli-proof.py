@@ -1,81 +1,123 @@
 #!/usr/bin/env python3
-"""Run the documented website command against an isolated native iPad pane."""
+"""Show and capture a framing-protected site on an isolated iPad Simulator."""
+
 import argparse
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
-import tempfile
-import threading
-import uuid
+import sys
+from threading import Thread
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+from uuid import UUID
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--device", required=True, help="Dedicated iPad simulator UUID")
-parser.add_argument("--cli", required=True, help="Built Rust Surf Ace CLI")
-parser.add_argument("--output", required=True, help="New evidence directory")
-args = parser.parse_args()
-source = Path(__file__).resolve().parents[3]
-output = Path(args.output).resolve()
-output.mkdir(parents=True, exist_ok=False)
-cli = str(Path(args.cli).resolve())
-workers = []
-reports = []
+PROOF = Path(__file__).resolve().parents[3] / "scripts" / "qualification" / "outbound"
+sys.path.insert(0, str(PROOF))
+from drive import ProofError, Run, await_inventory, panes, require, wait_for
+from packaged import COLORS, Fixture
 
-def drive(ready):
-    completion = Path(ready["completionPath"])
-    completion.with_suffix(".json.claimed").write_text("actual Rust CLI")
-    report = {"ok": False}
+
+def sim(device, command, *args, **kwargs):
+    return subprocess.run(["xcrun", "simctl", command, str(device), *map(str, args)], **kwargs)
+
+
+def check_service(value):
+    url = urlsplit(value)
     try:
-        # Use the published help example itself so the documented shape is tested.
-        help_result = json.loads(subprocess.check_output([cli, "help", "target-apply"], text=True))
-        payload = help_result["result"]["command"]["examples"][0]["input"]
-        skill = (source / "integrations/tightbeam/skills/surf-ace/SKILL.md").read_text()
-        skill_example = next(json.loads(line.strip().strip("'")) for line in skill.splitlines()
-                             if line.strip().startswith("'{") and '"targetKind":"browser_url"' in line)
-        assert skill_example == payload, "Portable skill and CLI example must describe the same request"
-        payload.update(surfaceId=ready["surfaceId"], paneId=ready["paneId"],
-                       requestId=str(uuid.uuid4()), targetId=str(uuid.uuid4()))
-        payload["targetPayload"]["url"] = ready["url"]
-        with tempfile.TemporaryDirectory(prefix="surf-website-controller-") as state:
-            command = [cli, "--state-root", state, "--endpoint", ready["endpoint"],
-                       "--product-label", "Website CLI proof", "target-apply",
-                       "--input-json", json.dumps(payload)]
-            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-            response = json.loads(result.stdout)
-            report.update(request=payload, response=response, stderr=result.stderr)
-            assert result.returncode == 0, response
-            assert response["result"]["payload"]["status"] == "intent_committed", response
-            report["ok"] = True
-    except Exception as error:
-        report["error"] = repr(error)
-    reports.append(report)
-    completion.write_text(json.dumps(report))
-    (output / "cli-result.json").write_text(json.dumps(report, indent=2))
+        loopback = url.hostname == "localhost" or ip_address(url.hostname).is_loopback
+        port = url.port
+    except ValueError:
+        loopback, port = False, None
+    if url.scheme not in ("ws", "wss") or not loopback or not port or url.path != "/ws":
+        raise argparse.ArgumentTypeError("use the explicit WebSocket URL of a disposable loopback fleet")
+    return value
 
-command = ["xcodebuild", "-project", "packages/ios/SurfAce.xcodeproj",
-           "-scheme", "SurfAce", "-configuration", "Debug", "-sdk", "iphonesimulator",
-           "-destination", "platform=iOS Simulator,id=" + args.device,
-           "-derivedDataPath", str(output / "DerivedData"),
-           "-resultBundlePath", str(output / "WebsiteProof.xcresult"),
-           "-parallel-testing-enabled", "NO",
-           "-only-testing:SurfAceTests/SurfAceFrameAncestorsRenderingTests",
-           "CODE_SIGNING_ALLOWED=NO", "test"]
-environment = dict(os.environ, TEST_RUNNER_SURF_ACE_WEBSITE_CLI_PROOF="1")
-process = subprocess.Popen(command, cwd=source, env=environment, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True)
-visible = False
-with (output / "test.log").open("w") as log:
-    for line in process.stdout:
-        log.write(line); log.flush()
-        if "WEBSITE_CLI_READY " in line:
-            ready = json.loads(line.split("WEBSITE_CLI_READY ", 1)[1])
-            worker = threading.Thread(target=drive, args=(ready,))
-            workers.append(worker); worker.start()
-        if "WEBSITE_CLI_VISIBLE passed=true" in line:
-            visible = True
-for worker in workers:
-    worker.join()
-code = process.wait()
-passed = code == 0 and visible and len(reports) == 1 and reports[0]["ok"]
-print(json.dumps({"passed": passed, "output": str(output)}))
-raise SystemExit(0 if passed else 1)
+
+def display(run, args):
+    with (args.app / "Info.plist").open("rb") as info:
+        bundle = plistlib.load(info)
+    app_id = bundle["CFBundleIdentifier"]
+    revision = (args.app / "surf-ace-source-revision.txt").read_text().strip()
+    existing = sim(args.device, "get_app_container", app_id, capture_output=True)
+    require(existing.returncode != 0, "use a fresh simulator without Surf Ace installed")
+    baseline = run.list()
+    require(not baseline["windows"], "the disposable fleet must start with an empty directory")
+    sim(args.device, "install", args.app, check=True)
+    sim(args.device, "launch", app_id, check=True,
+        env={**os.environ, "SIMCTL_CHILD_SURF_ACE_URL": args.service})
+    help_result = run.cli("a", "help")["result"]
+    run.record({"type": "ipadLaunch", "version": bundle["CFBundleShortVersionString"], "commit": revision,
+                "cliVersion": help_result["global"]["version"], "cliSha256": sha256(run.binary.read_bytes()).hexdigest(),
+                "fleetId": baseline["fleetId"]})
+    directory = wait_for(run.list, lambda result: any(window["online"] for window in result["windows"]))
+    require(directory["fleetId"] == baseline["fleetId"] and len(panes(directory)) == 1,
+            "expected one confirmed iPad pane in the disposable fleet")
+    return directory
+
+
+def show_and_capture(run, address, url):
+    shown = run.ready_to_capture("a", run.cli("a", "show", address, url, failure=True))
+    result = run.capture("a", address, "protected-pane", shown["entryId"])
+    check = subprocess.run(["node", PROOF / "check-fixture-pixels.mjs",
+                            run.directory / result["file"], *COLORS], capture_output=True, text=True)
+    require(check.returncode == 0, f"protected page capture misses fixture pixels: {check.stderr}")
+    run.record({"type": "protectedWebsitePixels", "entryId": shown["entryId"],
+                "pixels": json.loads(check.stdout)})
+    return shown["entryId"]
+
+
+def exercise(run, args, interop):
+    directory = display(run, args)
+    address = next(iter(panes(directory).values()))["address"]
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = f"http://127.0.0.1:{server.server_port}"
+        try:
+            if interop:
+                run.result("a", run.cli("a", "split", address, "--direction", "horizontal", "--count", 7,
+                                        failure=True))
+                directory = await_inventory(run, directory, 6)
+                addresses = [pane["address"] for pane in sorted(panes(directory).values(),
+                                                                 key=lambda pane: pane["paneLabel"])]
+                address = addresses[-1]
+                earlier = run.ready_to_capture("a", run.cli("a", "show", address, origin + "/earlier", failure=True))
+                siblings = {sibling: run.cli("b", "history", sibling)["history"] for sibling in addresses[:-1]}
+            entry = show_and_capture(run, address, origin + "/protected")
+            sim(args.device, "io", "screenshot", run.directory / "simulator.png", check=True)
+            history = run.cli("b", "history", address)
+            expected = [earlier["entryId"], entry] if interop else [entry]
+            require(history["entryId"] == entry and [item["entryId"] for item in history["history"]] == expected,
+                    "targeted show changed the wrong history")
+            if interop:
+                require(all(run.cli("b", "history", sibling)["history"] == previous
+                            for sibling, previous in siblings.items()), "show changed a sibling history")
+                require(panes(run.list()) == panes(directory), "content changes altered the confirmed pane names")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def main(interop=False):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", type=UUID, required=True, help="fresh, booted iPad Simulator UUID")
+    parser.add_argument("--app", type=Path, required=True, help="unsigned iPad Simulator build of Surf Ace.app")
+    parser.add_argument("--cli", type=Path, required=True, help="built outbound Rust surf-ace")
+    parser.add_argument("--service", type=check_service, required=True, help="disposable loopback fleet URL")
+    parser.add_argument("--output", dest="evidence", type=Path, required=True, help="new evidence directory")
+    args = parser.parse_args()
+    try:
+        run = Run(SimpleNamespace(**vars(args), state_root=None, site=None, review_screens=False))
+        exercise(run, args, interop)
+    except (ProofError, OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+    print(f"Saved outbound CLI receipts and iPad captures in {run.directory}")
+
+
+if __name__ == "__main__":
+    main()
