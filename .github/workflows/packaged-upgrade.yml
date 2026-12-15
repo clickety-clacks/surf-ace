@@ -153,14 +153,17 @@ jobs:
             export SURF_ACE_QUALIFICATION_UI="$PWD/scenario-source/$UI_DRIVER"
             test -x "$SURF_ACE_QUALIFICATION_UI"
           fi
-          display=()
-          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a -s "-screen 0 1600x1000x24"); fi
-          bash scripts/release/with-qualification-postgres.sh "${display[@]}" \
-            node scripts/release/qualify-packaged-upgrade.mjs \
-            --first-manifest "${first[0]}" --first-commit "$FIRST_COMMIT" \
-            --second-manifest "${second[0]}" --second-commit "$SECOND_COMMIT" \
-            --scenario scenario-source/scripts/qualification/outbound/packaged.mjs \
+          qualification=(
+            node scripts/release/qualify-packaged-upgrade.mjs
+            --first-manifest "${first[0]}" --first-commit "$FIRST_COMMIT"
+            --second-manifest "${second[0]}" --second-commit "$SECOND_COMMIT"
+            --scenario scenario-source/scripts/qualification/outbound/packaged.mjs
             --evidence-dir packaged-upgrade-evidence
+          )
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            qualification=(xvfb-run -a -s "-screen 0 1600x1000x24" "${qualification[@]}")
+          fi
+          bash scripts/release/with-qualification-postgres.sh "${qualification[@]}"
           node --input-type=module <<'NODE'
           import fs from "node:fs";
           const env = process.env;
