@@ -57,7 +57,7 @@ enum SurfAceLocklessUIProjection {
             guard let parsed = SurfAceContentType(rawValue: raw) else { throw invalid() }
             contentType = parsed
         } else { contentType = nil }
-        return SurfAcePaneEntry(contentId: value.contentId, revision: try integer(.integer(value.revision)),
+        var entry = SurfAcePaneEntry(contentId: value.contentId, revision: try integer(.integer(value.revision)),
             historyOwnerToken: try optionalString(object["historyOwnerToken"]),
             contentType: contentType, payload: payload,
             reloadSource: reload, title: try optionalString(object["title"]),
@@ -72,6 +72,8 @@ enum SurfAceLocklessUIProjection {
             scrollable: try optionalBool(object["scrollable"]) ?? true,
             interactive: try optionalBool(object["interactive"]) ?? true,
             url: try optionalString(object["url"]), drawingData: drawing, strokesById: strokes)
+        entry.requiresLiveBrowserDocument = try optionalBool(object["requiresLiveBrowserDocument"])
+        return entry
     }
 
     static func target(_ value: SurfAceLocklessJSON?) throws -> SurfAcePaneTargetState? {

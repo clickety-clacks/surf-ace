@@ -192,11 +192,33 @@ final class SurfAceResizeUITests: XCTestCase {
         submitAtSection.tap()
         XCTAssertTrue(posted.waitForExistence(timeout: 15))
         try await verifyBrowserProof("capture-same-url-form", at: gate)
+
+        back.tap()
+        XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-after-same-url-form-back", at: gate)
+
+        let forward = app.buttons["Browser Forward"].firstMatch
+        XCTAssertTrue(forward.waitForExistence(timeout: 15))
+        forward.tap()
+        try await verifyBrowserProof("capture-after-same-url-form-forward", at: gate)
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Browser Forward restored the submitted form response")
+
+        app.terminate()
+        app.launch()
+        let unavailable = app.staticTexts["Form response unavailable"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 15))
+        XCTAssertFalse(posted.exists)
+        XCTAssertFalse(fromTop.exists)
+        try await verifyBrowserProof("capture-cold-form-response", at: gate)
     }
 
     @MainActor
     private func openHealthyBrowserSection(gate: URL) async throws -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        if let environment = ProcessInfo.processInfo.environment["SURF_ACE_PROOF_APP_ENVIRONMENT"] {
+            app.launchEnvironment = try JSONDecoder().decode([String: String].self, from: Data(environment.utf8))
+        }
         app.launch()
 
         let start = app.links["Open failing stream"].firstMatch

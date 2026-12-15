@@ -162,19 +162,22 @@ enum SurfAceOutboundCommands {
          "contentRevision": .integer(contentRevision(pane))]
     }
 
-    static func recordBrowserVisit(_ url: URL, surfaceId: String, paneId: Int64, expectedContentId: String,
+    static func recordBrowserVisit(_ url: URL, requiresLiveDocument: Bool,
+                                   surfaceId: String, paneId: Int64, expectedContentId: String,
                                    state: inout SurfAceLocklessAuthorityState) throws -> String? {
         guard var surface = state.liveSurfaces[surfaceId], var pane = surface.panes[String(paneId)],
               pane.history.visible.contentId == expectedContentId, !pane.annotationMode else { return nil }
         // A committed document can share the URL of the previous entry.
         let previous = pane.history.visible
         let id = UUID().uuidString
+        var content: SurfAceFleetFields = ["url": .string(url.absoluteString),
+            "payload": .object(["kind": .string("browserURL"), "url": .string(url.absoluteString)])]
+        if requiresLiveDocument { content["requiresLiveBrowserDocument"] = .bool(true) }
         pane.history.back.append(previous)
         pane.history.forward.removeAll()
         pane.history.visible = SurfAceLocklessHistoryEntry(
             annotations: .object(["drawingData": .string(""), "strokesById": .object([:])]),
-            content: .object(["url": .string(url.absoluteString),
-                              "payload": .object(["kind": .string("browserURL"), "url": .string(url.absoluteString)])]),
+            content: .object(content),
             contentId: id, contentType: "html", historyEntryId: id,
             lastVisibleSequence: pane.history.nextVisibleSequence, provenance: previous.provenance,
             revision: pane.history.nextRevision

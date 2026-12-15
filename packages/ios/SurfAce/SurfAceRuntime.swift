@@ -1416,6 +1416,9 @@ final class SurfAceRuntime {
                 if !adopted { pane.bridge?.render(entry: renderableEntry(nextEntry), restoreViewport: nil) }
                 if committedOutboundState?.outbound != nil { restorePaneDrawing(surfaceId: surface.surfaceId, pane: pane) }
             }
+            let browserResponses = (pane.backStack + [nextEntry] + pane.forwardStack)
+                .filter { $0.requiresLiveBrowserDocument == true }.compactMap(\.contentId)
+            pane.bridge?.retainBrowserResponses(for: Set(browserResponses))
         }
         surface.panesById = surface.panesById.filter { projectedPaneIds.contains($0.key) }
         surface.paneLayout = topology.paneLayout.runtimeNode
@@ -2113,13 +2116,15 @@ final class SurfAceRuntime {
     }
 
     func commitOutboundBrowserVisit(surfaceId: String, paneId: Int, contentId: String, url: URL,
+                                    requiresLiveDocument: Bool,
                                     isCurrent: @escaping @MainActor () -> Bool) {
         guard let adapter = locklessAdapter else { return }
         orderOutboundWindowEdit([surfaceId]) { [self] in
             guard isCurrent() else { return }
             do {
                 let changed = try await adapter.outboundEdit { state in
-                    try SurfAceOutboundCommands.recordBrowserVisit(url, surfaceId: surfaceId, paneId: Int64(paneId),
+                    try SurfAceOutboundCommands.recordBrowserVisit(url, requiresLiveDocument: requiresLiveDocument,
+                                                                  surfaceId: surfaceId, paneId: Int64(paneId),
                                                                   expectedContentId: contentId, state: &state)
                 }
                 guard let pane = pane(surfaceId: surfaceId, paneId: paneId) else { return }

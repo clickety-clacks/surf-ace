@@ -572,6 +572,7 @@ struct SurfAcePaneEntry: Codable {
     var scrollable: Bool
     var interactive: Bool
     var url: String?
+    var requiresLiveBrowserDocument: Bool?
     var drawingData: Data
     var strokesById: [String: SurfAceStroke]
 
@@ -1069,6 +1070,7 @@ struct SurfAcePersistedSurfaceTopology: Codable {
 protocol SurfAcePaneBridging: AnyObject {
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?)
     func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool
+    func retainBrowserResponses(for entryIDs: Set<String>)
     func observeBrowserPresentation(contentId: String)
     func reloadBrowserURL()
     func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult
@@ -1091,6 +1093,7 @@ protocol SurfAcePaneBridging: AnyObject {
 
 extension SurfAcePaneBridging {
     func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool { false }
+    func retainBrowserResponses(for entryIDs: Set<String>) {}
     func observeBrowserPresentation(contentId: String) {}
     func captureStrokes() -> [SurfAceStroke] { [] }
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot? { nil }

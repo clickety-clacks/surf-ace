@@ -2421,10 +2421,11 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
                 return self.runtime.orderOutboundBrowserVisit(surfaceId: self.surfaceId, paneId: self.paneId,
                                                               contentId: contentId, allow: allow)
             }
-            hostView.onBrowserVisitCommitted = { [weak self] contentId, url, isCurrent in
+            hostView.onBrowserVisitCommitted = { [weak self] contentId, url, requiresLiveDocument, isCurrent in
                 guard let self else { return }
                 self.runtime.commitOutboundBrowserVisit(surfaceId: self.surfaceId, paneId: self.paneId,
-                                                        contentId: contentId, url: url, isCurrent: isCurrent)
+                                                        contentId: contentId, url: url,
+                                                        requiresLiveDocument: requiresLiveDocument, isCurrent: isCurrent)
             }
             hostView.onPencilContact = { [weak self] in
                 guard let self else { return }
@@ -2500,6 +2501,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
 
         func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool {
             hostView?.adoptBrowserEntry(entry) ?? false
+        }
+
+        func retainBrowserResponses(for entryIDs: Set<String>) {
+            hostView?.retainBrowserResponses(for: entryIDs)
         }
 
         func reloadBrowserURL() {
@@ -2793,7 +2798,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     var onBrowserNavigationStateChanged: ((_ canGoBack: Bool, _ canGoForward: Bool) -> Void)?
     var onPresentation: ((String, String, String?) -> Void)?
     var onBrowserVisit: ((String, @escaping @MainActor (Bool) -> Void) -> Bool)?
-    var onBrowserVisitCommitted: ((String, URL, @escaping @MainActor () -> Bool) -> Void)?
+    var onBrowserVisitCommitted: ((String, URL, Bool, @escaping @MainActor () -> Bool) -> Void)?
 
     private struct TrackedStroke {
         let strokeId: String
@@ -2807,7 +2812,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private let navigationMessageName = "surfAceNavigation"
     private let focusMessageName = "surfAceFocus"
 
-    private let webView: WKWebView
+    private struct BrowserResponse {
+        let view: WKWebView
+        let navigation: WKNavigation
+    }
+
+    private lazy var webView = makeWebView()
+    private var browserResponses: [String: BrowserResponse] = [:]
+    private let browserResponseUnavailable = UILabel()
     private let pdfView = PDFView()
     private let canvasView = SurfAceAnnotationCanvasView()
     private let pencilContactRecognizer = SurfAcePencilContactGestureRecognizer()
@@ -2816,6 +2828,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private var presentationLoad: WKNavigation?
     private var presentationFragment: String?
     private var authorizedVisitContentId: String?
+    private var authorizedVisitRequiresLiveDocument = false
     private var browserVisit: WKNavigation?
     private var paintedWebNavigation: WKNavigation?
     private var failedWebNavigation: WKNavigation?
@@ -2847,21 +2860,24 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private var lastReportedBrowserCanGoForward = false
 
     override init(frame: CGRect) {
-        let config = WKWebViewConfiguration()
-        let contentController = WKUserContentController()
-        config.userContentController = contentController
-        config.allowsInlineMediaPlayback = true
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
         setupViewHierarchy()
-        setupScripts()
         setupPDFTracking()
         setupInteractionTracking()
         setupBrowserNavigationObservers()
         render(entry: nil, restoreViewport: nil)
+    }
+
+    private func makeWebView() -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        configureWebView(webView)
+        setupScripts(for: webView)
+        return webView
     }
 
     required init?(coder: NSCoder) {
@@ -2886,7 +2902,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?) {
-        resetWebPresentation()
+        let response = entry?.contentId.flatMap { browserResponses[$0] }
+        let preservesActiveResponse = browserResponses.values.contains { $0.view === webView }
+        resetWebPresentation(stopLoading: !preservesActiveResponse || pendingBrowserVisit)
+        if let response {
+            mountWebView(response.view)
+        } else if preservesActiveResponse {
+            mountWebView(makeWebView())
+        }
         pdfPresentationFailed = false
         finishPendingBrowserNavigation(
             status: "failed",
@@ -2972,6 +2995,21 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                 baseURL = nil
                 showWebView()
             case .browserURL(let url, _, _):
+                if entry.requiresLiveBrowserDocument == true {
+                    if let response {
+                        showWebView()
+                        reportWebLoad(response.navigation)
+                    } else {
+                        webView.isHidden = true
+                        pdfView.isHidden = true
+                        browserResponseUnavailable.isHidden = false
+                        if let contentId = entry.contentId {
+                            onPresentation?(contentId, "failed", browserResponseUnavailable.text)
+                        }
+                    }
+                    applyCurrentInteractionState()
+                    return
+                }
                 beginPendingHTMLRender()
                 pendingViewportRestore = restoreViewport
                 guard let requestURL = URL(string: url) else {
@@ -3029,10 +3067,25 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         guard let visit = browserVisit, paintedWebNavigation === visit,
               webView.url?.absoluteString == entry.url else { return false }
         currentEntry = entry
+        if entry.requiresLiveBrowserDocument == true, let contentId = entry.contentId {
+            browserResponses[contentId] = BrowserResponse(view: webView, navigation: visit)
+        }
         authorizedVisitContentId = nil
         applyWebCanvas()
         applyCurrentInteractionState()
         return true
+    }
+
+    func retainBrowserResponses(for entryIDs: Set<String>) {
+        browserResponses = browserResponses.filter { entryIDs.contains($0.key) }
+    }
+
+    private func mountWebView(_ replacement: WKWebView) {
+        guard replacement !== webView else { return }
+        webView.removeFromSuperview()
+        webView = replacement
+        insertSubview(webView, at: 0)
+        setupBrowserNavigationObservers()
     }
 
     func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult {
@@ -3333,7 +3386,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
+        guard message.webView === webView, let body = message.body as? [String: Any] else { return }
         onInteractionBegan?()
 
         switch message.name {
@@ -3378,13 +3431,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         onStrokeBatch?(changed, canvasView.drawing.dataRepresentation())
     }
 
-    private func setupViewHierarchy() {
-#if os(visionOS)
-        backgroundColor = .clear
-#else
-        backgroundColor = .black
-#endif
-
+    private func configureWebView(_ webView: WKWebView) {
         webView.translatesAutoresizingMaskIntoConstraints = true
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -3403,6 +3450,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         #if !os(visionOS)
         webView.scrollView.keyboardDismissMode = .onDrag
         #endif
+    }
+
+    private func setupViewHierarchy() {
+#if os(visionOS)
+        backgroundColor = .clear
+#else
+        backgroundColor = .black
+#endif
 
         pdfView.translatesAutoresizingMaskIntoConstraints = false
         pdfView.backgroundColor = .black
@@ -3426,8 +3481,18 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         addSubview(webView)
         addSubview(pdfView)
         addSubview(canvasView)
+        browserResponseUnavailable.translatesAutoresizingMaskIntoConstraints = false
+        browserResponseUnavailable.text = "Form response unavailable"
+        browserResponseUnavailable.textColor = .white
+        browserResponseUnavailable.font = .preferredFont(forTextStyle: .body)
+        browserResponseUnavailable.numberOfLines = 0
+        browserResponseUnavailable.isHidden = true
+        addSubview(browserResponseUnavailable)
 
         NSLayoutConstraint.activate([
+            browserResponseUnavailable.centerXAnchor.constraint(equalTo: centerXAnchor),
+            browserResponseUnavailable.centerYAnchor.constraint(equalTo: centerYAnchor),
+            browserResponseUnavailable.widthAnchor.constraint(lessThanOrEqualTo: layoutMarginsGuide.widthAnchor),
             pdfView.leadingAnchor.constraint(equalTo: leadingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: trailingAnchor),
             pdfView.topAnchor.constraint(equalTo: topAnchor),
@@ -3439,7 +3504,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         ])
     }
 
-    private func setupScripts() {
+    private func setupScripts(for webView: WKWebView) {
         let script = WKUserScript(source: bridgeScript(), injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         let controller = webView.configuration.userContentController
         controller.addUserScript(script)
@@ -3500,20 +3565,26 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         }
     }
 
-    private func resetWebPresentation() {
+    private func resetWebPresentation(stopLoading: Bool = true) {
         presentationGeneration += 1
+        browserResponseUnavailable.isHidden = true
         authorizedVisitContentId = nil
+        authorizedVisitRequiresLiveDocument = false
         browserVisit = nil
         paintedWebNavigation = nil
         failedWebNavigation = nil
         presentationLoad = nil
         presentationFragment = nil
-        webView.stopLoading()
+        if stopLoading { webView.stopLoading() }
         finishPendingHTMLRender()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard webView === self.webView, browserResponseUnavailable.isHidden else { return .cancel }
         let type = navigationAction.navigationType
+        if currentEntry?.requiresLiveBrowserDocument == true, type == .reload || type == .formResubmitted {
+            return .cancel
+        }
         guard !webView.isHidden, navigationAction.targetFrame?.isMainFrame == true,
               let url = navigationAction.request.url, ["http", "https"].contains(url.scheme ?? ""),
               type != .reload,
@@ -3521,8 +3592,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
               presentationLoad == nil || type != .other,
               let contentId = currentEntry?.contentId, let onBrowserVisit else { return .allow }
         let generation = presentationGeneration
-        let sameDocument = (navigationAction.request.httpMethod ?? "GET") == "GET"
-            && isFragmentNavigation(from: webView.url, to: url)
+        let requiresLiveDocument = (navigationAction.request.httpMethod ?? "GET") != "GET"
+        let sameDocument = !requiresLiveDocument && isFragmentNavigation(from: webView.url, to: url)
         return await withCheckedContinuation { decision in
             let ordered = onBrowserVisit(contentId) { [weak self] allowed in
                 guard allowed, let self, self.presentationGeneration == generation,
@@ -3533,6 +3604,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                 // Fragment navigation scrolls the current document and may never call didCommit.
                 if !sameDocument {
                     self.authorizedVisitContentId = contentId
+                    self.authorizedVisitRequiresLiveDocument = requiresLiveDocument
                     self.browserVisit = nil
                 }
                 decision.resume(returning: .allow)
@@ -3552,7 +3624,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation, !webView.isHidden, presentationLoad !== navigation else { return }
+        guard webView === self.webView, let navigation, !webView.isHidden, presentationLoad !== navigation else { return }
         if pendingBrowserVisit {
             presentationLoad = nil
             presentationFragment = nil
@@ -3564,11 +3636,12 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard let navigation, !webView.isHidden else { return }
+        browserResponses = browserResponses.filter { $0.value.view !== webView }
+        guard webView === self.webView, let navigation, !webView.isHidden else { return }
         if browserVisit === navigation, let contentId = authorizedVisitContentId, let url = webView.url {
             paintedWebNavigation = navigation
             let generation = presentationGeneration
-            onBrowserVisitCommitted?(contentId, url) { [weak self] in
+            onBrowserVisitCommitted?(contentId, url, authorizedVisitRequiresLiveDocument) { [weak self] in
                 self?.presentationGeneration == generation && self?.browserVisit === navigation
             }
         } else if presentationLoad === navigation, presentationFragment == nil,
@@ -3578,7 +3651,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let navigation, !webView.isHidden else { return }
+        guard webView === self.webView, let navigation, !webView.isHidden else { return }
         if presentationLoad === navigation {
             if let fragment = presentationFragment {
                 restorePresentationFragment(fragment, navigation: navigation)
@@ -3653,7 +3726,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard !webView.isHidden, !pdfPresentationFailed else { return }
+        browserResponses = browserResponses.filter { $0.value.view !== webView }
+        guard webView === self.webView, !webView.isHidden, !pdfPresentationFailed else { return }
         finishPendingBrowserNavigation(status: "failed", errorMessage: "Web content process stopped", url: webView.url?.absoluteString)
         if let contentId = currentEntry?.contentId { onPresentation?(contentId, "loading", nil) }
         render(entry: currentEntry, restoreViewport: lastViewport)
@@ -3665,7 +3739,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard navigationAction.targetFrame == nil,
+        guard webView === self.webView, browserResponseUnavailable.isHidden, navigationAction.targetFrame == nil,
               let externalURL = SurfAceExternalBrowserURL.resolve(navigationAction.request.url?.absoluteString ?? "") else {
             return nil
         }
@@ -3674,16 +3748,20 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        browserResponses = browserResponses.filter { $0.value.navigation !== navigation }
+        guard webView === self.webView else { return }
         failWebNavigation(navigation, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
         failWebNavigation(navigation, error: error)
     }
 
     private func failWebNavigation(_ navigation: WKNavigation?, error: Error) {
         guard let navigation, !webView.isHidden,
-              presentationLoad === navigation || browserVisit === navigation else { return }
+              presentationLoad === navigation || browserVisit === navigation
+                || (currentEntry?.requiresLiveBrowserDocument == true && paintedWebNavigation === navigation) else { return }
         if browserVisit === navigation, authorizedVisitContentId != nil {
             authorizedVisitContentId = nil
             browserVisit = nil
@@ -4203,7 +4281,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 
     private var canCapturePresentation: Bool {
         window?.windowScene?.activationState == .foregroundActive && !pendingBrowserVisit
-            && !pdfPresentationFailed && bounds.width > 1 && bounds.height > 1
+            && browserResponseUnavailable.isHidden && !pdfPresentationFailed && bounds.width > 1 && bounds.height > 1
     }
 
     private func capturePresentation(includeCanvas: Bool) async -> String? {
