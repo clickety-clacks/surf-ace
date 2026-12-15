@@ -3356,11 +3356,13 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        let changed = syncTrackedStrokes(with: canvasView.drawing.strokes, emitChanges: !isApplyingProgrammaticDrawingChange)
-        if !isApplyingProgrammaticDrawingChange, !changed.isEmpty {
-            onInteractionBegan?()
-            onStrokeBatch?(changed, canvasView.drawing.dataRepresentation())
-        }
+        // Programmatic updates reconcile stroke IDs at the call site. In particular,
+        // a finger stroke still needs to be reported by handleFingerStroke.
+        guard !isApplyingProgrammaticDrawingChange else { return }
+        let changed = syncTrackedStrokes(with: canvasView.drawing.strokes, emitChanges: true)
+        guard !changed.isEmpty else { return }
+        onInteractionBegan?()
+        onStrokeBatch?(changed, canvasView.drawing.dataRepresentation())
     }
 
     private func setupViewHierarchy() {
