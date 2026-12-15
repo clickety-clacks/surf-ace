@@ -1,79 +1,59 @@
-# @surf-ace/ios
+# Surf Ace for Apple platforms
 
-Surf Ace's Apple-platform client package contains the shared iOS/iPadOS runtime
-and the native visionOS SurfAceSpatial target.
+Use the `SurfAce` scheme in `SurfAce.xcodeproj` for iPhone and iPad and `SurfAceSpatial` in the same project for visionOS. Apple TV remains frozen and is excluded from this release and its checks. The iPad app uses the existing `co.clicketyclacks.SurfAce` bundle identifier.
 
-The visionOS target uses the same current lockless client model as iOS. It
-reuses the local HTTP/WebSocket runtime, Bonjour discovery, surface
-registration, topology handling, and pane geometry snapshot reporting.
+Surf Ace discovers the fleet WebSocket with Bonjour. To supply an address instead, open the globe menu and save the fleet service URL. When moving to a different fleet, choose **Switch fleet…**, review the probed fleet ID and address, then confirm. A saved fleet remains selected through reconnects and restarts.
 
-The client uses `SURF_ACE_SERVER` (a `ws://` or `wss://` URL) first for
-central registration, then discovers `_surf-ace._tcp` advertisements with
-`role=server`. Registration uses the persisted signing identity and stores
-allocated window labels in the lockless authority generation. Direct controller
-pairing remains on the client WebSocket endpoint. Configured registration is
-attempted first; a successful configured registration does not start browsing.
-Only absent, invalid, or failed configuration enters Bonjour discovery.
+## Unsigned iPad Simulator
 
-An operator can also save a registry URL in the installed app (the network
-button in the pane controls opens the Registry settings). The saved value must
-be a `ws://` or `wss://` URL with a host, is validated before saving, and
-persists across relaunch. Selection order is `SURF_ACE_SERVER`, then the saved
-URL, then Bonjour; an invalid value is reported and skipped, an unreachable one
-is reported and kept so the next retry tries it first, and clearing it returns
-to Bonjour. Bonjour-learned addresses are never saved.
+Run the checks from an assembled checkout in a disposable test allocation. The fixture uses a loopback WebSocket and HTTP server. It drives the production app and records the ordered display trace, pane captures, Simulator screenshots, and screen video in the scratch directory.
 
-Transport security is narrow by design: hostname URLs, all `wss://` URLs, and
-non-local numeric URLs continue through URLSession and ATS. A local-use numeric
-`ws://` endpoint uses Network.framework's WebSocket transport to avoid the
-numeric-host ATS rejection, while route selection retains the configured-first
-then Bonjour fallback contract. If a configured numeric attempt fails, the
-existing advertised-controller fallback may be selected and the configured route
-is retried while fallback remains healthy. No arbitrary-loads exception, LAN
-scan, or remote transport weakening is used.
-
-Release acceptance environments:
-
-- Linux host: Electron/client acceptance and configured-controller checks.
-- macOS host: macOS acceptance checks.
-- iPad simulator on the macOS host: the supported Apple client acceptance target. Use only
-  installed iPad simulator destinations reported by Xcode, or the generic
-  simulator destination for a build-only check; do not assume a device name.
-- Spatial release attempt: use the shared `SurfAceSpatial` scheme's Release
-  Archive action to attempt a visionOS archive, then attempt registration on
-  the intended device if archiving succeeds. If archiving or registration fails,
-  retain the source commit, Xcode and SDK versions, scheme and destination,
-  exact command, complete build output or result bundle, and any device
-  registration error. Record the attempt and use this evidence for the release
-  decision; an attempt alone does not establish Spatial acceptance.
-
-For an installed Xcode toolchain, enumerate the available destinations first,
-then select an installed iPad simulator ID for the focused test:
-
-```bash
-xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAce -showdestinations
-xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAce -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing
-xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAce -configuration Debug -sdk iphonesimulator -destination 'platform=iOS Simulator,id=<installed-iPad-simulator-id>' CODE_SIGNING_ALLOWED=NO test-without-building
+```sh
+packages/ios/Proof/run-simulator.sh "$SCRATCH"
 ```
 
-Surf Ace accepts only fresh or already-valid current lockless state. It does not
-ship a state translation or recovery executable.
+For a manually built app and an isolated service, use the actual Simulator identifier and service address. The hint is scoped to the launched process.
 
-Web pages (`browser_url` and supplied HTML) use WebKit's opaque browser canvas:
-white when the document supplies no background, with author color schemes and
-media queries handled by WebKit. Generated presentations such as idle and
-markdown retain their existing transparent composition. The shared surface host
-provides the same behavior on iOS/iPadOS and visionOS; tvOS renders HTML as a
-native text diagnostic rather than a WebKit browser.
+```sh
+xcrun simctl install "$SIMULATOR" "$APP"
+SIMCTL_CHILD_SURF_ACE_URL="$SERVICE_URL" xcrun simctl launch "$SIMULATOR" co.clicketyclacks.SurfAce
+xcrun simctl terminate "$SIMULATOR" co.clicketyclacks.SurfAce
+```
 
-The focused `SurfAceWebCanvasRenderingTests` rendering test compares the real
-pane host with an unmodified WebKit view in light and dark appearance. Set
-`SURF_ACE_CANVAS_ACCEPTANCE_URL` in the test environment to include a reachable
-sign-in page. Screenshots are retained as result-bundle attachments. Desktop's
-`packages/electron/scripts/test-browser-canvas.mjs` exercises the production
-renderer in a temporary profile against ordinary Chromium windows; it uses the
-same optional URL and writes screenshots under `SURF_ACE_CANVAS_OUTPUT`.
+Keep the requested pane's window in the foreground for capture. On iPad Simulator, swipe from the bottom edge to the middle and hold to open the app switcher, then tap the Surf Ace preview for the window you want. When the **Show All Windows** control appears, you can also tap it and choose the window there. Capture describes the pane's logical viewport and the decoded PNG dimensions. For a manual run, start the unified log stream and video before changing the topology.
 
-Electron guests also disable their default transparency so Chromium can paint
-its own canvas. A white CSS backing alone cannot provide the dark canvas of a
-page that opts into a dark color scheme.
+```sh
+xcrun simctl spawn "$SIMULATOR" log stream --style ndjson --level info \
+  --predicate 'process == "SurfAce" AND (eventMessage CONTAINS "badgeTrace" OR eventMessage CONTAINS "wireTrace")' \
+  > simulator-log.ndjson
+xcrun simctl io "$SIMULATOR" recordVideo --codec=h264 screen.mp4
+xcrun simctl io "$SIMULATOR" screenshot screen.png
+jq -Rr 'fromjson? | .eventMessage? // empty | fromjson? | select(.type == "badgeTrace" or .type == "wireTrace")' \
+  simulator-log.ndjson > display.jsonl
+```
+
+Stop the recording with Ctrl-C to finalize the video. The display trace includes the fleet ID and committed inventory revision at badge changes and the exact exchange ID for an announce and its assignment. Compare the ordered trace with service observations and use the continuous recording for pixel evidence.
+
+For the interaction proof against an isolated fleet service, first show content in an enrolled iPad pane with the service running. Stop the isolated service and run the UI test on that same Simulator. It opens the saved pane, exercises rotation, draws with simulated touch, commits Done while offline, and backgrounds and foregrounds the app. Restart the service, relaunch the app, and verify that a journal consumer receives and acknowledges the saved frame.
+
+```sh
+xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAceOutboundProof \
+  -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$SCRATCH/UI" \
+  -parallel-testing-enabled NO -resultBundlePath "$SCRATCH/apple-interactions.xcresult" \
+  -only-testing:SurfAceResizeUITests/SurfAceResizeUITests/testOutboundRotationBackgroundAndOfflineDone \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO test
+```
+
+The unsigned visionOS build uses the simulator SDK and writes to scratch.
+
+```sh
+xcodebuild -project packages/ios/SurfAce.xcodeproj -target SurfAceSpatial -sdk xrsimulator \
+  -configuration Debug ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+  "OBJROOT=$SCRATCH/spatial-obj" "SYMROOT=$SCRATCH/spatial-products" build
+```
+
+## Build provenance and attended checks
+
+Xcode Cloud embeds its source commit in the app. Builds from an exported source tree can set `SURF_ACE_SOURCE_COMMIT` to the exact checkout commit. The fleet hello reports that commit, release version, and Apple platform.
+
+For attended iPad acceptance, record the Cloud commit and build numbers for both builds. Check finger and Pencil drawing, offline Done and retry, orientation changes with the same frozen frame geometry, and disconnect and rejoin across Wi-Fi changes. Install the second Cloud build over the first and verify that private enrollment, panes, history and queued drawing frames survive. Attribute these observations separately from Simulator evidence.

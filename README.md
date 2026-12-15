@@ -3,8 +3,8 @@
 Surf Ace is a fleet of agent-driven displays. The fleet service owns durable
 names and forwards commands. Each display owns its layout, work, and
 presentation, and opens one outbound connection to the service. Electron
-displays run on Linux and macOS. Apple clients retain their supported iPadOS,
-visionOS, and tvOS targets.
+displays run on Linux and macOS. The Apple redesign covers iOS, iPadOS and
+visionOS. Apple TV remains frozen and is excluded from this release.
 
 ## Use the CLI
 

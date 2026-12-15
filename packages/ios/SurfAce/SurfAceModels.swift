@@ -96,6 +96,8 @@ func surfAcePaneContentCanScale(_ entry: SurfAcePaneEntry) -> Bool {
     switch entry.payload {
     case .html, .image, .pdf, .terminal, .markdown, .browserURL:
         return true
+    case .localFile(let type, _, _):
+        return type != .video && type != .canvas
     case .canvas, .video, nil:
         return false
     }
@@ -133,6 +135,7 @@ enum SurfAceFramePayload: Equatable, Codable {
     case html(html: String, baseURL: String?)
     case image(data: String, mediaType: String, alt: String?)
     case pdf(data: String)
+    case localFile(type: SurfAceContentType, name: String, mediaType: String)
     case terminal(lines: [String], scrollback: Int)
     case markdown(markdown: String)
     case video(url: String)
@@ -150,6 +153,8 @@ enum SurfAceFramePayload: Equatable, Codable {
         case html
         case kind
         case lines
+        case name
+        case type
         case markdown
         case mediaType
         case scrollback
@@ -173,6 +178,10 @@ enum SurfAceFramePayload: Equatable, Codable {
             )
         case "pdf":
             self = .pdf(data: try container.decode(String.self, forKey: .data))
+        case "localFile":
+            self = .localFile(type: try container.decode(SurfAceContentType.self, forKey: .type),
+                              name: try container.decode(String.self, forKey: .name),
+                              mediaType: try container.decode(String.self, forKey: .mediaType))
         case "terminal":
             self = .terminal(
                 lines: try container.decode([String].self, forKey: .lines),
@@ -213,6 +222,11 @@ enum SurfAceFramePayload: Equatable, Codable {
         case .pdf(let data):
             try container.encode("pdf", forKey: .kind)
             try container.encode(data, forKey: .data)
+        case .localFile(let type, let name, let mediaType):
+            try container.encode("localFile", forKey: .kind)
+            try container.encode(type, forKey: .type)
+            try container.encode(name, forKey: .name)
+            try container.encode(mediaType, forKey: .mediaType)
         case .terminal(let lines, let scrollback):
             try container.encode("terminal", forKey: .kind)
             try container.encode(lines, forKey: .lines)
@@ -234,6 +248,11 @@ enum SurfAceFramePayload: Equatable, Codable {
             try container.encodeIfPresent(fallbackSnapshotTargetId, forKey: .fallbackSnapshotTargetId)
         }
     }
+}
+
+func surfAceLocalContentFile(_ name: String) -> URL {
+    URL.applicationSupportDirectory.appending(path: "SurfAce/Outbound/Content", directoryHint: .isDirectory)
+        .appendingPathComponent(name)
 }
 
 struct SurfAceFrame: Equatable {
@@ -553,6 +572,7 @@ struct SurfAcePaneEntry: Codable {
     var scrollable: Bool
     var interactive: Bool
     var url: String?
+    var requiresLiveBrowserDocument: Bool?
     var drawingData: Data
     var strokesById: [String: SurfAceStroke]
 
@@ -1049,6 +1069,9 @@ struct SurfAcePersistedSurfaceTopology: Codable {
 @MainActor
 protocol SurfAcePaneBridging: AnyObject {
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?)
+    func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool
+    func retainBrowserResponses(for entryIDs: Set<String>)
+    func observeBrowserPresentation(contentId: String)
     func reloadBrowserURL()
     func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult
     func setContentScale(_ scale: CGFloat)
@@ -1056,6 +1079,7 @@ protocol SurfAcePaneBridging: AnyObject {
     func restoreDrawing(from drawingData: Data, strokes: [SurfAceStroke]) -> Bool
     func restoreDrawingStrokes(_ strokes: [SurfAceStroke]) -> Bool
     func captureDrawingData() -> Data
+    func captureStrokes() -> [SurfAceStroke]
     func fetchSnapshot() async -> SurfAceSurfaceSnapshot?
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot?
     func fetchSnapshotMetadata() async -> SurfAceSurfaceSnapshot?
@@ -1068,6 +1092,10 @@ protocol SurfAcePaneBridging: AnyObject {
 }
 
 extension SurfAcePaneBridging {
+    func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool { false }
+    func retainBrowserResponses(for entryIDs: Set<String>) {}
+    func observeBrowserPresentation(contentId: String) {}
+    func captureStrokes() -> [SurfAceStroke] { [] }
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot? { nil }
     func reloadBrowserURL() {}
     func setContentScale(_ scale: CGFloat) {}
@@ -1192,6 +1220,7 @@ final class SurfAcePaneModel {
     var lastPage: (page: Int, totalPages: Int, pageText: String?)?
     var lastMeasuredSize = CGSize(width: 1, height: 1)
     var geometrySnapshot: SurfAcePaneGeometrySnapshot?
+    var coveredForPresentation = false
     var pendingFlushStrokes: [SurfAceStroke] = []
     var deliveredClosedFrameCount = 0
     var firstPendingStrokeAt: Int64?

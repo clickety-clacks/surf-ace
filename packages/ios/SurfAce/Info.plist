@@ -18,12 +18,10 @@
 	<string>APPL</string>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_surf-ace._tcp</string>
+		<string>_surf-ace-fleet._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Surf Ace announces itself on your local network so paired controllers can discover the surface and render content.</string>
-	<key>SurfAceDirectEndpoint</key>
-	<string>$(SURF_ACE_DIRECT_ENDPOINT)</string>
+	<string>Surf Ace finds and connects to the fleet service on your local network.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
