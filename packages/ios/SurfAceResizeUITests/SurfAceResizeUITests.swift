@@ -193,11 +193,14 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(posted.waitForExistence(timeout: 15))
         try await verifyBrowserProof("capture-same-url-form", at: gate)
 
+        if !back.exists && restoreToolbar.exists { restoreToolbar.tap() }
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
         back.tap()
         XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
         try await verifyBrowserProof("capture-after-same-url-form-back", at: gate)
 
         let forward = app.buttons["Browser Forward"].firstMatch
+        if !forward.exists && restoreToolbar.exists { restoreToolbar.tap() }
         XCTAssertTrue(forward.waitForExistence(timeout: 15))
         forward.tap()
         try await verifyBrowserProof("capture-after-same-url-form-forward", at: gate)
