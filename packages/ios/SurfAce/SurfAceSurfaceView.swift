@@ -2929,7 +2929,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         resetWebPresentation(stopLoading: !preservesActiveResponse || pendingBrowserVisit)
         currentEntry = entry
         let replacesView = response.map { $0.view !== webView } ?? preservesActiveResponse
-        guard replacesView, let destination = entry?.url, sourceAvailable else {
+        guard replacesView, entry?.url != nil, sourceAvailable else {
             if let response { mountWebView(response.view) }
             else if preservesActiveResponse { mountWebView(makeWebView()) }
             renderPrepared(entry: entry, restoreViewport: restoreViewport, response: response)
@@ -2939,13 +2939,13 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         let source = webView
         transferringBrowserContext = true
         source.isHidden = true
-        // Transfer the draft before the next same-origin document's scripts run.
+        // The requested history URL can redirect. Match the origins of the actual documents.
         Task { @MainActor [weak self] in
             guard let self, self.presentationGeneration == generation else { return }
             let storage = try? await source.callAsyncJavaScript("""
-                if (location.origin === 'null' || location.origin !== new URL(destination).origin) return null;
+                if (location.origin === 'null') return null;
                 return JSON.stringify({origin: location.origin, values: Object.fromEntries(Object.entries(sessionStorage))});
-                """, arguments: ["destination": destination], contentWorld: .defaultClient) as? String
+                """, contentWorld: .defaultClient) as? String
             guard self.presentationGeneration == generation else { return }
             if let response, let storage, self.browserResponses[entry?.contentId ?? ""]?.view === response.view {
                 _ = try? await response.view.callAsyncJavaScript("""
