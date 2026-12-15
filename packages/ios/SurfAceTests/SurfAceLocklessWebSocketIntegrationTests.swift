@@ -24,10 +24,8 @@ final class SurfAceLocklessWebSocketIntegrationTests: XCTestCase {
         let result = try await fleet.show(path: "/paint", in: self)
         let entryId = try XCTUnwrap(result.fields["entryId"]?.fleetString)
         let image: UIImage = try await eventually("mounted WebKit paints the commanded page") {
-            guard mounted.isForeground, web.title == "Surf Ace /paint",
-                  let snapshot = try? await web.takeSnapshot(configuration: nil),
-                  self.hasExpectedVisiblePixel(in: snapshot.cgImage) else { return nil }
-            return snapshot
+            guard pane.currentEntry.contentId == entryId else { return nil }
+            return await mounted.paintedFixture(title: "Surf Ace /paint")
         }
         XCTAssertTrue(mounted.webView === web, "HTML and history stay in the mounted native viewer")
         XCTAssertEqual(pane.currentEntry.contentId, entryId)
@@ -134,23 +132,6 @@ final class SurfAceLocklessWebSocketIntegrationTests: XCTestCase {
                        [try XCTUnwrap(one.fields["entryId"])])
     }
 
-    private func hasExpectedVisiblePixel(in image: CGImage?) -> Bool {
-        guard let image,
-              let context = CGContext(data: nil, width: image.width, height: image.height,
-                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        else { return false }
-        // Preserve image pixels instead of reducing the entire snapshot to one pixel.
-        context.setBlendMode(.copy)
-        context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: CGFloat(image.height)))
-        return withExtendedLifetime(context) {
-            guard let data = context.data else { return false }
-            let offset = (image.height / 2) * context.bytesPerRow + (image.width / 2) * 4
-            let pixel = data.assumingMemoryBound(to: UInt8.self).advanced(by: offset)
-            return pixel[3] > 240 && pixel[1] > 180 && pixel[0] < 80 && pixel[2] < 130
-        }
-    }
-
     func testMountedPixelSamplerRejectsWrongOrAbsentContent() throws {
         let green: [UInt8] = [20, 220, 80, 255]
         let red: [UInt8] = [220, 20, 80, 255]
@@ -170,10 +151,10 @@ final class SurfAceLocklessWebSocketIntegrationTests: XCTestCase {
                     | CGBitmapInfo.byteOrder32Big.rawValue), provider: provider, decode: nil,
                 shouldInterpolate: false, intent: .defaultIntent))
         }
-        XCTAssertTrue(hasExpectedVisiblePixel(in: try image(background: red, center: green)))
-        XCTAssertFalse(hasExpectedVisiblePixel(in: try image(background: green, center: red)))
-        XCTAssertFalse(hasExpectedVisiblePixel(in: try image(background: green, center: [0, 0, 0, 0])))
-        XCTAssertFalse(hasExpectedVisiblePixel(in: nil))
+        XCTAssertTrue(SurfAceMountedTestPane.hasExpectedVisiblePixel(in: try image(background: red, center: green)))
+        XCTAssertFalse(SurfAceMountedTestPane.hasExpectedVisiblePixel(in: try image(background: green, center: red)))
+        XCTAssertFalse(SurfAceMountedTestPane.hasExpectedVisiblePixel(in: try image(background: green, center: [0, 0, 0, 0])))
+        XCTAssertFalse(SurfAceMountedTestPane.hasExpectedVisiblePixel(in: nil))
     }
 
     func testForegroundRestoreInTestHostDoesNotPublishBonjour() async throws {
@@ -402,7 +383,7 @@ extension XCTestCase {
         return fleet
     }
 
-    func makeOutboundRuntime(location: URL?, discovery: Bool = true,
+    func makeOutboundRuntime(location: URL?, bonjourFixture: (name: String, endpoint: URL)? = nil,
         annotationModeMutationPreparation: (@Sendable (Bool) async throws -> Void)? = nil
     ) throws -> (SurfAceRuntime, URL) {
         let suite = "SurfAceOutboundTest-\(UUID().uuidString)"
@@ -414,13 +395,15 @@ extension XCTestCase {
             try? FileManager.default.removeItem(at: directory)
         }
         let runtime = SurfAceRuntime(userDefaults: defaults, locklessStateURL: stateURL,
-            configuredRegistryURL: location, annotationClientId: suite, enableFleetDiscovery: discovery,
-            isolatedTestLoopback: true, annotationModeMutationPreparation: annotationModeMutationPreparation)
+            configuredRegistryURL: location, annotationClientId: suite,
+            fleetDiscoveryFixture: bonjourFixture.map { .bonjour(name: $0.name, endpoint: $0.endpoint) }
+                ?? .endpoints(location.map { [$0] } ?? []), isolatedTestLoopback: true,
+            annotationModeMutationPreparation: annotationModeMutationPreparation)
         return (runtime, stateURL)
     }
 
-    func makeOutboundTestRuntime(location: URL?, discovery: Bool = true) throws -> SurfAceRuntime {
-        try makeOutboundRuntime(location: location, discovery: discovery).0
+    func makeOutboundTestRuntime(location: URL) throws -> SurfAceRuntime {
+        try makeOutboundRuntime(location: location).0
     }
 
     func openOutboundTestSurface(_ runtime: SurfAceRuntime, sceneKey: String = UUID().uuidString) async throws
@@ -465,8 +448,29 @@ final class SurfAceMountedTestPane {
         return find(host.view)
     }
 
-    var isForeground: Bool {
-        window.isKeyWindow && !window.isHidden && window.windowScene?.activationState == .foregroundActive
+    func paintedFixture(title: String) async -> UIImage? {
+        guard window.isKeyWindow, !window.isHidden, window.windowScene?.activationState == .foregroundActive,
+              let web = webView, web.title == title,
+              let snapshot = try? await web.takeSnapshot(configuration: nil),
+              Self.hasExpectedVisiblePixel(in: snapshot.cgImage) else { return nil }
+        return snapshot
+    }
+
+    static func hasExpectedVisiblePixel(in image: CGImage?) -> Bool {
+        guard let image,
+              let context = CGContext(data: nil, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        else { return false }
+        // Preserve image pixels instead of reducing the entire snapshot to one pixel.
+        context.setBlendMode(.copy)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: CGFloat(image.height)))
+        return withExtendedLifetime(context) {
+            guard let data = context.data else { return false }
+            let offset = (image.height / 2) * context.bytesPerRow + (image.width / 2) * 4
+            let pixel = data.assumingMemoryBound(to: UInt8.self).advanced(by: offset)
+            return pixel[3] > 240 && pixel[1] > 180 && pixel[0] < 80 && pixel[2] < 130
+        }
     }
 
     func close() {
@@ -493,6 +497,7 @@ final class SurfAceTestFleet {
     let installationId = "1"
     private(set) var inventories: [SurfAceFleetInventory] = []
     private(set) var displayHellos: [SurfAceFleetMessage] = []
+    private(set) var agentHelloCount = 0
     private(set) var targets: [SurfAceFleetTarget] = []
 
     init(fleetId: String) { self.fleetId = fleetId }
@@ -591,6 +596,8 @@ final class SurfAceTestFleet {
                     if role == "display" {
                         displayHellos.append(message)
                         displayHello = displayHellos.count
+                    } else if role == "agent" {
+                        agentHelloCount += 1
                     }
                     try await send(SurfAceFleetMessage("welcome", id: id, fields: [
                         "fleetId": .string(fleetId), "installationId": .string(installationId),

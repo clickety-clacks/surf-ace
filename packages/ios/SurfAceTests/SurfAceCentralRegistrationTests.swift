@@ -1,5 +1,6 @@
 import Foundation
 import dnssd
+import UIKit
 import XCTest
 @testable import SurfAce
 
@@ -20,33 +21,45 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
 
     func testDiscoversLocalOnlyFleetAndConfirmsItsInventoryWithoutAHint() async throws {
         let fleet = try await startTestFleet()
+        let unrelated = try await startTestFleet()
         let serviceName = "Surf Ace XCTest \(fleet.fleetId)"
         let registration = try fleet.advertiseLocally(name: serviceName)
+        let unrelatedRegistration = try unrelated.advertiseLocally(name: "Surf Ace XCTest \(unrelated.fleetId)")
         defer { DNSServiceRefDeallocate(registration) }
+        defer { DNSServiceRefDeallocate(unrelatedRegistration) }
 
-        let browse = SurfAceTestFleetBrowse()
-        defer { browse.stop() }
-        let visible = try await eventually("local-only fleet appears in the Bonjour browse") {
-            browse.saw(serviceName) ? browse.names : nil
-        }
-        // Avoid starting a test display on a network with another fleet advertisement.
-        guard visible == [serviceName] else {
-            XCTFail("The Bonjour test requires its isolated fleet to be the only visible service")
-            return
-        }
-
-        let runtime = try makeOutboundTestRuntime(location: nil)
+        let (runtime, _) = try makeOutboundRuntime(location: nil, bonjourFixture: (serviceName, fleet.location))
         guard runtime.outboundServiceLocations.isEmpty, runtime.outboundFleetId == nil else {
             XCTFail("The discovery test must start without a configured or saved fleet")
             return
         }
         let surface = try await openOutboundTestSurface(runtime)
+        let pane = try XCTUnwrap(surface.panes.first)
+        let mounted = try SurfAceMountedTestPane(runtime: runtime, surface: surface)
+        defer { mounted.close() }
         try await fleet.waitForDisplay(in: self)
         XCTAssertEqual(runtime.outboundFleetId, fleet.fleetId)
         let target = try XCTUnwrap(fleet.targets.first)
         XCTAssertEqual(target.fleetId, fleet.fleetId)
         let show = try await fleet.show(path: "/discovered", in: self)
-        XCTAssertEqual(surface.panes.first?.currentEntry.contentId, show.fields["entryId"]?.fleetString)
+        let entryId = try XCTUnwrap(show.fields["entryId"]?.fleetString)
+        let image: UIImage = try await eventually("the discovered entry paints in the foreground pane") {
+            guard pane.currentEntry.contentId == entryId else { return nil }
+            return await mounted.paintedFixture(title: "Surf Ace /discovered")
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "bonjour-show-mounted-visible"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        await fleet.stop()
+        await fleet.disconnectDisplay()
+        _ = try await eventually("chosen Bonjour endpoint goes offline") {
+            surface.connectionBarState == .disconnected && runtime.outboundConnectionDescription != nil ? true : nil
+        }
+        XCTAssertEqual(runtime.outboundFleetId, fleet.fleetId)
+        XCTAssertEqual(pane.currentEntry.contentId, entryId)
+        XCTAssertEqual(unrelated.agentHelloCount, 0)
+        XCTAssertTrue(unrelated.displayHellos.isEmpty)
         await runtime.stop()
     }
 
@@ -87,6 +100,9 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
     func testSavedFleetRejectsAnotherHintAndReturnsThroughSavedAddress() async throws {
         let original = try await startTestFleet()
         let other = try await startTestFleet()
+        let unrelated = try await startTestFleet()
+        let unrelatedRegistration = try unrelated.advertiseLocally(name: "Surf Ace XCTest \(unrelated.fleetId)")
+        defer { DNSServiceRefDeallocate(unrelatedRegistration) }
         let (first, stateURL) = try makeOutboundRuntime(location: original.location)
         let sceneKey = "saved-fleet"
         let surface = try await openOutboundTestSurface(first, sceneKey: sceneKey)
@@ -97,7 +113,8 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         let hellos = original.displayHellos.count
         let restored = SurfAceRuntime(
             userDefaults: registrySettingDefaults(), locklessStateURL: stateURL,
-            configuredRegistryURL: other.location, isolatedTestLoopback: true
+            configuredRegistryURL: other.location, fleetDiscoveryFixture: .endpoints([other.location, original.location]),
+            isolatedTestLoopback: true
         )
         let recovered = try await openOutboundTestSurface(restored, sceneKey: sceneKey)
         XCTAssertEqual(recovered.surfaceId, surface.surfaceId)
@@ -108,12 +125,18 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         let saved = try XCTUnwrap(restored.outboundBinding)
         let adapter = try restored.locklessAuthorityForLocalMutation()
         let beforeOutage = await adapter.snapshot()
+        let previousForeignProbes = other.agentHelloCount
         await original.stop()
         await original.disconnectDisplay()
         _ = try await eventually("only the foreign fleet answers and the saved binding stays offline") {
             restored.outboundConnectionDescription == "Saved fleet is unavailable; another fleet answered" ? true : nil
         }
         let duringOutage = await adapter.snapshot()
+        XCTAssertGreaterThan(other.agentHelloCount, previousForeignProbes)
+        let unlistedProbe = await restored.checkOutboundFleetURL(unrelated.location.absoluteString)
+        XCTAssertNil(unlistedProbe)
+        XCTAssertEqual(unrelated.agentHelloCount, 0)
+        XCTAssertTrue(unrelated.displayHellos.isEmpty)
         XCTAssertEqual(restored.outboundBinding, saved)
         XCTAssertTrue(other.displayHellos.isEmpty)
         XCTAssertEqual(duringOutage.liveSurfaces[recovered.surfaceId], beforeOutage.liveSurfaces[recovered.surfaceId])
@@ -315,32 +338,6 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         XCTAssertFalse(reason.isEmpty)
     }
 
-}
-
-@MainActor
-private final class SurfAceTestFleetBrowse: NSObject, @preconcurrency NetServiceBrowserDelegate {
-    private let browser = NetServiceBrowser()
-    private(set) var names = Set<String>()
-    private var sawCompleteBatch = false
-
-    override init() {
-        super.init()
-        browser.delegate = self
-        browser.searchForServices(ofType: "_surf-ace-fleet._tcp.", inDomain: "local.")
-    }
-
-    func saw(_ name: String) -> Bool { sawCompleteBatch && names.contains(name) }
-    func stop() { browser.stop() }
-
-    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        names.insert(service.name)
-        sawCompleteBatch = !moreComing
-    }
-
-    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
-        names.remove(service.name)
-        sawCompleteBatch = !moreComing
-    }
 }
 
 @MainActor

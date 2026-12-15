@@ -387,7 +387,7 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         let identity = SurfAceIdentity(privateKey: key, publicKeyRaw: key.publicKey.rawRepresentation,
                                        fingerprint: "history-test")
         let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: try locklessStateURL(),
-                                     isolatedTestLoopback: true, isolatedTestIdentity: identity)
+                                     enableFleetDiscovery: false, isolatedTestLoopback: true, isolatedTestIdentity: identity)
         await runtime.restoreLocklessAuthority(reason: "caller-regression")
         let registered = await runtime.registerSurfaceForScene(sceneKey: "caller-regression")
         let surface = try XCTUnwrap(registered)
@@ -1201,7 +1201,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testLocklessBackgroundForegroundRestoresAuthorityBeforeSceneAdmission() async throws {
         let stateURL = try locklessStateURL()
-        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL)
+        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                     enableFleetDiscovery: false)
         XCTAssertFalse(runtime.isSceneAuthorityReady)
 
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
@@ -1326,7 +1327,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
     func testFinalWindowCloseDoesNotRestoreTheClosedSurfaceIdentity() async throws {
         let runtime = SurfAceRuntime(
             userDefaults: isolatedUserDefaults(),
-            locklessStateURL: try locklessStateURL()
+            locklessStateURL: try locklessStateURL(),
+            enableFleetDiscovery: false
         )
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredOriginal = await runtime.registerSurfaceForScene(sceneKey: "scene-zero-live")
@@ -1353,7 +1355,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
     func testLocklessSceneDisconnectDetachesProjectionAndKeepsLiveAuthorityForReconnect() async throws {
         let runtime = SurfAceRuntime(
             userDefaults: isolatedUserDefaults(),
-            locklessStateURL: try locklessStateURL()
+            locklessStateURL: try locklessStateURL(),
+            enableFleetDiscovery: false
         )
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
         let registered = await runtime.registerSurfaceForScene(sceneKey: "scene-involuntary-loss")
@@ -1533,7 +1536,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testLocklessProcessRestartRestoresLiveSceneIdentityAndAllocationGenerations() async throws {
         let stateURL = try locklessStateURL()
-        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL)
+        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                          enableFleetDiscovery: false)
         await firstRuntime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredOriginal = await firstRuntime.registerSurfaceForScene(sceneKey: "scene-restart")
         let original = try XCTUnwrap(registeredOriginal)
@@ -1579,7 +1583,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testLocklessProcessRestartRecoversPendingTargetWorkWithoutLiveSceneBeforeAdmission() async throws {
         let stateURL = try locklessStateURL()
-        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL)
+        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                          enableFleetDiscovery: false)
         await firstRuntime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredSurface = await firstRuntime.registerSurfaceForScene(
             sceneKey: "scene-pending-target"
@@ -1643,7 +1648,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
     func testLocalPaneFinalCloseCannotRestoreItsRemovedIdentity() async throws {
         let runtime = SurfAceRuntime(
             userDefaults: isolatedUserDefaults(),
-            locklessStateURL: try locklessStateURL()
+            locklessStateURL: try locklessStateURL(),
+            enableFleetDiscovery: false
         )
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredSurface = await runtime.registerSurfaceForScene(sceneKey: "scene-pane-close")
