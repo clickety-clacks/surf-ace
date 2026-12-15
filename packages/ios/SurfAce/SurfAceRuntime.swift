@@ -1982,6 +1982,10 @@ final class SurfAceRuntime {
         }
     }
 
+    func reportBrowserFormReplayUnavailable(surfaceId: String, paneId: Int) {
+        pane(surfaceId: surfaceId, paneId: paneId)?.toast = "Form response unavailable"
+    }
+
     func handleBrowserNavigationStateChanged(surfaceId: String, paneId: Int, canGoBack: Bool, canGoForward: Bool) {
         guard let pane = pane(surfaceId: surfaceId, paneId: paneId) else { return }
         guard case .browserURL = pane.currentEntry.payload else {

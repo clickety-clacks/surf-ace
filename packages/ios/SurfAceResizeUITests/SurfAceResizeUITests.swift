@@ -187,6 +187,11 @@ final class SurfAceResizeUITests: XCTestCase {
         try await verifyBrowserProof("capture-article-second-back", at: gate)
         attachRecoveryScreenshot("Browser Back restored the original article section")
 
+        let saveDraft = app.buttons["Save browsing draft"].firstMatch
+        XCTAssertTrue(saveDraft.waitForExistence(timeout: 15))
+        saveDraft.tap()
+        let draft = app.staticTexts["Browsing draft retained"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
         let submitAtSection = app.buttons["Submit from this section"].firstMatch
         XCTAssertTrue(submitAtSection.waitForExistence(timeout: 15))
         submitAtSection.tap()
@@ -197,6 +202,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 15))
         back.tap()
         XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
         try await verifyBrowserProof("capture-after-same-url-form-back", at: gate)
 
         let forward = app.buttons["Browser Forward"].firstMatch
@@ -214,6 +220,22 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertFalse(posted.exists)
         XCTAssertFalse(fromTop.exists)
         try await verifyBrowserProof("capture-cold-form-response", at: gate)
+
+        if !back.exists && restoreToolbar.exists { restoreToolbar.tap() }
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(submitAtSection.waitForExistence(timeout: 15))
+        submitAtSection.tap()
+        let followUp = app.links["Open article follow-up"].firstMatch
+        XCTAssertTrue(followUp.waitForExistence(timeout: 15))
+        followUp.tap()
+        let pageBack = app.buttons["Back in the page"].firstMatch
+        XCTAssertTrue(pageBack.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-before-page-back", at: gate)
+        pageBack.tap()
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 15))
+        XCTAssertTrue(pageBack.exists)
+        try await verifyBrowserProof("capture-after-page-back", at: gate)
     }
 
     @MainActor
