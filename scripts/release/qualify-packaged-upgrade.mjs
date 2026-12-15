@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { capture, parseArgs, run, sha256, unpackElectronArchive, writeCanonicalJson } from "./release-lib.mjs";
 import pixels from "./png-pixel-evidence.cjs";
 import { verifyClientAppIdentity } from "./smoke-lib.mjs";
@@ -454,6 +455,59 @@ async function verifyPostUpgradeEdit(saved) {
   await writeCanonicalJson(evidence("post-upgrade-edit.json"), { address, show, history, capture, pixels: pixelsObserved });
 }
 
+async function verifyMacCaptureReplacement(saved) {
+  const fixtureDirectory = new URL("../qualification/outbound/", import.meta.url);
+  const fixture = new URL("macos-pdf-regression.base64", fixtureDirectory);
+  const pdf = evidence("mac-pdf-source.pdf");
+  await fs.writeFile(pdf, Buffer.from(await fs.readFile(fixture, "utf8"), "base64"));
+  const ocr = fileURLToPath(new URL("read-capture-text.swift", fixtureDirectory));
+  const window = saved.windows.find(({ panes }) => panes.some(({ history }) => history.length));
+  const pane = window.panes.find(({ history }) => history.length);
+  const address = `${window.windowLabel}${pane.paneLabel}`;
+  const pdfLabel = "Surf Ace r17 PDF";
+  const replacementLabel = "Surf Ace replacement page";
+
+  async function checkCapture(stage, image, initial, entryId, expectedColors) {
+    await writeCanonicalJson(evidence(`${stage}-initial.json`), { address, entryId, initial });
+    const receipt = await complete(context, initial, ["displayed"]);
+    await writeCanonicalJson(evidence(`${stage}-capture.json`), receipt);
+    assert.equal(receipt.requestId, initial.requestId, `${stage} original capture request`);
+    assert.equal(receipt.entryId, entryId, `${stage} captured entry`);
+    assert.ok(receipt.presentationRevision > 0, `${stage} presentation revision`);
+    const proof = pixels.inspectScreenshotPixels((await fs.readFile(image)).toString("base64"), expectedColors);
+    assert.equal(proof.width, receipt.width, `${stage} PNG width`);
+    assert.equal(proof.height, receipt.height, `${stage} PNG height`);
+    const text = (await capture("swift", [ocr, image])).replace(/\s+/g, " ").trim();
+    await writeCanonicalJson(evidence(`${stage}-pixels.json`), { ...proof, text });
+    return { receipt, proof, text };
+  }
+
+  const pdfShow = await complete(context, await cliJson(context, ["show", address, "--pdf", pdf]), ["loaded", "displayed"]);
+  const pdfImage = evidence("mac-pdf-source.png");
+  const original = await checkCapture("mac-pdf-source", pdfImage,
+    await cliJson(context, ["capture", address, "--out", pdfImage]), pdfShow.entryId, []);
+  assert.ok(original.text.includes(pdfLabel), `PDF text is not readable in the capture: ${original.text}`);
+
+  const html = evidence("mac-pdf-replacement.html");
+  await fs.writeFile(html, '<main style="position:fixed;inset:0;background:#246bce;color:white;display:grid;place-items:center;font:bold 36px sans-serif">Surf Ace replacement page</main>');
+  const replacementImage = evidence("mac-pdf-replacement.png");
+  const replacement = await cliJson(context, ["show", address, "--html", html]);
+  // Start the first capture immediately. Only status on that request may complete it.
+  const firstCapture = await cliJson(context, ["capture", address, "--out", replacementImage]);
+  await writeCanonicalJson(evidence("mac-pdf-first-request.json"), { address, initial: firstCapture });
+  const replacementEntry = replacement.entryId ? replacement
+    : await complete(context, replacement, ["committed", "loaded", "displayed"]);
+  await writeCanonicalJson(evidence("mac-pdf-shows.json"), {
+    pdfShow, replacement, replacementEntry, pdfSha256: await sha256(pdf),
+  });
+  assert.ok(replacementEntry.entryId && replacementEntry.entryId !== pdfShow.entryId, "replacement entry identity");
+  const observed = await checkCapture("mac-pdf-replacement", replacementImage,
+    firstCapture, replacementEntry.entryId, ["246bce"]);
+  assert.notEqual(observed.proof.sha256, original.proof.sha256, "replacement pixels must change");
+  assert.ok(observed.text.includes(replacementLabel), `replacement text is not readable: ${observed.text}`);
+  assert.ok(!observed.text.includes(pdfLabel), `replaced PDF remains visible: ${observed.text}`);
+}
+
 async function packagedSmoke(packages) {
   const site = createServer((request, response) => {
     response.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "frame-ancestors 'none'" });
@@ -542,6 +596,7 @@ try {
       assert.deepEqual(observation[field], baseline[field], `shared scenario ${field} before the first B edit`);
     }
     await verifyPostUpgradeEdit(actual);
+    if (mac) await verifyMacCaptureReplacement(actual);
     await stopDesktops(true);
     await stopService();
 
