@@ -150,6 +150,52 @@ final class SurfAceResizeUITests: XCTestCase {
     @MainActor
     func testOutboundHealthyLinkAfterFailedStreamAndFragment() async throws {
         let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_BROWSER_GATE"].flatMap(URL.init(string:)))
+        _ = try await openHealthyBrowserSection(gate: gate)
+        attachRecoveryScreenshot("Healthy browser page after following its in-document link")
+    }
+
+    @MainActor
+    func testOutboundArticleLinkBackAndForm() async throws {
+        let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_BROWSER_GATE"].flatMap(URL.init(string:)))
+        let app = try await openHealthyBrowserSection(gate: gate)
+
+        let openArticle = app.links["Open article at section"].firstMatch
+        XCTAssertTrue(openArticle.waitForExistence(timeout: 15))
+        openArticle.tap()
+        let fromTop = app.links["Read the article from the top"].firstMatch
+        XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-section", at: gate)
+        fromTop.tap()
+
+        let submit = app.buttons["Submit article response"].firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-top", at: gate)
+        submit.tap()
+        let posted = app.staticTexts["Article response received"].firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-form", at: gate)
+
+        let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
+        if restoreToolbar.exists { restoreToolbar.tap() }
+        let back = app.buttons["Browser Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(submit.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-first-back", at: gate)
+        back.tap()
+        XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-second-back", at: gate)
+        attachRecoveryScreenshot("Browser Back restored the original article section")
+
+        let submitAtSection = app.buttons["Submit from this section"].firstMatch
+        XCTAssertTrue(submitAtSection.waitForExistence(timeout: 15))
+        submitAtSection.tap()
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-same-url-form", at: gate)
+    }
+
+    @MainActor
+    private func openHealthyBrowserSection(gate: URL) async throws -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
         app.launch()
 
@@ -158,21 +204,24 @@ final class SurfAceResizeUITests: XCTestCase {
         start.tap()
         let recover = app.links["Open the healthy page"].firstMatch
         XCTAssertTrue(recover.waitForExistence(timeout: 15))
-        let (_, failed) = try await URLSession.shared.data(from: gate.appendingPathComponent("break-stream"))
-        XCTAssertEqual((failed as? HTTPURLResponse)?.statusCode, 204)
+        try await verifyBrowserProof("break-stream", at: gate)
         recover.tap()
 
         let anchor = app.links["Jump to the blue section"].firstMatch
         XCTAssertTrue(anchor.waitForExistence(timeout: 15))
-        let (_, healthy) = try await URLSession.shared.data(from: gate.appendingPathComponent("capture-healthy"))
-        XCTAssertEqual((healthy as? HTTPURLResponse)?.statusCode, 204)
+        try await verifyBrowserProof("capture-healthy", at: gate)
         anchor.tap()
         let section = app.staticTexts["Blue section proof"].firstMatch
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: section)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 15), .completed)
-        let (_, scrolled) = try await URLSession.shared.data(from: gate.appendingPathComponent("capture-anchor"))
-        XCTAssertEqual((scrolled as? HTTPURLResponse)?.statusCode, 204)
-        attachRecoveryScreenshot("Healthy browser page after following its in-document link")
+        try await verifyBrowserProof("capture-anchor", at: gate)
+        return app
+    }
+
+    @MainActor
+    private func verifyBrowserProof(_ step: String, at gate: URL) async throws {
+        let (_, response) = try await URLSession.shared.data(from: gate.appendingPathComponent(step))
+        _ = try XCTUnwrap((response as? HTTPURLResponse).flatMap { $0.statusCode == 204 ? $0 : nil }, step)
     }
 
     @MainActor

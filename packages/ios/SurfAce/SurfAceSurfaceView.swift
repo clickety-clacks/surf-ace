@@ -2814,6 +2814,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private var currentEntry: SurfAcePaneEntry?
     private var pdfPresentationFailed = false
     private var presentationLoad: WKNavigation?
+    private var presentationFragment: String?
     private var authorizedVisitContentId: String?
     private var browserVisit: WKNavigation?
     private var paintedWebNavigation: WKNavigation?
@@ -2980,7 +2981,19 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                     break
                 }
                 showWebView()
-                presentationLoad = webView.load(URLRequest(url: requestURL))
+                // A restored entry may share the current document URL. Load its
+                // document first so WebKit cannot satisfy the request by scrolling.
+                var documentURL = requestURL
+                if isFragmentNavigation(from: webView.url, to: requestURL),
+                   var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: true) {
+                    let fragment = components.percentEncodedFragment
+                    components.fragment = nil
+                    if let url = components.url {
+                        documentURL = url
+                        presentationFragment = fragment
+                    }
+                }
+                presentationLoad = webView.load(URLRequest(url: documentURL))
                 applyCurrentInteractionState()
                 return
             case nil:
@@ -3494,6 +3507,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         paintedWebNavigation = nil
         failedWebNavigation = nil
         presentationLoad = nil
+        presentationFragment = nil
         webView.stopLoading()
         finishPendingHTMLRender()
     }
@@ -3507,7 +3521,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
               presentationLoad == nil || type != .other,
               let contentId = currentEntry?.contentId, let onBrowserVisit else { return .allow }
         let generation = presentationGeneration
-        let sameDocument = isFragmentNavigation(from: webView.url, to: url)
+        let sameDocument = (navigationAction.request.httpMethod ?? "GET") == "GET"
+            && isFragmentNavigation(from: webView.url, to: url)
         return await withCheckedContinuation { decision in
             let ordered = onBrowserVisit(contentId) { [weak self] allowed in
                 guard allowed, let self, self.presentationGeneration == generation,
@@ -3530,7 +3545,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         guard let currentURL,
               var current = URLComponents(url: currentURL, resolvingAgainstBaseURL: true),
               var destination = URLComponents(url: url, resolvingAgainstBaseURL: true),
-              current.fragment != nil || destination.fragment != nil else { return false }
+              destination.fragment != nil else { return false }
         current.fragment = nil
         destination.fragment = nil
         return current == destination
@@ -3540,6 +3555,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         guard let navigation, !webView.isHidden, presentationLoad !== navigation else { return }
         if pendingBrowserVisit {
             presentationLoad = nil
+            presentationFragment = nil
             browserVisit = navigation
         } else if presentationLoad == nil {
             // Pages outside the outbound display path can still navigate in WebKit.
@@ -3555,7 +3571,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             onBrowserVisitCommitted?(contentId, url) { [weak self] in
                 self?.presentationGeneration == generation && self?.browserVisit === navigation
             }
-        } else if presentationLoad === navigation, case .browserURL = currentEntry?.payload {
+        } else if presentationLoad === navigation, presentationFragment == nil,
+                  case .browserURL = currentEntry?.payload {
             reportWebLoad(navigation)
         }
     }
@@ -3563,10 +3580,38 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let navigation, !webView.isHidden else { return }
         if presentationLoad === navigation {
+            if let fragment = presentationFragment {
+                restorePresentationFragment(fragment, navigation: navigation)
+                return
+            }
             presentationLoad = nil
             reportWebLoad(navigation)
         } else if browserVisit === navigation, !pendingBrowserVisit {
             reportWebLoad(navigation)
+        }
+    }
+
+    private func restorePresentationFragment(_ fragment: String, navigation: WKNavigation) {
+        Task { @MainActor [weak self] in
+            guard let self, self.presentationLoad === navigation else { return }
+            do {
+                _ = try await self.webView.callAsyncJavaScript("""
+                    const destination = new URL(location.href);
+                    if (destination.hash) return;
+                    destination.hash = '#' + fragment;
+                    if (destination.href === location.href) return;
+                    await new Promise(resolve => {
+                        addEventListener('hashchange', () => resolve(), { once: true });
+                        location.replace(destination.href);
+                    });
+                    """, arguments: ["fragment": fragment], contentWorld: .defaultClient)
+                guard self.presentationLoad === navigation else { return }
+                self.presentationLoad = nil
+                self.presentationFragment = nil
+                self.reportWebLoad(navigation)
+            } catch {
+                self.failWebNavigation(navigation, error: error)
+            }
         }
     }
 
@@ -3648,6 +3693,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             return
         }
         presentationLoad = nil
+        presentationFragment = nil
         browserVisit = nil
         finishPendingHTMLRender()
         finishPendingBrowserNavigation(status: "failed", error: error, navigation: navigation, url: pendingBrowserNavigationURL)

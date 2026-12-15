@@ -165,8 +165,8 @@ enum SurfAceOutboundCommands {
     static func recordBrowserVisit(_ url: URL, surfaceId: String, paneId: Int64, expectedContentId: String,
                                    state: inout SurfAceLocklessAuthorityState) throws -> String? {
         guard var surface = state.liveSurfaces[surfaceId], var pane = surface.panes[String(paneId)],
-              pane.history.visible.contentId == expectedContentId, !pane.annotationMode,
-              entry(pane.history.visible)?["url"] != .string(url.absoluteString) else { return nil }
+              pane.history.visible.contentId == expectedContentId, !pane.annotationMode else { return nil }
+        // A committed document can share the URL of the previous entry.
         let previous = pane.history.visible
         let id = UUID().uuidString
         pane.history.back.append(previous)
