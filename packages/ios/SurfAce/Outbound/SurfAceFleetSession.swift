@@ -331,8 +331,6 @@ final class SurfAceFleetSession {
         let info = Bundle.main
         #if os(visionOS)
         let platform = "visionos"
-        #elseif os(tvOS)
-        let platform = "tvos"
         #else
         let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
         #endif

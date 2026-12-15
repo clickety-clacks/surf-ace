@@ -1,6 +1,6 @@
 # Surf Ace for Apple platforms
 
-Use the `SurfAce` scheme in `SurfAce.xcodeproj` for iPhone and iPad, `SurfAceSpatial` in the same project for visionOS, and `SurfAceTV` in `SurfAceTV.xcodeproj` for Apple TV. The iPad app uses the existing `co.clicketyclacks.SurfAce` bundle identifier.
+Use the `SurfAce` scheme in `SurfAce.xcodeproj` for iPhone and iPad and `SurfAceSpatial` in the same project for visionOS. Apple TV remains frozen and is excluded from this release and its checks. The iPad app uses the existing `co.clicketyclacks.SurfAce` bundle identifier.
 
 Surf Ace discovers the fleet WebSocket with Bonjour. To supply an address instead, open the globe menu and save the fleet service URL. When moving to a different fleet, choose **Switch fleet…**, review the probed fleet ID and address, then confirm. A saved fleet remains selected through reconnects and restarts.
 
@@ -44,15 +44,12 @@ xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAceOutboundProof 
   ARCHS=arm64 CODE_SIGNING_ALLOWED=NO test
 ```
 
-The shared unsigned build checks use simulator SDKs and keep their outputs in scratch.
+The unsigned visionOS build uses the simulator SDK and writes to scratch.
 
 ```sh
 xcodebuild -project packages/ios/SurfAce.xcodeproj -target SurfAceSpatial -sdk xrsimulator \
   -configuration Debug ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
   "OBJROOT=$SCRATCH/spatial-obj" "SYMROOT=$SCRATCH/spatial-products" build
-xcodebuild -project packages/ios/SurfAceTV.xcodeproj -scheme SurfAceTV \
-  -destination 'generic/platform=tvOS Simulator' -derivedDataPath "$SCRATCH/tv" \
-  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
 ## Build provenance and attended checks

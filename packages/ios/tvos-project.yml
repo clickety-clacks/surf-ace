@@ -34,14 +34,6 @@ targets:
         INFOPLIST_FILE: SurfAceTV/Info.plist
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: Z7R59J7QV8
-    postBuildScripts:
-      - name: Embed source revision
-        path: scripts/embed-source-revision.sh
-        inputFiles:
-          - $(PROJECT_DIR)/scripts/embed-source-revision.sh
-        outputFiles:
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/surf-ace-source-revision.txt
-        basedOnDependencyAnalysis: false
   SurfAceTVTests:
     type: bundle.unit-test
     platform: tvOS
@@ -81,14 +73,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-    postBuildScripts:
-      - name: Embed source revision
-        path: scripts/embed-source-revision.sh
-        inputFiles:
-          - $(PROJECT_DIR)/scripts/embed-source-revision.sh
-        outputFiles:
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/surf-ace-source-revision.txt
-        basedOnDependencyAnalysis: false
   SurfAceTVUITests:
     type: bundle.ui-testing
     platform: tvOS
