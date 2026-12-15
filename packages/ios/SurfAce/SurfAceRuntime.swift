@@ -4831,12 +4831,6 @@ final class SurfAceRuntime {
 
     #if os(tvOS)
     func confirmTVArrangement(surfaceId: String, preview: SurfAceTVArrangement) async throws {
-        try await runLocalWindowEdit(surfaceId) { [self] in
-            try await commitTVArrangement(surfaceId: surfaceId, preview: preview)
-        }
-    }
-
-    private func commitTVArrangement(surfaceId: String, preview: SurfAceTVArrangement) async throws {
         let adapter = try locklessAuthorityForLocalMutation()
         let expected = preview.expectedRevision
         let result: SurfAceLocklessLocalCommit

@@ -227,11 +227,7 @@ enum SurfAceOutboundCommands {
                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
                 throw SurfAceFleetError("invalid_message", "Show requires an HTTP or HTTPS URL")
             }
-            #if os(tvOS)
-            throw SurfAceFleetError("unsupported_content_kind", "This Apple target uses native viewers")
-            #else
             return ("html", ["kind": .string("browserURL"), "url": .string(url.absoluteString)])
-            #endif
         }
         if kind == "terminal" {
             throw SurfAceFleetError("unsupported_content_kind", "This Apple target does not host a terminal URL session")
