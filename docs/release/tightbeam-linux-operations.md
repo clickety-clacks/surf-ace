@@ -6,6 +6,12 @@ with the release's SHA256SUMS before unpacking.
 
 ## First deployment
 
+Install Node.js 24.3.0, the version verified for the Linux service package. The
+archive relies on the host's Node.js runtime. For foreground launches, verify
+that `node --version` reports `v24.3.0` on the service process's `PATH`.
+The supplied systemd unit invokes `/usr/bin/node` directly. Before enabling
+the unit, verify that `/usr/bin/node --version` reports the same version.
+
 Prepare two empty PostgreSQL 16 databases. The primary stores fleet identity,
 allocations and the annotation journal. The continuity witness must have
 independent durable storage outside the primary database's restore boundary.
