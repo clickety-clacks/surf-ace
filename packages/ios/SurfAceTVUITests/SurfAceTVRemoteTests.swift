@@ -27,7 +27,8 @@ final class SurfAceTVRemoteTests: XCTestCase {
             remote.press(.select)
             wait(app, "Remote directions produce distinct captured points") {
                 let state = self.telemetry(app)
-                return state["strokeCount"] as? Int == 1 && (state["distinctPointCount"] as? Int ?? 0) >= 3
+                return state["strokeCount"] as? Int == 1 && state["nativeStrokeCount"] as? Int == 1
+                    && (state["distinctPointCount"] as? Int ?? 0) >= 3
             }
             attach(app, "\(type)-stroke-ended")
             let annotationViewport = telemetry(app)
@@ -46,9 +47,11 @@ final class SurfAceTVRemoteTests: XCTestCase {
             try focus(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Select starts stroke")).firstMatch, in: app)
             // The shipping cursor explicitly maps Play/Pause to existing Done.
             remote.press(.playPause)
-            wait(app, "Done finalizes annotation and clears native drawing") {
+            wait(app, "Done exits drawing and saves the frame on the offline display") {
                 let state = self.telemetry(app)
-                return state["annotationMode"] as? Bool == false && state["nativeStrokeCount"] as? Int == 0
+                return state["annotationMode"] as? Bool == false
+                    && (state["annotationSave"] as? String)?.hasPrefix("Saved on device") == true
+                    && state["strokeCount"] as? Int == 1
             }
             XCTAssertEqual(telemetry(app)["contentIDs"] as? [String], before["contentIDs"] as? [String])
             XCTAssertEqual(telemetry(app)["revision"] as? Int, before["revision"] as? Int)

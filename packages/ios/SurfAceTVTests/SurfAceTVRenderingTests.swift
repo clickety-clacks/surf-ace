@@ -37,12 +37,10 @@ final class SurfAceTVRenderingTests: XCTestCase {
             (.markdown, .markdown(markdown: "# Heading\n\n**Bold** and `code`\n- item\n| A | B |\n|---|---|\n| 1 | 2 |")),
             (.pdf, .pdf(data: try makePDF().base64EncodedString()))
         ]
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 960, height: 540))
         let controller = UIViewController()
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        let view = SurfAceTVPaneView(frame: window.bounds)
+        let mount = try TVTestMount(controller)
+        defer { mount.close() }
+        let view = SurfAceTVPaneView(frame: controller.view.bounds)
         controller.view.addSubview(view)
         var captures: Set<String> = []
         var selectedPage: Int?
@@ -62,9 +60,14 @@ final class SurfAceTVRenderingTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
             captures.insert(capture)
+            if type == .image || type == .pdf {
+                try assertCenterColor(in: renderedImage, red: true)
+            }
             if type == .pdf {
                 view.changePage(1)
                 let second = await view.fetchSnapshot()
+                let secondBytes = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(second?.imageBase64)))
+                try assertCenterColor(in: XCTUnwrap(UIImage(data: secondBytes)), red: false)
                 XCTAssertNotEqual(second?.imageBase64, capture)
                 XCTAssertEqual(selectedPage, 2)
                 view.setContentScale(1.5)
@@ -72,6 +75,28 @@ final class SurfAceTVRenderingTests: XCTestCase {
             }
         }
         XCTAssertEqual(captures.count, payloads.count)
+        let accepted = await view.fetchSnapshot()
+        let invalid = SurfAceFrame(contentId: "invalid-pdf", revision: 2, contentType: .pdf,
+            payload: .pdf(data: Data("not a PDF".utf8).base64EncodedString()), reloadSource: nil,
+            title: nil, scrollable: true, interactive: false)
+        var failure: String?
+        view.onPresentation = { _, phase, _ in failure = phase }
+        view.render(entry: SurfAcePaneEntry.from(frame: invalid), restoreViewport: nil)
+        let afterRejection = await view.fetchSnapshot()
+        XCTAssertEqual(failure, "failed")
+        XCTAssertEqual(afterRejection?.imageBase64, try XCTUnwrap(accepted?.imageBase64))
+    }
+
+    private func assertCenterColor(in image: UIImage, red: Bool) throws {
+        let source = try XCTUnwrap(image.cgImage)
+        let center = CGRect(x: source.width / 2, y: source.height / 2, width: 1, height: 1)
+        let pixel = try XCTUnwrap(source.cropping(to: center))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let channels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertGreaterThan(channels[red ? 0 : 2], 180)
+        XCTAssertLessThan(channels[red ? 2 : 0], 80)
     }
 
     private func makePDF() throws -> Data {
@@ -87,5 +112,32 @@ final class SurfAceTVRenderingTests: XCTestCase {
         }
         context.closePDF()
         return data as Data
+    }
+}
+
+
+/// Capture uses the app host's real foreground scene, even when the host's
+/// automatic runtime startup is disabled by the test scheme.
+@MainActor
+final class TVTestMount {
+    let window: UIWindow
+    private weak var previousKeyWindow: UIWindow?
+
+    init(_ controller: UIViewController) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }, "The tvOS application test host needs a foreground scene")
+        previousKeyWindow = scene.windows.first { $0.isKeyWindow }
+        window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        controller.view.layoutIfNeeded()
+    }
+
+    func close() {
+        window.isHidden = true
+        window.rootViewController = nil
+        previousKeyWindow?.makeKey()
     }
 }
