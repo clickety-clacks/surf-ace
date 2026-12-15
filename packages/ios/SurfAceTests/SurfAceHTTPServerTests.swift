@@ -192,10 +192,10 @@ final class SurfAceHTTPServerTests: XCTestCase {
         XCTAssertEqual(transportSecurity["NSAllowsLocalNetworking"] as? Bool, true)
     }
 
-    func testInfoPlistDeclaresSurfAceBonjourServiceType() throws {
+    func testInfoPlistDeclaresOutboundFleetBonjourServiceType() throws {
         let info = try loadAppInfoPlist()
         let services = try XCTUnwrap(info["NSBonjourServices"] as? [String])
-        XCTAssertEqual(services, ["_surf-ace._tcp"])
+        XCTAssertEqual(services, ["_surf-ace-fleet._tcp"])
     }
 
     func testInfoPlistDeclaresMultipleSceneSupport() throws {

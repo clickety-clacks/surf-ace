@@ -23,6 +23,7 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         let surface = try await openOutboundTestSurface(runtime)
         try await fleet.waitForDisplay(in: self)
         let original = try XCTUnwrap(fleet.targets.first)
+        let offered = try XCTUnwrap(fleet.inventories.last)
         let requestId = UUID().uuidString
         let show = try await fleet.show(path: "/rejoin", requestId: requestId, in: self)
         let entry = try XCTUnwrap(show.fields["entryId"])
@@ -32,9 +33,17 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         let resumed = try XCTUnwrap(fleet.displayHellos.last)
         XCTAssertEqual(resumed.fields["installationId"], .string(original.installationId))
         XCTAssertEqual(resumed.fields["fleetId"], .string(original.fleetId))
-        let claim = try XCTUnwrap(fleet.inventories.last?.windows.first)
-        XCTAssertEqual(claim.assignment?.id, original.windowId)
-        XCTAssertEqual(claim.panes.first?.assignment?.id, original.paneId)
+        XCTAssertEqual(fleet.inventories.last, offered)
+        let adapter = try runtime.locklessAuthorityForLocalMutation()
+        let state = await adapter.snapshot()
+        let member = try XCTUnwrap(state.outbound?.current)
+        let claim = try XCTUnwrap(offered.windows.first)
+        let paneClaim = try XCTUnwrap(claim.panes.first)
+        XCTAssertEqual(member.confirmedRevision, offered.revision)
+        XCTAssertEqual(member.names[claim.ref]?.assignment,
+                       SurfAceFleetAssignment(id: original.windowId, generation: original.windowGeneration))
+        XCTAssertEqual(member.names[paneClaim.ref]?.assignment,
+                       SurfAceFleetAssignment(id: original.paneId, generation: original.paneGeneration))
         let status = try await fleet.invoke("show", args: ["kind": .string("url"), "url": .string(fleet.page("/rejoin"))],
                                             target: original, requestId: requestId, type: "status", in: self)
         XCTAssertEqual(status.fields["entryId"], entry)

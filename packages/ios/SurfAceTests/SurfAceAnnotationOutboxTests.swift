@@ -116,6 +116,43 @@ final class SurfAceAnnotationOutboxTests: XCTestCase {
         XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceSequence, "2")
     }
 
+    func testRetentionOverflowPreservesAcceptedPrefixAndCoalescesSourceGap() throws {
+        var state = AnnotationOutboxState()
+        let origin = source(fleetId: fleet, assigned: true)
+        let completed = frame()
+        var stored: [String] = []
+        for _ in 0..<255 {
+            let event = try state.stageDone(completed, source: origin)
+            XCTAssertEqual(state.deliveryState(for: event), .saved)
+            stored.append(event)
+        }
+        let firstLoss = try state.stageDone(completed, source: origin)
+        let laterLoss = try state.stageDone(completed, source: origin)
+        XCTAssertEqual(firstLoss, laterLoss)
+        XCTAssertEqual(state.deliveryState(for: firstLoss),
+                       .unavailable(reason: "source_retention_overflow", errorCode: nil, cursor: nil))
+        state = try reload(state)
+        state.sealGaps(fleetId: fleet)
+        for (index, event) in stored.enumerated() {
+            let next = try XCTUnwrap(state.nextPending(fleetId: fleet))
+            XCTAssertEqual(next.record.sourceEventId, event)
+            XCTAssertEqual(next.record.sourceSequence, String(index + 1))
+            XCTAssertEqual(next.record.kind, "frame_commit")
+            state.recordAcceptance(fleetId: fleet, sourceEventId: event,
+                                   cursor: .init(epoch: "journal", sequence: String(index + 1)))
+        }
+        let gap = try XCTUnwrap(state.nextPending(fleetId: fleet))
+        XCTAssertEqual(gap.record.sourceEventId, firstLoss)
+        XCTAssertEqual(gap.record.lostFromSequence, "256")
+        XCTAssertEqual(gap.record.lostThroughSequence, "257")
+        XCTAssertEqual(gap.record.kind, "source_gap")
+        XCTAssertNil(gap.bytes)
+        state.recordAcceptance(fleetId: fleet, sourceEventId: firstLoss, cursor: .init(epoch: "journal", sequence: "257"))
+        let next = try state.stageDone(completed, source: origin)
+        XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceEventId, next)
+        XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceSequence, "258")
+    }
+
     func testResumedFleetDeliveryRetriesExactPersistedFrameBeforeLaterSibling() async throws {
         var initial = AnnotationOutboxState()
         let completed = frame()

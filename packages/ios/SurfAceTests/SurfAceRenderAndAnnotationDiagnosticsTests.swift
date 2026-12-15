@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import PencilKit
@@ -382,7 +383,11 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
 
     func testLocalHistoryCallerRendersOncePerChangedSelectionAndNeverForNoop() async throws {
-        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: try locklessStateURL())
+        let key = Curve25519.Signing.PrivateKey()
+        let identity = SurfAceIdentity(privateKey: key, publicKeyRaw: key.publicKey.rawRepresentation,
+                                       fingerprint: "history-test")
+        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: try locklessStateURL(),
+                                     isolatedTestLoopback: true, isolatedTestIdentity: identity)
         await runtime.restoreLocklessAuthority(reason: "caller-regression")
         let registered = await runtime.registerSurfaceForScene(sceneKey: "caller-regression")
         let surface = try XCTUnwrap(registered)
@@ -810,7 +815,20 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testDefaultMarkdownSnapshotIncludesScreenshotAndMeasuredViewport() async throws {
         let frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
         let hostView = SurfAceSurfaceHostView(frame: frame)
+        controller.view.addSubview(hostView)
+        defer {
+            hostView.removeFromSuperview()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
         hostView.setNeedsLayout()
         hostView.layoutIfNeeded()
         let markdown = "# Measured pane\n\nThis markdown must retain its source text while reporting the rendered document geometry."
@@ -832,8 +850,10 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
             restoreViewport: nil
         )
 
-        let rawSnapshot = await hostView.fetchSnapshot()
-        let snapshot = try XCTUnwrap(rawSnapshot)
+        let snapshot: SurfAceSurfaceSnapshot = try await eventually("mounted Markdown reports viewport and image after paint") {
+            guard let snapshot = await hostView.fetchSnapshot(), snapshot.imageBase64 != nil else { return nil }
+            return snapshot
+        }
         XCTAssertEqual(snapshot.viewport.visibleRect.width, Double(frame.width), accuracy: 1)
         XCTAssertEqual(snapshot.viewport.visibleRect.height, Double(frame.height), accuracy: 1)
         XCTAssertGreaterThanOrEqual(snapshot.viewport.contentSize.width, Double(frame.width) - 1)
@@ -1250,7 +1270,9 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         let restartedAdapter = try restarted.locklessAuthorityForLocalMutation()
         let restored = await restartedAdapter.snapshot()
         XCTAssertEqual(recovered.surfaceId, surface.surfaceId)
-        XCTAssertEqual(restored.outbound?.drawingDrafts?[paneRef], draft)
+        let restoredDraft = try XCTUnwrap(restored.outbound?.drawingDrafts?[paneRef])
+        // Codable can decode whole-valued viewport doubles as integers. Compare the complete durable representation.
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(restoredDraft), try SurfAceLocklessJSON.fleetEncode(draft))
         XCTAssertEqual(restoredPane.currentEntry.strokesById[stroke.strokeId], stroke)
         XCTAssertEqual(restoredPane.backStack.last?.contentId, earlier.fields["entryId"]?.fleetString)
 

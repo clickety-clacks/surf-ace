@@ -23,7 +23,7 @@ final class SurfAceLocklessWebSocketIntegrationTests: XCTestCase {
         }
         let result = try await fleet.show(path: "/paint", in: self)
         let entryId = try XCTUnwrap(result.fields["entryId"]?.fleetString)
-        let image = try await eventually("mounted WebKit paints the commanded page") {
+        let image: UIImage = try await eventually("mounted WebKit paints the commanded page") {
             guard web.title == "Surf Ace /paint",
                   let snapshot = try? await web.takeSnapshot(configuration: nil),
                   self.hasExpectedVisiblePixel(in: snapshot.cgImage) else { return nil }
