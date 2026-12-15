@@ -2,10 +2,37 @@ import Foundation
 import Network
 import UIKit
 
+/// Limits an isolated test to its own WebSocket listeners while exercising the real session.
+enum SurfAceFleetDiscoveryFixture {
+    case endpoints([URL])
+    case bonjour(name: String, endpoint: URL)
+
+    var endpoints: [URL] {
+        let urls: [URL]
+        switch self {
+        case .endpoints(let locations): urls = locations
+        case .bonjour(_, let endpoint): urls = [endpoint]
+        }
+        return urls.compactMap(Self.loopbackEndpoint)
+    }
+
+    private static func loopbackEndpoint(_ url: URL) -> URL? {
+        guard let normalized = SurfAceFleetSession.normalize(url),
+              let parts = URLComponents(url: normalized, resolvingAgainstBaseURL: false),
+              SurfAceRegistrationEndpoint.usesLocalNumericTransport(normalized),
+              let host = parts.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              host == "127.0.0.1" || host == "::1",
+              let port = parts.port, (1...65535).contains(port) else { return nil }
+        return normalized
+    }
+}
+
 @MainActor
 final class SurfAceFleetSession {
     private weak var runtime: SurfAceRuntime?
-    private let discovery = SurfAceFleetDiscovery()
+    private let fixture: SurfAceFleetDiscoveryFixture?
+    private let fixtureEndpoints: [URL]
+    private let discovery: SurfAceFleetDiscovery?
     private let monitor = NWPathMonitor()
     private var path: NWPath?
     private var wanted = false
@@ -17,9 +44,19 @@ final class SurfAceFleetSession {
     private var sessionId: String?
     private var confirmed: Int64?
 
-    init(runtime: SurfAceRuntime) {
+    init(runtime: SurfAceRuntime, fixture: SurfAceFleetDiscoveryFixture?) {
         self.runtime = runtime
-        discovery.changed = { [weak self] in
+        self.fixture = fixture
+        fixtureEndpoints = fixture?.endpoints ?? []
+        switch fixture {
+        case .endpoints:
+            discovery = nil
+        case .bonjour(let name, _):
+            discovery = fixtureEndpoints.first.map { SurfAceFleetDiscovery(fixture: (name, $0)) }
+        case nil:
+            discovery = SurfAceFleetDiscovery()
+        }
+        discovery?.changed = { [weak self] in
             guard let self, self.wanted, self.binding == nil, self.connection == nil else { return }
             self.reconnect()
         }
@@ -39,8 +76,8 @@ final class SurfAceFleetSession {
     func setActive(_ active: Bool) {
         guard wanted != active else { return }
         wanted = active
-        if active { discovery.start() }
-        else { discovery.stop() }
+        if active { discovery?.start() }
+        else { discovery?.stop() }
         reconnect()
     }
 
@@ -51,7 +88,16 @@ final class SurfAceFleetSession {
     }
 
     func probe(_ location: URL) async throws -> String {
-        let candidate = SurfAceFleetConnection(location: location)
+        let endpoint: URL
+        if fixture != nil {
+            guard let normalized = Self.normalize(location), fixtureEndpoints.contains(normalized) else {
+                throw SurfAceFleetError("offline", "Fleet endpoint is outside the test fixture")
+            }
+            endpoint = normalized
+        } else {
+            endpoint = location
+        }
+        let candidate = SurfAceFleetConnection(location: endpoint)
         return try await withTaskCancellationHandler {
             do {
                 try await candidate.start()
@@ -72,7 +118,7 @@ final class SurfAceFleetSession {
     }
 
     func switchFleet(at location: URL, expectedFleet: String) {
-        requestedFleet = (location, expectedFleet)
+        requestedFleet = (fixture == nil ? location : Self.normalize(location) ?? location, expectedFleet)
         reconnect()
     }
 
@@ -153,7 +199,13 @@ final class SurfAceFleetSession {
         }
         let saved = runtime?.outboundFleetId
         var seen = Set<URL>()
-        let candidates = ((runtime?.outboundServiceLocations ?? []) + discovery.locations)
+        let locations: [URL]
+        switch fixture {
+        case .endpoints: locations = fixtureEndpoints
+        case .bonjour: locations = discovery?.locations ?? []
+        case nil: locations = (runtime?.outboundServiceLocations ?? []) + (discovery?.locations ?? [])
+        }
+        let candidates = locations
             .compactMap(Self.normalize)
             .filter { seen.insert($0).inserted }
         var mismatch = false
@@ -360,9 +412,11 @@ private final class SurfAceFleetDiscovery: NSObject, @preconcurrency NetServiceB
                                            @preconcurrency NetServiceDelegate {
     var changed: (() -> Void)?
     private let browser = NetServiceBrowser()
+    private let fixture: (name: String, endpoint: URL)?
     private var services: [NetService] = []
 
-    override init() {
+    init(fixture: (name: String, endpoint: URL)? = nil) {
+        self.fixture = fixture
         super.init()
         browser.delegate = self
     }
@@ -374,6 +428,13 @@ private final class SurfAceFleetDiscovery: NSObject, @preconcurrency NetServiceB
             guard txt["v"] == Data("1".utf8), txt["path"] == Data("/ws".utf8),
                   let scheme = txt["scheme"].flatMap({ String(data: $0, encoding: .utf8) }),
                   ["ws", "wss"].contains(scheme) else { return nil }
+            if let fixture {
+                let resolvedHost = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]"))
+                let expectedHost = fixture.endpoint.host()?.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                guard scheme == fixture.endpoint.scheme, service.port == fixture.endpoint.port,
+                      resolvedHost == "localhost" || resolvedHost == expectedHost else { return nil }
+                return fixture.endpoint
+            }
             var parts = URLComponents()
             parts.scheme = scheme
             parts.host = host
@@ -392,6 +453,7 @@ private final class SurfAceFleetDiscovery: NSObject, @preconcurrency NetServiceB
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        if let fixture, service.name != fixture.name { return }
         services.append(service)
         service.delegate = self
         service.resolve(withTimeout: 0)

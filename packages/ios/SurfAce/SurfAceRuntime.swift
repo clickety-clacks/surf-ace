@@ -355,6 +355,7 @@ final class SurfAceRuntime {
     @ObservationIgnored private let annotationClientIdOverride: String?
     @ObservationIgnored var annotationDirectStageMaxBytesForTesting: Int?
     @ObservationIgnored private let enableFleetDiscovery: Bool
+    @ObservationIgnored private let fleetDiscoveryFixture: SurfAceFleetDiscoveryFixture?
     @ObservationIgnored private let forceIsolatedTestLoopback: Bool
     @ObservationIgnored private let outboundSendPreparation: (@Sendable (
         String, SurfAceOutboundSender.Priority
@@ -406,7 +407,7 @@ final class SurfAceRuntime {
         }
     }
 
-    @ObservationIgnored private lazy var outboundSession = SurfAceFleetSession(runtime: self)
+    @ObservationIgnored private lazy var outboundSession = SurfAceFleetSession(runtime: self, fixture: fleetDiscoveryFixture)
     @ObservationIgnored private var outboundDeliveryStorage: OutboundAnnotationDelivery?
     private var outboundAnnotationDelivery: OutboundAnnotationDelivery {
         if let outboundDeliveryStorage { return outboundDeliveryStorage }
@@ -512,6 +513,7 @@ final class SurfAceRuntime {
         annotationPublisherTransportFactory: (@MainActor (URL) -> any SurfAceAnnotationWireTransport)? = nil,
         annotationDirectStageMaxBytesForTesting: Int? = nil,
         enableFleetDiscovery: Bool = true,
+        fleetDiscoveryFixture: SurfAceFleetDiscoveryFixture? = nil,
         isolatedTestLoopback: Bool = false,
         isolatedTestIdentity: SurfAceIdentity? = nil,
         bonjourPublisher: SurfAceBonjourPublisher = SurfAceBonjourPublisher(),
@@ -534,6 +536,16 @@ final class SurfAceRuntime {
         self.annotationPublisherTransportFactory = annotationPublisherTransportFactory
         self.annotationDirectStageMaxBytesForTesting = annotationDirectStageMaxBytesForTesting
         self.enableFleetDiscovery = enableFleetDiscovery
+#if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if let fixtureURLs = ProcessInfo.processInfo.environment["SURF_ACE_TEST_FLEET_URLS"] {
+            let endpoints = (try? JSONDecoder().decode([URL].self, from: Data(fixtureURLs.utf8))) ?? []
+            self.fleetDiscoveryFixture = fleetDiscoveryFixture ?? .endpoints(endpoints)
+        } else {
+            self.fleetDiscoveryFixture = fleetDiscoveryFixture
+        }
+#else
+        self.fleetDiscoveryFixture = fleetDiscoveryFixture
+#endif
         self.forceIsolatedTestLoopback = isolatedTestLoopback
         self.bonjourPublisher = bonjourPublisher
         self.foregroundCompletion = foregroundCompletion
