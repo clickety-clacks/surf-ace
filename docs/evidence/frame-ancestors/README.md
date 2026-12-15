@@ -20,7 +20,7 @@ xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAce   -configurat
 The existing test plan disables runtime autostart, so this test does not
 discover a registry or connect to user panes.
 
-Result: iOS 27.0 iPad simulator, Xcode 27.2, one test passed with zero failures
+Historical fixture run: iOS 27.0 iPad simulator, Xcode 27.2, one test passed with zero failures
 (4.455 seconds). Runtime source was `aefe87f06d4000e189b409db4f4285942c69f093`;
 only the test was added. This is production-renderer integration evidence,
 not proof of controller transport or an installed device's build or history.
@@ -32,28 +32,63 @@ not proof of controller transport or an installed device's build or history.
 | HTML location.replace | Protected page visible | [Screenshot](location-replace.png) |
 | HTML iframe, negative control | Protected page blocked | [Screenshot](framed-negative-control.png) |
 
-## Documented CLI path
+## Current outbound CLI proof
 
-The companion runner builds no fake protocol responses. It reads the
-`target-apply` example from the built Rust CLI, checks that it matches the
-portable skill, substitutes the private runtime's surface/pane and fixture
-URL, and sends that request through the CLI. The test hosts the real
-`SurfAceWindowView`, runtime, and browser. It requires the protected page's
-text and destination URL to be visible in that pane after the request.
+Build the Rust CLI and allocator from the assembled revision. Start a
+disposable loopback fleet with fresh PostgreSQL store and witness databases
+as described in the [fleet service README](../../../packages/allocator/README.md).
+Wait for its JSON listening record and retain the bound port and fleet ID.
+Build and boot an unsigned, dedicated iPad Simulator using the
+[Apple guide](../../../packages/ios/README.md). Use a fresh simulator
+without an installed Surf Ace app and keep its window in the foreground.
+Build the app from the exact fixture-enabled source revision under test.
+The runner checks the revision embedded in the app and the Debug Simulator
+fixture launch option before installing it.
+
+From the runner checkout, set `APP_SOURCE` to the fixture-enabled Apple
+checkout and `SERVICE_URL` to its disposable fleet's
+`ws://127.0.0.1:PORT/ws` URL:
 
 ```sh
-cargo build --manifest-path packages/cli/Cargo.toml
+cargo build --locked --manifest-path packages/cli/Cargo.toml
+fixture_app_revision=$(git -C "$APP_SOURCE" rev-parse HEAD)
+xcodebuild -project "$APP_SOURCE/packages/ios/SurfAce.xcodeproj" -scheme SurfAce \
+  -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$SCRATCH/DerivedData" CODE_SIGNING_ALLOWED=NO \
+  SURF_ACE_SOURCE_COMMIT="$fixture_app_revision" build
+
 python3 packages/ios/scripts/run-website-cli-proof.py \
-  --device <dedicated-iPad-simulator-id> \
+  --device "$SIMULATOR" \
+  --app "$SCRATCH/DerivedData/Build/Products/Debug-iphonesimulator/SurfAce.app" \
+  --fixture-app-revision "$fixture_app_revision" \
   --cli packages/cli/target/debug/surf-ace \
-  --output /path/to/new-evidence-directory
+  --service "$SERVICE_URL" --output "$SCRATCH/protected-site"
 ```
 
-The output includes the exact CLI input and receipt, test log, and result
-bundle with a screenshot. The companion test skips when run without its CLI
-runner; the runner requires both a successful CLI receipt and the visible-page
-assertion, so a skipped companion test cannot be reported as a pass.
+The runner installs the supplied app on that simulator, launches it with
+the process-scoped fixture endpoint list, and uses the public `list`, `show ADDRESS URL`,
+`status REQUEST_ID`, `capture ADDRESS --out FILE`, and `history ADDRESS`
+commands in the [shipped skill](../../../integrations/tightbeam/skills/surf-ace/SKILL.md).
+It runs each CLI invocation under a per-process macOS network profile that
+permits outbound TCP to the single fixture port. The profile is saved
+alongside the transcript. It waits for the original show receipt and
+captures that entry. The proof checks fixture colors in the pane capture,
+exact entry identity, and the new history entry.
 
-The documented CLI run passed on the same iOS 27.0 simulator with Xcode 27.2:
-both tests passed, including the real CLI-to-visible-pane assertion. CLI help
-checks also passed (four tests). [CLI-loaded protected page](documented-cli-protected-site.png).
+Retain the CLI transcript, pane PNG, Simulator screenshot, service log,
+and source versions. The runner terminates its app before closing the HTTP
+fixture. Stop the allocator and its databases after the runner exits, then
+dispose of the simulator.
+
+To check targeted Rust CLI operations on seven panes, use the same arguments
+with `packages/ios/scripts/run-cli-native-interop.py` on a fresh fleet
+and simulator. It uses the current outbound `split` command, saves captures
+of a green predecessor and the framing-protected entry, and checks that
+neither protected color appears in the predecessor capture. It compares
+the selected pane's two history entries, all six sibling histories before
+and after each show, and the confirmed pane names.
+
+The captures in the table above document the local WebKit fixture run.
+The [archived CLI capture](documented-cli-protected-site.png) records a
+historical direct-controller run. The outbound runners produce their own
+captures and transcripts.
