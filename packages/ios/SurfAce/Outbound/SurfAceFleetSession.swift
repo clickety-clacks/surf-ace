@@ -199,15 +199,10 @@ final class SurfAceFleetSession {
         }
         let saved = runtime?.outboundFleetId
         var seen = Set<URL>()
-        let locations: [URL]
-        switch fixture {
-        case .endpoints: locations = fixtureEndpoints
-        case .bonjour: locations = discovery?.locations ?? []
-        case nil: locations = (runtime?.outboundServiceLocations ?? []) + (discovery?.locations ?? [])
-        }
+        let locations = (runtime?.outboundServiceLocations ?? []) + (discovery?.locations ?? [])
         let candidates = locations
             .compactMap(Self.normalize)
-            .filter { seen.insert($0).inserted }
+            .filter { (fixture == nil || fixtureEndpoints.contains($0)) && seen.insert($0).inserted }
         var mismatch = false
         var failure: any Error = SurfAceFleetError("offline", "Looking for a Surf Ace fleet")
         for url in candidates {
