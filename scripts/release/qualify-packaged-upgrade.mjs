@@ -492,15 +492,24 @@ async function verifyMacCaptureReplacement(saved) {
   await fs.writeFile(html, '<main style="position:fixed;inset:0;background:#246bce;color:white;display:grid;place-items:center;font:bold 36px sans-serif">Surf Ace replacement page</main>');
   const replacementImage = evidence("mac-pdf-replacement.png");
   const replacement = await cliJson(context, ["show", address, "--html", html]);
-  // Start the first capture immediately. Only status on that request may complete it.
+  assert.ok(replacement.requestId, "replacement request ID");
+  const committedStates = ["committed", "loading", "loaded", "displayed"];
+  const replacementStatuses = [];
+  let replacementEntry = replacement;
+  while (!committedStates.includes(replacementEntry.state) ||
+      !replacementEntry.entryId || replacementEntry.entryId === pdfShow.entryId) {
+    assert.ok(replacementEntry.state === "pending" || committedStates.includes(replacementEntry.state),
+      JSON.stringify(replacementEntry));
+    replacementEntry = await cliJson(context, ["status", replacement.requestId]);
+    assert.equal(replacementEntry.requestId, replacement.requestId, "original replacement request");
+    replacementStatuses.push(replacementEntry);
+  }
+  // Capture the committed entry before waiting for its paint.
   const firstCapture = await cliJson(context, ["capture", address, "--out", replacementImage]);
   await writeCanonicalJson(evidence("mac-pdf-first-request.json"), { address, initial: firstCapture });
-  const replacementEntry = replacement.entryId ? replacement
-    : await complete(context, replacement, ["committed", "loaded", "displayed"]);
   await writeCanonicalJson(evidence("mac-pdf-shows.json"), {
-    pdfShow, replacement, replacementEntry, pdfSha256: await sha256(pdf),
+    pdfShow, replacement, replacementStatuses, replacementEntry, pdfSha256: await sha256(pdf),
   });
-  assert.ok(replacementEntry.entryId && replacementEntry.entryId !== pdfShow.entryId, "replacement entry identity");
   const observed = await checkCapture("mac-pdf-replacement", replacementImage,
     firstCapture, replacementEntry.entryId, ["246bce"]);
   assert.notEqual(observed.proof.sha256, original.proof.sha256, "replacement pixels must change");
