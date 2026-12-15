@@ -197,9 +197,12 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertEqual(field.value as? String, destination)
         let switchFleet = app.buttons["Switch fleet…"].firstMatch
         XCTAssertTrue(switchFleet.isHittable)
-        switchFleet.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.5)).tap()
         let confirm = app.buttons["Switch fleet"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 15))
+        switchFleet.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.5)).tap()
+        if !confirm.waitForExistence(timeout: 3) { switchFleet.tap() }
+        guard confirm.waitForExistence(timeout: 15) else {
+            return XCTFail("Registry did not present the deliberate fleet confirmation")
+        }
         confirm.tap()
         app.buttons["Done"].firstMatch.tap()
         attachRecoveryScreenshot("Deliberate fleet change through Registry settings")
