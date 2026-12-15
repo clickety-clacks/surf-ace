@@ -1,0 +1,17 @@
+{
+  "description": "Complete WebSocket messages for two interleaved transfers and an unrelated list exchange.",
+  "frames": [
+    {"text":{"v":1,"type":"transfer.ready","transferId":"00000000-0000-4000-8000-000000000001","nextOffset":"0","bytes":"3"}},
+    {"binary":"00000000000040008000000000000001000000000000000061"},
+    {"text":{"v":1,"type":"transfer.ready","transferId":"00000000-0000-4000-8000-000000000003","nextOffset":"0","bytes":"2"}},
+    {"binary":"0000000000004000800000000000000300000000000000007879"},
+    {"text":{"v":1,"type":"list","id":"parallel-control"}},
+    {"binary":"0000000000004000800000000000000100000000000000016263"},
+    {"text":{"v":1,"type":"transfer.complete","transferId":"00000000-0000-4000-8000-000000000003","byteLength":"2"}},
+    {"text":{"v":1,"type":"transfer.complete","transferId":"00000000-0000-4000-8000-000000000001","byteLength":"3"}}
+  ],
+  "files": [
+    {"transferId":"00000000-0000-4000-8000-000000000001","bytes":"616263","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+    {"transferId":"00000000-0000-4000-8000-000000000003","bytes":"7879","sha256":"769a4e6d0003189c7e96c5d9b7e810a0d11c3a12832527ec94b0f86d277f51ca"}
+  ]
+}

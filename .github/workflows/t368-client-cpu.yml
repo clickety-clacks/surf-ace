@@ -10,7 +10,6 @@ on:
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - ".github/workflows/t368-client-cpu.yml"
-      - "packages/controller/**"
       - "packages/electron/**"
       - "packages/cli/**"
       - "packages/protocol/**"
@@ -44,6 +43,5 @@ jobs:
         with:
           toolchain: 1.89.0
       - run: cargo test --locked --manifest-path packages/cli/Cargo.toml
-      - run: pnpm --filter @surf-ace/controller build
       - run: pnpm --filter @surf-ace/electron build
       - run: pnpm --filter @surf-ace/electron test

@@ -1,5 +1,8 @@
 packages:
-  - packages/*
+  - packages/allocator
+  - packages/electron
+  - packages/ios
+  - packages/protocol
 
 onlyBuiltDependencies:
   - electron

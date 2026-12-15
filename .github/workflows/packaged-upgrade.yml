@@ -1,0 +1,188 @@
+name: Qualify packaged Surf Ace upgrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to qualify with the packaged pair
+        required: true
+        type: choice
+        options: [linux, macos]
+      first_commit:
+        description: First complete redesign candidate commit
+        required: true
+        type: string
+      first_run:
+        description: Run ID containing the first candidate's artifacts
+        required: true
+        type: string
+      first_artifact_id:
+        description: First complete candidate artifact ID
+        required: true
+        type: string
+      second_commit:
+        description: Exact assembled release commit
+        required: true
+        type: string
+      second_run:
+        description: Run ID containing the second candidate's artifacts
+        required: true
+        type: string
+      second_artifact_id:
+        description: Second complete candidate artifact ID
+        required: true
+        type: string
+      ui_driver:
+        description: Optional annotation UI driver path in the second product checkout
+        type: string
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      first_commit:
+        required: true
+        type: string
+      first_run:
+        required: true
+        type: string
+      first_artifact_id:
+        required: true
+        type: string
+      second_commit:
+        required: true
+        type: string
+      second_run:
+        required: true
+        type: string
+      second_artifact_id:
+        required: true
+        type: string
+      ui_driver:
+        type: string
+    outputs:
+      evidence_artifact_id:
+        value: ${{ jobs.install-and-upgrade.outputs.evidence_artifact_id }}
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: packaged-upgrade-${{ inputs.platform }}-${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  install-and-upgrade:
+    runs-on: ${{ inputs.platform == 'linux' && 'ubuntu-24.04' || 'macos-15' }}
+    outputs:
+      evidence_artifact_id: ${{ steps.evidence.outputs.artifact-id }}
+    steps:
+      - name: Verify the selected candidate references
+        env:
+          FIRST_COMMIT: ${{ inputs.first_commit }}
+          FIRST_RUN: ${{ inputs.first_run }}
+          FIRST_ARTIFACT_ID: ${{ inputs.first_artifact_id }}
+          SECOND_COMMIT: ${{ inputs.second_commit }}
+          SECOND_RUN: ${{ inputs.second_run }}
+          SECOND_ARTIFACT_ID: ${{ inputs.second_artifact_id }}
+        shell: bash
+        run: |
+          [[ "$FIRST_COMMIT" =~ ^[a-f0-9]{40}$ && "$SECOND_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$FIRST_RUN" =~ ^[0-9]+$ && "$FIRST_ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$SECOND_RUN" =~ ^[0-9]+$ && "$SECOND_ARTIFACT_ID" =~ ^[0-9]+$ ]]
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check out the second candidate's exact scenario
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.second_commit }}
+          path: scenario-source
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.3.0
+      - name: Retrieve first candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.first_run }}
+          artifact-ids: ${{ inputs.first_artifact_id }}
+          merge-multiple: true
+          path: candidates/first
+      - name: Retrieve second candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.second_run }}
+          artifact-ids: ${{ inputs.second_artifact_id }}
+          merge-multiple: true
+          path: candidates/second
+      - name: Prepare isolated macOS PostgreSQL tooling
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          brew install postgresql@16
+          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+      - name: Prepare isolated Linux display and PostgreSQL tooling
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            iproute2 libpq-dev postgresql-16 postgresql-client-16 xauth xdotool xvfb
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Install both candidates and verify in-place state preservation
+        env:
+          FIRST_COMMIT: ${{ inputs.first_commit }}
+          SECOND_COMMIT: ${{ inputs.second_commit }}
+          PLATFORM: ${{ inputs.platform }}
+          FIRST_RUN: ${{ inputs.first_run }}
+          FIRST_ARTIFACT_ID: ${{ inputs.first_artifact_id }}
+          SECOND_RUN: ${{ inputs.second_run }}
+          SECOND_ARTIFACT_ID: ${{ inputs.second_artifact_id }}
+          UI_DRIVER: ${{ inputs.ui_driver }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          first=(candidates/first/surf-ace-*-manifest.json)
+          second=(candidates/second/surf-ace-*-manifest.json)
+          [[ "${#first[@]}" = 1 && "${#second[@]}" = 1 ]]
+          test "$(git -C scenario-source rev-parse HEAD)" = "$SECOND_COMMIT"
+          if [[ -n "$UI_DRIVER" ]]; then
+            export SURF_ACE_QUALIFICATION_UI="$PWD/scenario-source/$UI_DRIVER"
+            test -x "$SURF_ACE_QUALIFICATION_UI"
+          fi
+          qualification=(
+            node scripts/release/qualify-packaged-upgrade.mjs
+            --first-manifest "${first[0]}" --first-commit "$FIRST_COMMIT"
+            --second-manifest "${second[0]}" --second-commit "$SECOND_COMMIT"
+            --scenario scenario-source/scripts/qualification/outbound/packaged.mjs
+            --evidence-dir packaged-upgrade-evidence
+          )
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            qualification=(xvfb-run -a -s "-screen 0 1600x1000x24" "${qualification[@]}")
+          fi
+          bash scripts/release/with-qualification-postgres.sh "${qualification[@]}"
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const env = process.env;
+          const dir = "packaged-upgrade-evidence";
+          const [first, second] = JSON.parse(fs.readFileSync(`${dir}/candidates.json`));
+          const result = JSON.parse(fs.readFileSync(`${dir}/result.json`));
+          fs.writeFileSync(`${dir}/receipt.json`, JSON.stringify({
+            platform: env.PLATFORM,
+            run: env.GITHUB_RUN_ID,
+            attempt: env.GITHUB_RUN_ATTEMPT,
+            first: { run: env.FIRST_RUN, artifactId: env.FIRST_ARTIFACT_ID, ...first },
+            second: { run: env.SECOND_RUN, artifactId: env.SECOND_ARTIFACT_ID, ...second },
+            result,
+          }, null, 2) + "\n");
+          NODE
+      - name: Retain install and upgrade evidence
+        id: evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ inputs.platform }}-packaged-upgrade-attempt-${{ github.run_attempt }}
+          path: packaged-upgrade-evidence/

@@ -1,0 +1,461 @@
+import Foundation
+import Network
+import UIKit
+
+/// Limits an isolated test to its own WebSocket listeners while exercising the real session.
+enum SurfAceFleetDiscoveryFixture {
+    case endpoints([URL])
+    case bonjour(name: String, endpoint: URL)
+
+    var endpoints: [URL] {
+        let urls: [URL]
+        switch self {
+        case .endpoints(let locations): urls = locations
+        case .bonjour(_, let endpoint): urls = [endpoint]
+        }
+        return urls.compactMap(Self.loopbackEndpoint)
+    }
+
+    private static func loopbackEndpoint(_ url: URL) -> URL? {
+        guard let normalized = SurfAceFleetSession.normalize(url),
+              let parts = URLComponents(url: normalized, resolvingAgainstBaseURL: false),
+              SurfAceRegistrationEndpoint.usesLocalNumericTransport(normalized),
+              let host = parts.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              host == "127.0.0.1" || host == "::1",
+              let port = parts.port, (1...65535).contains(port) else { return nil }
+        return normalized
+    }
+}
+
+@MainActor
+final class SurfAceFleetSession {
+    private weak var runtime: SurfAceRuntime?
+    private let fixture: SurfAceFleetDiscoveryFixture?
+    private let fixtureEndpoints: [URL]
+    private let discovery: SurfAceFleetDiscovery?
+    private let monitor = NWPathMonitor()
+    private var path: NWPath?
+    private var wanted = false
+    private var requestedFleet: (URL, String)?
+    private var runner: Task<Void, Never>?
+    private var publisher: Task<Void, Never>?
+    private var connection: SurfAceFleetConnection?
+    private var binding: SurfAceFleetBinding?
+    private var sessionId: String?
+    private var confirmed: Int64?
+
+    init(runtime: SurfAceRuntime, fixture: SurfAceFleetDiscoveryFixture?) {
+        self.runtime = runtime
+        self.fixture = fixture
+        fixtureEndpoints = fixture?.endpoints ?? []
+        switch fixture {
+        case .endpoints:
+            discovery = nil
+        case .bonjour(let name, _):
+            discovery = fixtureEndpoints.first.map { SurfAceFleetDiscovery(fixture: (name, $0)) }
+        case nil:
+            discovery = SurfAceFleetDiscovery()
+        }
+        discovery?.changed = { [weak self] in
+            guard let self, self.wanted, self.binding == nil, self.connection == nil else { return }
+            self.reconnect()
+        }
+        monitor.pathUpdateHandler = { [weak self] update in
+            Task { @MainActor in
+                guard let self else { return }
+                let previous = self.path
+                self.path = update
+                if let previous, update != previous, self.wanted { self.reconnect() }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Surf Ace fleet network changes"))
+    }
+
+    deinit { monitor.cancel() }
+
+    func setActive(_ active: Bool) {
+        guard wanted != active else { return }
+        wanted = active
+        if active { discovery?.start() }
+        else { discovery?.stop() }
+        reconnect()
+    }
+
+    func reconnect() {
+        runner?.cancel()
+        endSession()
+        runner = wanted ? Task { await run() } : nil
+    }
+
+    func probe(_ location: URL) async throws -> String {
+        let endpoint: URL
+        if fixture != nil {
+            guard let normalized = Self.normalize(location), fixtureEndpoints.contains(normalized) else {
+                throw SurfAceFleetError("offline", "Fleet endpoint is outside the test fixture")
+            }
+            endpoint = normalized
+        } else {
+            endpoint = location
+        }
+        let candidate = SurfAceFleetConnection(location: endpoint)
+        return try await withTaskCancellationHandler {
+            do {
+                try await candidate.start()
+                let reply = try await candidate.exchange("hello", fields: identity(role: "agent", saved: nil))
+                try reply.require("welcome")
+                guard let fleet = reply.fields["fleetId"]?.fleetString else {
+                    throw SurfAceFleetError("invalid_message", "Fleet probe returned no identity")
+                }
+                await candidate.close()
+                return fleet
+            } catch {
+                await candidate.close()
+                throw error
+            }
+        } onCancel: {
+            Task { await candidate.close() }
+        }
+    }
+
+    func switchFleet(at location: URL, expectedFleet: String) {
+        requestedFleet = (fixture == nil ? location : Self.normalize(location) ?? location, expectedFleet)
+        reconnect()
+    }
+
+    func publishIfNeeded() {
+        guard publisher == nil, let connection, binding != nil,
+              runtime?.outboundInventoryRevision != confirmed else { return }
+        publisher = Task { await publish(on: connection) }
+    }
+
+    private func appendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
+        async throws -> OutboundAnnotationCursor {
+        guard socket === connection, let runtime, let binding,
+              confirmed == runtime.outboundInventoryRevision else {
+            throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
+        }
+        var record = pending.record
+        var stagedFile: URL?
+        defer { if let stagedFile { try? FileManager.default.removeItem(at: stagedFile) } }
+        if let bytes = pending.bytes {
+            let file = runtime.outboundAnnotationTransferFile()
+            stagedFile = file
+            try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
+            let blob = try await socket.offerFile(file, mediaType: "image/png")
+            record.frame?.image.transferId = blob.transferId.uuidString.lowercased()
+        }
+        guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
+            throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
+        }
+        let origin = try await runtime.reserveOutboundAnnotationOrigin(
+            eventId: record.sourceEventId, kind: record.kind,
+            source: SurfAceOutboundJournalOrigin(record.source), binding: binding)
+        record.source = origin.wire
+        guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
+            throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
+        }
+        let reply = try await socket.exchange("annotation.append", fields: ["record": try SurfAceLocklessJSON.fleetEncode(record)])
+        do {
+            try reply.require("annotation.appended")
+        } catch let error as SurfAceFleetError {
+            if let rejected = OutboundAnnotationRecordRejected(rawValue: error.code) { throw rejected }
+            if error.code == "service_unavailable", socket === connection {
+                await socket.close()
+            }
+            throw error
+        }
+        guard let cursor = reply.fields["cursor"] else {
+            throw SurfAceFleetError("invalid_message", "Annotation acceptance has no journal cursor")
+        }
+        let accepted = try cursor.fleetDecode(OutboundAnnotationCursor.self)
+        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind)
+        return accepted
+    }
+
+    private func run() async {
+        var ceiling: Double = 1
+        while wanted, !Task.isCancelled {
+            do {
+                let selection = try await findFleet()
+                try Task.checkCancellation()
+                try await join(selection.url, fleet: selection.fleet)
+            } catch {
+                if Task.isCancelled { return }
+                runtime?.reportOutboundConnection(.disconnected, error: error.localizedDescription)
+            }
+            if confirmed != nil { ceiling = 1 }
+            endSession()
+            do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }
+            ceiling = min(30, ceiling * 2)
+        }
+    }
+
+    private func findFleet() async throws -> (url: URL, fleet: String) {
+        if let (location, expected) = requestedFleet {
+            guard try await probe(location) == expected else {
+                throw SurfAceFleetError("fleet_mismatch", "The selected URL no longer belongs to the confirmed fleet")
+            }
+            return (location, expected)
+        }
+        let saved = runtime?.outboundFleetId
+        var seen = Set<URL>()
+        let locations = (runtime?.outboundServiceLocations ?? []) + (discovery?.locations ?? [])
+        let candidates = locations
+            .compactMap(Self.normalize)
+            .filter { (fixture == nil || fixtureEndpoints.contains($0)) && seen.insert($0).inserted }
+        var mismatch = false
+        var failure: any Error = SurfAceFleetError("offline", "Looking for a Surf Ace fleet")
+        for url in candidates {
+            try Task.checkCancellation()
+            do {
+                let fleet = try await probe(url)
+                if saved == nil || fleet == saved { return (url, fleet) }
+                mismatch = true
+            } catch {
+                failure = error
+            }
+        }
+        if mismatch {
+            throw SurfAceFleetError("fleet_mismatch", "Saved fleet is unavailable; another fleet answered")
+        }
+        throw failure
+    }
+
+    private func join(_ location: URL, fleet: String) async throws {
+        guard let runtime else { throw CancellationError() }
+        try await runtime.selectOutboundFleet(fleet, deliberately: requestedFleet?.1 == fleet)
+        try Task.checkCancellation()
+        let saved = runtime.outboundBinding
+        let socket = SurfAceFleetConnection(location: location)
+        connection = socket
+        runtime.reportOutboundConnection(.connecting, error: nil)
+        try await socket.start()
+        let reply = try await socket.exchange("hello", fields: identity(role: "display", saved: saved))
+        try reply.require("welcome")
+        try Task.checkCancellation()
+        guard reply.fields["fleetId"]?.fleetString == fleet,
+              let id = reply.fields["installationId"]?.fleetString,
+              let session = reply.fields["sessionId"]?.fleetString,
+              let highest = reply.fields["highestRef"]?.fleetString.flatMap(UInt64.init),
+              saved == nil || saved?.installationId == id else {
+            throw SurfAceFleetError("invalid_message", "Welcome does not match the selected fleet enrollment")
+        }
+        let joined = SurfAceFleetBinding(fleetId: fleet, installationId: id)
+        try await runtime.saveOutboundEnrollment(joined, location: location, highestRef: highest)
+        try Task.checkCancellation()
+        binding = joined
+        sessionId = session
+        requestedFleet = nil
+        publishIfNeeded()
+        for try await event in socket.events {
+            try Task.checkCancellation()
+            guard connection === socket else { throw CancellationError() }
+            runtime.receiveOutboundCommand(event, on: socket)
+        }
+    }
+
+    private func publish(on socket: SurfAceFleetConnection) async {
+        defer {
+            if socket === connection { publisher = nil }
+        }
+        guard let joined = binding, let publishingSession = sessionId else { return }
+        var ceiling: Double = 1
+        while socket === connection, !Task.isCancelled, let runtime {
+            do {
+                let inventory = try await runtime.outboundAnnouncement(for: joined)
+                let fields = try SurfAceLocklessJSON.fleetEncode(inventory).fleetObject ?? [:]
+                // Use the exact exchange ID at the socket send and for the received assignment trace.
+                let reply = try await socket.exchange("announce", fields: fields) { [binding, sessionId] message in
+                    Self.noteWire("sent", message, binding: binding, sessionId: sessionId)
+                }
+                Self.noteWire("received", reply, binding: binding, sessionId: sessionId)
+                try reply.require("assign")
+                let result = try SurfAceLocklessJSON.object(reply.fields).fleetDecode(SurfAceFleetAssignmentReply.self)
+                guard result.revision == inventory.revision else {
+                    throw SurfAceFleetError("invalid_message", "Fleet assigned a different inventory revision")
+                }
+                guard socket === connection, !Task.isCancelled else { return }
+                try await runtime.applyOutboundAssignment(result, binding: joined, session: publishingSession)
+                guard socket === connection, !Task.isCancelled else { return }
+                if runtime.outboundInventoryRevision != result.revision { continue }
+                let acknowledgement = try await socket.exchange("confirm", fields: ["revision": .integer(result.revision)])
+                try acknowledgement.require("confirmed")
+                guard acknowledgement.fields["revision"]?.fleetInteger == result.revision else {
+                    throw SurfAceFleetError("invalid_message", "Fleet confirmed a different inventory revision")
+                }
+                guard socket === connection, !Task.isCancelled else { return }
+                try await runtime.confirmOutboundInventory(result.revision, binding: joined)
+                guard socket === connection, !Task.isCancelled else { return }
+                confirmed = result.revision
+                runtime.reportOutboundConnection(.connected, error: nil)
+                if let sessionId, let binding {
+                    runtime.setOutboundAnnotationSession(.init(id: sessionId, fleetId: binding.fleetId,
+                        appendAnnotation: { [weak self] record in
+                            guard let self else { throw CancellationError() }
+                            return try await self.appendAnnotation(record, on: socket)
+                        }))
+                }
+                if runtime.outboundInventoryRevision == confirmed { return }
+                ceiling = 1
+            } catch let refusal as SurfAceFleetError where ["stale_inventory", "retired_ref", "invalid_inventory", "stale_assignment"].contains(refusal.code) {
+                if socket === connection, !Task.isCancelled, await runtime.recoverOutboundInventory(refusal, binding: joined) {
+                    do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }
+                    ceiling = min(30, ceiling * 2)
+                    continue
+                }
+                if socket === connection, !Task.isCancelled {
+                    await runtime.holdOutboundNames()
+                    runtime.setOutboundAnnotationSession(nil)
+                    runtime.reportOutboundConnection(.disconnected, error: refusal.message)
+                }
+                return
+            } catch where (error as? SurfAceFleetError)?.code == "service_unavailable" || error is CocoaError {
+                runtime.reportOutboundConnection(confirmed == nil ? .connecting : .connected, error: error.localizedDescription)
+                do { try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling))) } catch { return }
+                ceiling = min(30, ceiling * 2)
+            } catch {
+                if socket === connection, !Task.isCancelled {
+                    if let refusal = error as? SurfAceFleetError,
+                       ["stale_inventory", "retired_ref", "unknown_installation"].contains(refusal.code) {
+                        await runtime.holdOutboundNames()
+                    }
+                    runtime.reportOutboundConnection(.disconnected, error: error.localizedDescription)
+                    await socket.close()
+                }
+                return
+            }
+        }
+    }
+
+    private func identity(role: String, saved: SurfAceFleetBinding?) -> SurfAceFleetFields {
+        let info = Bundle.main
+        #if os(visionOS)
+        let platform = "visionos"
+        #else
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        #endif
+        let commit = info.url(forResource: "surf-ace-source-revision", withExtension: "txt")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        let version = info.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        var fields: SurfAceFleetFields = [
+            "role": .string(role),
+            "fleetId": saved.map { .string($0.fleetId) } ?? .null,
+            "build": .object(["version": .string(version), "commit": .string(commit), "platform": .string(platform)]),
+        ]
+        if role == "agent" {
+            fields["controllerId"] = .string(UUID().uuidString)
+            fields["capabilities"] = .object([
+                "actions": .array([]), "contentKinds": .array([]),
+                "annotations": .array([.string("consume")]), "binaryParts": .bool(true),
+            ])
+        } else {
+            fields["installationId"] = saved.map { .string($0.installationId) } ?? .null
+            fields["capabilities"] = .object(runtime?.outboundCapabilities ?? [:])
+        }
+        return fields
+    }
+
+    private func endSession() {
+        publisher?.cancel()
+        publisher = nil
+        if binding != nil { runtime?.setOutboundAnnotationSession(nil) }
+        if let socket = connection { Task { await socket.close() } }
+        connection = nil
+        binding = nil
+        sessionId = nil
+        confirmed = nil
+    }
+
+    nonisolated private static func noteWire(_ direction: String, _ message: SurfAceFleetMessage,
+                                            binding: SurfAceFleetBinding?, sessionId: String?) {
+        guard let binding, let sessionId, let id = message.id,
+              let revision = message.fields["revision"] else { return }
+        var fields: SurfAceFleetFields = [
+            "type": .string(message.type), "id": .string(id), "revision": revision,
+        ]
+        fields["releases"] = message.fields["releases"]
+        runtimeFleetTrace([
+            "type": .string("wireTrace"), "direction": .string(direction),
+            "installationId": .string(binding.installationId), "fleetId": .string(binding.fleetId),
+            "sessionId": .string(sessionId), "message": .object(fields),
+        ])
+    }
+
+    nonisolated static func normalize(_ url: URL) -> URL? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = parts.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
+              let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
+        parts.scheme = scheme
+        parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if parts.port == (scheme == "ws" ? 80 : 443) { parts.port = nil }
+        if parts.path.isEmpty { parts.path = "/ws" }
+        return parts.url
+    }
+}
+
+func runtimeFleetTrace(_ fields: SurfAceFleetFields) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    if let data = try? encoder.encode(fields) { NSLog("%@", String(decoding: data, as: UTF8.self)) }
+}
+
+@MainActor
+private final class SurfAceFleetDiscovery: NSObject, @preconcurrency NetServiceBrowserDelegate,
+                                           @preconcurrency NetServiceDelegate {
+    var changed: (() -> Void)?
+    private let browser = NetServiceBrowser()
+    private let fixture: (name: String, endpoint: URL)?
+    private var services: [NetService] = []
+
+    init(fixture: (name: String, endpoint: URL)? = nil) {
+        self.fixture = fixture
+        super.init()
+        browser.delegate = self
+    }
+
+    var locations: [URL] {
+        services.compactMap { service in
+            guard let host = service.hostName, service.port > 0, let record = service.txtRecordData() else { return nil }
+            let txt = NetService.dictionary(fromTXTRecord: record)
+            guard txt["v"] == Data("1".utf8), txt["path"] == Data("/ws".utf8),
+                  let scheme = txt["scheme"].flatMap({ String(data: $0, encoding: .utf8) }),
+                  ["ws", "wss"].contains(scheme) else { return nil }
+            if let fixture {
+                let resolvedHost = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".[]"))
+                let expectedHost = fixture.endpoint.host()?.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                guard scheme == fixture.endpoint.scheme, service.port == fixture.endpoint.port,
+                      resolvedHost == "localhost" || resolvedHost == expectedHost else { return nil }
+                return fixture.endpoint
+            }
+            var parts = URLComponents()
+            parts.scheme = scheme
+            parts.host = host
+            parts.port = service.port
+            parts.path = "/ws"
+            return parts.url
+        }
+    }
+
+    func start() { browser.searchForServices(ofType: "_surf-ace-fleet._tcp.", inDomain: "local.") }
+
+    func stop() {
+        browser.stop()
+        services.forEach { $0.stop() }
+        services.removeAll()
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        if let fixture, service.name != fixture.name { return }
+        services.append(service)
+        service.delegate = self
+        service.resolve(withTimeout: 0)
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        services.removeAll { $0 == service }
+        changed?()
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) { changed?() }
+}

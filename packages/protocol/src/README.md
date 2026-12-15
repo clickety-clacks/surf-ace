@@ -1,12 +1,8 @@
-# Protocol extraction status
+# Shared protocol source
 
-Source: `DESIGN.md`
+`outbound.ts` exports the outbound fleet types, binary part codec and
+journal helpers. Its wire types are generated from `../outbound.schema.json`.
 
-This folder contains the canonical protocol schema and message definitions used by
-the standalone Rust CLI and the Surf Ace client applications:
-- `packages/cli/` (direct controller client)
-- `packages/ios/` (surface client)
-- `packages/electron/` (surface client)
-
-The registry and allocator provide pairing and topology authority; the CLI
-connects directly to the selected surface client for each explicit operation.
+`index.ts` contains the presentation and native bridge types used by
+Electron. The Apple authority conformance fixture is in
+`../vectors/authority-conformance.json`.

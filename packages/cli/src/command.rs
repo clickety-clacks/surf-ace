@@ -1,734 +1,412 @@
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use std::path::PathBuf;
+use crate::{
+    state::Target,
+    wire::{failure, protocol, Result},
+};
+use serde_json::{json, Value};
+use std::{fs, path::PathBuf};
+use uuid::Uuid;
 
-const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Command {
-    FleetList,
-    WindowDescribe,
-    List,
-    PaneDescribe,
-    Push,
-    Read,
-    Sync,
-    TopologyIntent,
-    TopologyRealize,
-    Clear,
-    AnnotationsRemove,
-    CapturePane,
-    SurfaceIntent,
-    TargetRegister,
-    TargetApply,
+#[derive(Default)]
+pub struct Options {
+    pub root: Option<PathBuf>,
+    pub service: Option<String>,
 }
 
-impl Command {
-    pub const ALL: [Self; 15] = [
-        Self::FleetList,
-        Self::WindowDescribe,
-        Self::List,
-        Self::PaneDescribe,
-        Self::Push,
-        Self::Read,
-        Self::Sync,
-        Self::TopologyIntent,
-        Self::TopologyRealize,
-        Self::Clear,
-        Self::AnnotationsRemove,
-        Self::CapturePane,
-        Self::SurfaceIntent,
-        Self::TargetRegister,
-        Self::TargetApply,
-    ];
+pub enum Command {
+    Help(Vec<String>),
+    List,
+    Requests,
+    Switch { url: String, expect: String },
+    Status(Uuid, bool),
+    Pane { address: String, action: Action },
+    Journal(Vec<String>),
+}
 
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|command| command.name() == value)
+pub struct Source {
+    pub path: PathBuf,
+    pub media_type: &'static str,
+}
+
+pub struct Action {
+    pub name: &'static str,
+    pub args: Value,
+    pub source: Option<Source>,
+    pub capture: Option<PathBuf>,
+}
+
+fn usage(message: impl ToString) -> Value {
+    failure("usage", message)
+}
+
+pub fn parse(args: &[String]) -> Result<(Options, Command)> {
+    let mut opts = Options::default();
+    let mut tail = args;
+    while let [flag, value, rest @ ..] = tail {
+        match flag.as_str() {
+            "--state-root" => opts.root = Some(value.into()),
+            "--service" => opts.service = Some(value.clone()),
+            _ => break,
+        }
+        tail = rest;
     }
+    let words = tail.iter().map(String::as_str).collect::<Vec<_>>();
+    let command = match words.as_slice() {
+        [] => return Err(usage("Run surf-ace --help for command syntax")),
+        ["--help" | "-h"] => Command::Help(Vec::new()),
+        ["help" | "schema", ..] => Command::Help(tail.to_vec()),
+        ["list"] => Command::List,
+        ["requests"] => Command::Requests,
+        ["fleet", "switch", "--to", url, "--expect-fleet", expect] => Command::Switch {
+            url: (*url).into(),
+            expect: (*expect).into(),
+        },
+        [state @ ("status" | "retry"), id] => Command::Status(
+            Uuid::parse_str(id).map_err(|_| usage("Use the requestId printed by the CLI"))?,
+            *state == "retry",
+        ),
+        ["annotations", "watch" | "resume" | "ack" | "retire", ..] => {
+            Command::Journal(tail.to_vec())
+        }
+        ["annotations", "remove", address, frame, strokes @ ..] if !strokes.is_empty() => pane(
+            address,
+            "annotations.remove",
+            json!({"frameId":frame,"strokeIds":strokes}),
+        ),
+        ["native", sub, address, rest @ ..] => native(sub, address, rest)?,
+        ["show", address, flag, value] => match *flag {
+            "--terminal" => pane(address, "show", json!({"kind":"terminal","url":value})),
+            flag => {
+                let kind = flag
+                    .strip_prefix("--")
+                    .ok_or_else(|| usage("Expected an authored content flag"))?;
+                let path = PathBuf::from(value);
+                let source = Source {
+                    media_type: media_type(kind, &path)?,
+                    path,
+                };
+                Command::Pane {
+                    address: (*address).into(),
+                    action: Action {
+                        name: "show",
+                        args: json!({"kind":kind}),
+                        source: Some(source),
+                        capture: None,
+                    },
+                }
+            }
+        },
+        ["show", address, url] if !url.starts_with('-') => {
+            pane(address, "show", json!({"kind":"url","url":url}))
+        }
+        ["open", addr] => pane(addr, "open", json!({})),
+        ["split", addr, rest @ ..] => {
+            let mut direction = "horizontal";
+            let mut count = 2u64;
+            let mut pairs = rest.chunks_exact(2);
+            for pair in &mut pairs {
+                match pair {
+                    ["--direction", value @ ("horizontal" | "vertical")] => direction = value,
+                    ["--count", value] => {
+                        count = value
+                            .parse()
+                            .ok()
+                            .filter(|n| *n >= 2)
+                            .ok_or_else(|| usage("Split count includes the existing pane"))?
+                    }
+                    _ => {
+                        return Err(usage(
+                            "Use split ADDRESS [--direction horizontal|vertical] [--count N]",
+                        ))
+                    }
+                }
+            }
+            if !pairs.remainder().is_empty() {
+                return Err(usage("Missing split option value"));
+            }
+            pane(addr, "split", json!({"direction":direction,"count":count}))
+        }
+        ["resize", addr, "--weights", values] => {
+            let weights = values
+                .split(',')
+                .map(|value| {
+                    value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite() && *value > 0.0)
+                        .ok_or_else(|| usage("Use positive, comma-separated weights"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            pane(addr, "resize", json!({"weights":weights}))
+        }
+        ["rename", addr, "--clear"] => pane(addr, "rename", json!({"name":null})),
+        ["rename", addr, name] => pane(addr, "rename", json!({"name":name})),
+        ["close", addr] => pane(addr, "close", json!({"scope":"pane"})),
+        ["close", addr, "--window"] => pane(addr, "close", json!({"scope":"window"})),
+        ["inspect", addr] => pane(addr, "inspect", json!({})),
+        ["history", addr] => pane(addr, "history", json!({})),
+        ["history", addr, direction @ ("back" | "forward")] => {
+            pane(addr, "history.move", json!({"direction":direction}))
+        }
+        ["clear", addr] => pane(addr, "clear", json!({})),
+        ["read", addr] => pane(addr, "read", json!({})),
+        ["capture", addr, "--out", file, rest @ ..]
+            if rest.is_empty() || *rest == ["--include-drawings"] =>
+        {
+            Command::Pane {
+                address: (*addr).into(),
+                action: Action {
+                    name: "capture",
+                    args: json!({"includeDrawings":!rest.is_empty()}),
+                    source: None,
+                    capture: Some(std::path::absolute(file).map_err(crate::wire::local)?),
+                },
+            }
+        }
+        _ => return Err(usage("Run surf-ace --help for command syntax")),
+    };
+    Ok((opts, command))
+}
 
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::FleetList => "fleet-list",
-            Self::WindowDescribe => "window-describe",
-            Self::List => "list",
-            Self::PaneDescribe => "pane-describe",
-            Self::Push => "push",
-            Self::Read => "read",
-            Self::Sync => "sync",
-            Self::TopologyIntent => "topology-intent",
-            Self::TopologyRealize => "topology-realize",
-            Self::Clear => "clear",
-            Self::AnnotationsRemove => "annotations-remove",
-            Self::CapturePane => "capture-pane",
-            Self::SurfaceIntent => "surface-intent",
-            Self::TargetRegister => "target-register",
-            Self::TargetApply => "target-apply",
+fn pane(address: &str, name: &'static str, args: Value) -> Command {
+    Command::Pane {
+        address: address.into(),
+        action: Action {
+            name,
+            args,
+            source: None,
+            capture: None,
+        },
+    }
+}
+
+fn media_type(kind: &str, path: &std::path::Path) -> Result<&'static str> {
+    Ok(match kind {
+        "html" => "text/html",
+        "markdown" => "text/markdown",
+        "pdf" => "application/pdf",
+        "canvas" => "application/json",
+        "image" | "video" => match path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("jpg" | "jpeg") => "image/jpeg",
+            Some("gif") => "image/gif",
+            Some("webp") => "image/webp",
+            Some("avif") => "image/avif",
+            Some("bmp") => "image/bmp",
+            Some("ico") => "image/x-icon",
+            Some("svg") => "image/svg+xml",
+            Some("mp4" | "m4v") => "video/mp4",
+            Some("webm") => "video/webm",
+            Some("ogv") => "video/ogg",
+            Some("mov") => "video/quicktime",
+            _ => "application/octet-stream",
+        },
+        _ => return Err(usage("Unknown authored content kind")),
+    })
+}
+
+fn native(sub: &str, address: &str, rest: &[&str]) -> Result<Command> {
+    Ok(match (sub, rest) {
+        ("list", []) => pane(address, "native.list", json!({})),
+        ("status", []) => pane(address, "native.status", json!({})),
+        ("register", ["--spec", file]) => {
+            let spec: Value = serde_json::from_slice(
+                &fs::read(file).map_err(|err| failure("native_spec_read_failed", err))?,
+            )
+            .map_err(usage)?;
+            pane(address, "target.register", json!({"spec":spec}))
+        }
+        ("apply", [target]) => pane(address, "target.apply", json!({"targetId":target})),
+        ("launch", _) => {
+            let mut app = None;
+            let mut confirmed = false;
+            let mut mode = "new_instance";
+            let mut cwd = None;
+            let mut env = serde_json::Map::new();
+            let mut positional = &[][..];
+            let mut words = rest;
+            loop {
+                words = match words {
+                    [] => break,
+                    ["--", args @ ..] => {
+                        positional = args;
+                        break;
+                    }
+                    ["--confirm", rest @ ..] => {
+                        confirmed = true;
+                        rest
+                    }
+                    ["--attach", rest @ ..] => {
+                        mode = "attach_or_launch";
+                        rest
+                    }
+                    ["--app", id, rest @ ..] => {
+                        app = Some(*id);
+                        rest
+                    }
+                    ["--cwd", dir, rest @ ..] => {
+                        cwd = Some(*dir);
+                        rest
+                    }
+                    ["--env", field, rest @ ..] => {
+                        let (key, value) = field
+                            .split_once('=')
+                            .ok_or_else(|| usage("--env requires KEY=VALUE"))?;
+                        env.insert(key.to_owned(), json!(value));
+                        rest
+                    }
+                    _ => {
+                        return Err(usage(
+                            "Use native launch ADDRESS --app APP --confirm [-- ARGS...]",
+                        ))
+                    }
+                }
+            }
+            let app = app
+                .filter(|_| confirmed)
+                .ok_or_else(|| usage("Native launch requires --app APP and --confirm"))?;
+            let mut args =
+                json!({"appId":app,"args":positional,"launchMode":mode,"confirmed":true});
+            if let Some(directory) = cwd {
+                args["cwd"] = json!(directory);
+            }
+            if !env.is_empty() {
+                args["env"] = json!(env);
+            }
+            pane(address, "native.launch", args)
+        }
+        _ => return Err(usage("Run surf-ace help native for command syntax")),
+    })
+}
+
+pub fn resolve(directory: &Value, address: &str) -> Result<Target> {
+    let address = address.to_ascii_lowercase();
+    let prefix = address.bytes().take_while(u8::is_ascii_lowercase).count();
+    let (label, number) = address.split_at(prefix);
+    let number = number
+        .parse::<u64>()
+        .ok()
+        .filter(|number| *number > 0 && address[prefix..].bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| usage("Use a pane number or full address such as bg114"))?;
+    let windows = directory["windows"]
+        .as_array()
+        .ok_or_else(|| protocol("Directory omitted windows"))?;
+    for window in windows {
+        if !label.is_empty() && window["windowLabel"] != label {
+            continue;
+        }
+        let panes = window["panes"]
+            .as_array()
+            .ok_or_else(|| protocol("Window omitted panes"))?;
+        if let Some(pane) = panes.iter().find(|pane| pane["paneLabel"] == number) {
+            return serde_json::from_value(json!({
+                "fleetId":directory["fleetId"],"installationId":window["installationId"],
+                "windowId":window["windowId"],"windowGeneration":window["windowGeneration"],
+                "paneId":pane["paneId"],"paneGeneration":pane["paneGeneration"],
+            }))
+            .map_err(protocol);
         }
     }
+    Err(failure(
+        "address_not_found",
+        format!("No confirmed pane at {address}"),
+    ))
+}
 
-    pub const fn is_local(self) -> bool {
-        matches!(self, Self::Read)
-    }
-
-    pub const fn is_mutation(self) -> bool {
-        !matches!(
-            self,
-            Self::FleetList
-                | Self::WindowDescribe
-                | Self::List
-                | Self::PaneDescribe
-                | Self::Read
-                | Self::Sync
-                | Self::CapturePane
+impl Action {
+    pub fn needs_snapshot(&self) -> bool {
+        matches!(
+            self.name,
+            "capture" | "open" | "split" | "resize" | "rename" | "close" | "clear" | "history.move"
         )
     }
 
-    pub fn wire_operation(self, input: &Map<String, Value>) -> Result<&'static str, String> {
-        self.validate(input)?;
-        match self {
-            Self::FleetList => Err("fleet_list_requires_registry".into()),
-            Self::WindowDescribe => Err("window_describe_requires_registry".into()),
-            Self::List => Ok("surfaces.list"),
-            Self::PaneDescribe => Ok("panes.list"),
-            Self::Push => Ok("content.set"),
-            Self::Read => Err("read_is_local".into()),
-            Self::Sync => Ok("consumable.sync"),
-            Self::TopologyIntent => match string(input, "action")? {
-                "split" => Ok("pane.split"),
-                "close" => Ok("pane.close"),
-                "restore" => Ok("pane.restore"),
-                "rename" => Ok("pane.rename"),
-                _ => Err("invalid_input:action".into()),
-            },
-            Self::TopologyRealize => Ok("topology.apply"),
-            Self::Clear => Ok("content.clear"),
-            Self::AnnotationsRemove => Ok("annotations.remove"),
-            Self::CapturePane => Ok("snapshot.get"),
-            Self::SurfaceIntent => match string(input, "action")? {
-                "open" => Ok("surface.window.open"),
-                "close" => Ok("surface.window.close"),
-                "restore" => Ok("surface.window.restore"),
-                _ => Err("invalid_input:action".into()),
-            },
-            Self::TargetRegister => Ok("target.register"),
-            Self::TargetApply => Ok("target.apply"),
+    pub fn set_snapshot(&mut self, target: &Target, snapshot: &Value) -> Result<()> {
+        let revision = |name: &str| {
+            snapshot[name]
+                .as_u64()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| protocol(format!("Inspection omitted {name}")))
+        };
+        if matches!(self.name, "open" | "close") {
+            self.args["expectedInventoryRevision"] = json!(revision("inventoryRevision")?);
         }
-    }
-
-    pub fn validate(self, input: &Map<String, Value>) -> Result<(), String> {
-        match self {
-            Self::FleetList => {
-                if !input.is_empty() {
-                    return Err("invalid_input:fleet_list_properties".into());
+        if matches!(self.name, "split" | "resize" | "close" | "rename") {
+            self.args["expectedTopologyRevision"] = json!(revision("topologyRevision")?);
+        }
+        if matches!(self.name, "clear" | "history.move") {
+            self.args["expectedContentRevision"] = json!(revision("contentRevision")?);
+        }
+        match self.name {
+            "capture" => self.args["entryId"] = snapshot["entryId"].clone(),
+            "close" if self.args["scope"] == "window" => {
+                self.args["affected"] = json!(assigned_leaves(&snapshot["layout"])?);
+            }
+            "close" => {
+                self.args["affected"] = json!([{
+                    "paneId":target.pane_id,"paneGeneration":target.pane_generation,
+                }])
+            }
+            "resize" => {
+                let layout = nearest_split(&snapshot["layout"], target)
+                    .ok_or_else(|| failure("split_not_found", "This pane is not in a split"))?;
+                let split = layout["splitId"]
+                    .as_str()
+                    .ok_or_else(|| protocol("Layout omitted splitId"))?;
+                let children = layout["children"]
+                    .as_array()
+                    .ok_or_else(|| protocol("Layout omitted children"))?;
+                if self.args["weights"].as_array().map(Vec::len) != Some(children.len()) {
+                    return Err(usage(format!(
+                        "The selected split has {} children",
+                        children.len()
+                    )));
                 }
+                self.args["splitId"] = json!(split);
+                self.args["children"] = json!(assigned_leaves(layout)?);
             }
-            Self::WindowDescribe => {
-                exact_fields(input, &["windowLabel"], &[])?;
-                let label = required_string(input, "windowLabel")?;
-                if label.len() > 64 || !label.bytes().all(|byte| byte.is_ascii_lowercase()) {
-                    return Err("invalid_input:windowLabel".into());
-                }
-            }
-            Self::List => {
-                if !input.is_empty() {
-                    return Err("invalid_input:list_properties".into());
-                }
-            }
-            Self::Push => {
-                exact_fields(
-                    input,
-                    &["content", "contentId", "contentType", "paneId", "surfaceId"],
-                    &["display", "friendlyChatName"],
-                )?;
-                required_string(input, "surfaceId")?;
-                positive_integer(input, "paneId")?;
-                required_string(input, "contentId")?;
-                content_value(input)?;
-                optional_object(input, "display")?;
-                optional_string(input, "friendlyChatName")?;
-            }
-            Self::Sync => {
-                exact_fields(input, &["surfaceId", "scopeIds"], &[])?;
-                required_string(input, "surfaceId")?;
-                let ids = required(input,"scopeIds")?.as_array().ok_or("invalid_input:scopeIds")?;
-                let mut seen = std::collections::BTreeSet::new();
-                if ids.is_empty() || ids.iter().any(|v| v.as_str().is_none_or(|id| id.is_empty() || !seen.insert(id))) {
-                    return Err("invalid_input:scopeIds".into());
-                }
-            }
-            Self::Read => {
-                exact_fields(input, &["scopeId"], &[])?;
-                required_string(input, "scopeId")?;
-            }
-            Self::PaneDescribe => {
-                exact_fields(
-                    input,
-                    &["expectedControllerInstanceId", "paneId", "surfaceId"],
-                    &[],
-                )?;
-                required_string(input, "expectedControllerInstanceId")?;
-                required_string(input, "surfaceId")?;
-                positive_integer(input, "paneId")?;
-            }
-            Self::TopologyIntent => {
-                required_string(input, "surfaceId")?;
-                nonnegative_integer(input, "expectedTopologyRevision")?;
-                match string(input, "action")? {
-                    "split" => {
-                        exact_fields(
-                            input,
-                            &[
-                                "action",
-                                "count",
-                                "direction",
-                                "expectedTopologyRevision",
-                                "paneId",
-                                "surfaceId",
-                            ],
-                            &[],
-                        )?;
-                        positive_integer(input, "paneId")?;
-                        if integer(input, "count")? < 2 {
-                            return Err("invalid_input:count".into());
-                        }
-                        direction(input)?;
-                    }
-                    "close" => {
-                        exact_fields(
-                            input,
-                            &["action", "expectedTopologyRevision", "paneId", "surfaceId"],
-                            &[],
-                        )?;
-                        positive_integer(input, "paneId")?;
-                    }
-                    "restore" => {
-                        exact_fields(
-                            input,
-                            &[
-                                "action",
-                                "anchorPaneId",
-                                "direction",
-                                "expectedTopologyRevision",
-                                "surfaceId",
-                                "tombstoneId",
-                            ],
-                            &[],
-                        )?;
-                        positive_integer(input, "anchorPaneId")?;
-                        required_string(input, "tombstoneId")?;
-                        direction(input)?;
-                    }
-                    "rename" => {
-                        exact_fields(
-                            input,
-                            &[
-                                "action",
-                                "expectedTopologyRevision",
-                                "name",
-                                "paneId",
-                                "surfaceId",
-                            ],
-                            &[],
-                        )?;
-                        positive_integer(input, "paneId")?;
-                        if !matches!(
-                            input.get("name"),
-                            Some(Value::String(_)) | Some(Value::Null)
-                        ) {
-                            return Err("invalid_input:name".into());
-                        }
-                    }
-                    _ => return Err("invalid_input:action".into()),
-                }
-            }
-            Self::TopologyRealize => {
-                exact_fields(
-                    input,
-                    &[
-                        "allowDestroyPaneIds",
-                        "desired",
-                        "expectedTopologyRevision",
-                        "surfaceId",
-                        "target",
-                    ],
-                    &[],
-                )?;
-                required_string(input, "surfaceId")?;
-                nonnegative_integer(input, "expectedTopologyRevision")?;
-                topology_target(input)?;
-                desired_topology(required(input, "desired")?)?;
-                positive_integer_array(input, "allowDestroyPaneIds")?;
-            }
-            Self::Clear => {
-                exact_fields(input, &["expectedRevision", "paneId", "surfaceId"], &[])?;
-                required_string(input, "surfaceId")?;
-                positive_integer(input, "paneId")?;
-                nonnegative_integer(input, "expectedRevision")?;
-            }
-            Self::AnnotationsRemove => {
-                exact_fields(
-                    input,
-                    &["contentId", "paneId", "strokeIds", "surfaceId"],
-                    &[],
-                )?;
-                required_string(input, "surfaceId")?;
-                positive_integer(input, "paneId")?;
-                required_string(input, "contentId")?;
-                nonempty_string_array(input, "strokeIds")?;
-            }
-            Self::CapturePane => {
-                exact_fields(input, &["paneId", "surfaceId"], &["includeDrawings"])?;
-                required_string(input, "surfaceId")?;
-                positive_integer(input, "paneId")?;
-                optional_boolean(input, "includeDrawings")?;
-            }
-            Self::SurfaceIntent => {
-                nonnegative_integer(input, "expectedSurfaceSetRevision")?;
-                match string(input, "action")? {
-                    "open" => {
-                        exact_fields(
-                            input,
-                            &["action", "expectedSurfaceSetRevision"],
-                            &["placement"],
-                        )?;
-                        optional_object(input, "placement")?;
-                    }
-                    "close" => {
-                        exact_fields(
-                            input,
-                            &[
-                                "action",
-                                "expectedSurfaceSetRevision",
-                                "expectedTopologyRevision",
-                                "surfaceId",
-                            ],
-                            &[],
-                        )?;
-                        required_string(input, "surfaceId")?;
-                        nonnegative_integer(input, "expectedTopologyRevision")?;
-                    }
-                    "restore" => {
-                        exact_fields(
-                            input,
-                            &["action", "expectedSurfaceSetRevision", "tombstoneId"],
-                            &["placement"],
-                        )?;
-                        required_string(input, "tombstoneId")?;
-                        optional_object(input, "placement")?;
-                    }
-                    _ => return Err("invalid_input:action".into()),
-                }
-            }
-            Self::TargetRegister => {
-                exact_fields(
-                    input,
-                    &[
-                        "expectedPreviousTargetEpoch",
-                        "idempotencyKey",
-                        "launchedAt",
-                        "registrationState",
-                        "surfaceId",
-                        "targetHeader",
-                        "targetKind",
-                        "targetPayload",
-                    ],
-                    &["paneId", "paneLineageId", "restorePolicy"],
-                )?;
-                required_string(input, "surfaceId")?;
-                required_string(input, "idempotencyKey")?;
-                nullable_nonnegative_integer(input, "expectedPreviousTargetEpoch")?;
-                launched_at(input)?;
-                match string(input, "registrationState")? {
-                    "before_attach" | "attached" => {}
-                    _ => return Err("invalid_input:registrationState".into()),
-                }
-                required_string(input, "targetKind")?;
-                object(input, "targetHeader")?;
-                required(input, "targetPayload")?;
-                optional_positive_integer(input, "paneId")?;
-                optional_nonempty_string(input, "paneLineageId")?;
-                optional_string(input, "restorePolicy")?;
-            }
-            Self::TargetApply => {
-                exact_fields(
-                    input,
-                    &[
-                        "requestId",
-                        "restoreReason",
-                        "surfaceId",
-                        "targetEpoch",
-                        "targetHeader",
-                        "targetId",
-                        "targetKind",
-                        "targetPayload",
-                    ],
-                    &["display", "paneId", "paneLineageId"],
-                )?;
-                required_string(input, "surfaceId")?;
-                required_string(input, "requestId")?;
-                string_value(input, "restoreReason")?;
-                required_string(input, "targetId")?;
-                positive_integer(input, "targetEpoch")?;
-                required_string(input, "targetKind")?;
-                object(input, "targetHeader")?;
-                required(input, "targetPayload")?;
-                optional_positive_integer(input, "paneId")?;
-                optional_nonempty_string(input, "paneLineageId")?;
-                optional_object(input, "display")?;
-            }
+            _ => (),
         }
         Ok(())
     }
+}
 
-    pub fn wire_payload(self, mut input: Map<String, Value>) -> Result<Value, String> {
-        match self {
-            Self::TopologyIntent => {
-                input.remove("action");
-                if let Some(expected) = input.remove("expectedTopologyRevision") {
-                    input.insert("expectedTopologyRevision".into(), expected);
-                }
-            }
-            Self::SurfaceIntent => {
-                input.remove("action");
-            }
-            Self::PaneDescribe => {
-                input.remove("expectedControllerInstanceId");
-                input.remove("paneId");
-            }
-            _ => {}
+fn assigned_leaves(layout: &Value) -> Result<Vec<Value>> {
+    if let Some(children) = layout["children"].as_array() {
+        return children
+            .iter()
+            .map(assigned_leaves)
+            .try_fold(Vec::new(), |mut leaves, child| {
+                leaves.extend(child?);
+                Ok(leaves)
+            });
+    }
+    let key = &layout["pane"]["assignment"];
+    if key["paneId"].is_string() && key["paneGeneration"].is_u64() {
+        return Ok(vec![key.clone()]);
+    }
+    Err(failure(
+        "unassigned_pane",
+        "An affected pane has no confirmed assignment",
+    ))
+}
+
+fn nearest_split<'a>(layout: &'a Value, target: &Target) -> Option<&'a Value> {
+    let children = layout["children"].as_array()?;
+    for child in children {
+        let assignment = &child["pane"]["assignment"];
+        if assignment["paneId"] == target.pane_id
+            && assignment["paneGeneration"] == target.pane_generation
+        {
+            return Some(layout);
         }
-        Ok(Value::Object(input))
-    }
-}
-
-fn string<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
-    input
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("invalid_input:{key}"))
-}
-
-fn required<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a Value, String> {
-    input.get(key).ok_or_else(|| format!("invalid_input:{key}"))
-}
-
-fn required_string<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
-    string(input, key)
-}
-
-fn string_value<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
-    input
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("invalid_input:{key}"))
-}
-
-fn integer(input: &Map<String, Value>, key: &str) -> Result<i64, String> {
-    let value = input
-        .get(key)
-        .and_then(safe_integer)
-        .ok_or_else(|| format!("invalid_input:{key}"))?;
-    Ok(value)
-}
-
-fn safe_integer(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    if let Some(integer) = number.as_i64() {
-        return (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER)
-            .contains(&integer)
-            .then_some(integer);
-    }
-    if let Some(integer) = number.as_u64() {
-        return (integer <= MAX_SAFE_INTEGER as u64).then_some(integer as i64);
-    }
-    let number = number.as_f64()?;
-    (number.is_finite()
-        && number.fract() == 0.0
-        && number >= -(MAX_SAFE_INTEGER as f64)
-        && number <= MAX_SAFE_INTEGER as f64)
-        .then_some(number as i64)
-}
-
-fn positive_integer(input: &Map<String, Value>, key: &str) -> Result<i64, String> {
-    let value = integer(input, key)?;
-    if !(1..=MAX_SAFE_INTEGER).contains(&value) {
-        return Err(format!("invalid_input:{key}"));
-    }
-    Ok(value)
-}
-
-fn nonnegative_integer(input: &Map<String, Value>, key: &str) -> Result<i64, String> {
-    let value = integer(input, key)?;
-    if !(0..=MAX_SAFE_INTEGER).contains(&value) {
-        return Err(format!("invalid_input:{key}"));
-    }
-    Ok(value)
-}
-
-fn object<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a Map<String, Value>, String> {
-    input
-        .get(key)
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("invalid_input:{key}"))
-}
-
-fn array<'a>(input: &'a Map<String, Value>, key: &str) -> Result<&'a Vec<Value>, String> {
-    input
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("invalid_input:{key}"))
-}
-
-fn exact_fields(
-    input: &Map<String, Value>,
-    required: &[&str],
-    optional: &[&str],
-) -> Result<(), String> {
-    for key in required {
-        if !input.contains_key(*key) {
-            return Err(format!("invalid_input:{key}"));
+        if let Some(result) = nearest_split(child, target) {
+            return Some(result);
         }
     }
-    for key in input.keys() {
-        if !required.contains(&key.as_str()) && !optional.contains(&key.as_str()) {
-            return Err(format!("invalid_input:unknown_property:{key}"));
-        }
-    }
-    Ok(())
-}
-
-fn nullable_nonnegative_integer(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    match required(input, key)? {
-        Value::Null => Ok(()),
-        Value::Number(_) => nonnegative_integer(input, key).map(|_| ()),
-        _ => Err(format!("invalid_input:{key}")),
-    }
-}
-
-fn optional_positive_integer(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if input.contains_key(key) {
-        positive_integer(input, key)?;
-    }
-    Ok(())
-}
-
-fn optional_nonempty_string(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if input.contains_key(key) {
-        required_string(input, key)?;
-    }
-    Ok(())
-}
-
-fn optional_string(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if input.contains_key(key) {
-        string_value(input, key)?;
-    }
-    Ok(())
-}
-
-fn optional_boolean(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if input.contains_key(key) && !matches!(input.get(key), Some(Value::Bool(_))) {
-        return Err(format!("invalid_input:{key}"));
-    }
-    Ok(())
-}
-
-fn optional_object(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if input.contains_key(key) {
-        object(input, key)?;
-    }
-    Ok(())
-}
-
-fn positive_integer_array(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if !array(input, key)?.iter().all(|value| {
-        safe_integer(value).is_some_and(|integer| (1..=MAX_SAFE_INTEGER).contains(&integer))
-    }) {
-        return Err(format!("invalid_input:{key}"));
-    }
-    Ok(())
-}
-
-fn nonempty_string_array(input: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if !array(input, key)?
-        .iter()
-        .all(|value| value.as_str().is_some_and(|string| !string.is_empty()))
-    {
-        return Err(format!("invalid_input:{key}"));
-    }
-    Ok(())
-}
-
-fn content_value(input: &Map<String, Value>) -> Result<(), String> {
-    let content_type = required_string(input, "contentType")?;
-    let content = required(input, "content")?;
-    match content_type {
-        "html" => {
-            let value = content_object(content)?;
-            exact_content_fields(value, &["html"], &["baseUrl"])?;
-            content_string(value, "html")?;
-            optional_content_string(value, "baseUrl")
-        }
-        "image" => {
-            let value = content_object(content)?;
-            exact_content_fields(value, &["data", "mediaType"], &["alt"])?;
-            content_string(value, "data")?;
-            content_string(value, "mediaType")?;
-            optional_content_string(value, "alt")
-        }
-        "pdf" => {
-            let value = content_object(content)?;
-            exact_content_fields(value, &["data"], &[])?;
-            content_string(value, "data").map(|_| ())
-        }
-        "terminal" => {
-            let value = content_object(content)?;
-            exact_content_fields(value, &["lines", "scrollback"], &[])?;
-            if !value
-                .get("lines")
-                .and_then(Value::as_array)
-                .is_some_and(|lines| lines.iter().all(Value::is_string))
-            {
-                return Err("invalid_input:content".into());
-            }
-            nonnegative_integer(value, "scrollback")?;
-            Ok(())
-        }
-        "markdown" => {
-            let value = content_object(content)?;
-            exact_content_fields(value, &["markdown"], &[])?;
-            content_string(value, "markdown").map(|_| ())
-        }
-        "video" => {
-            if content.is_string() {
-                Ok(())
-            } else {
-                Err("invalid_input:content".into())
-            }
-        }
-        "canvas" => match content {
-            Value::String(value) if value.is_empty() => Ok(()),
-            Value::Object(value) => {
-                exact_content_fields(value, &[], &["color", "grid"])?;
-                optional_content_string(value, "color")?;
-                if value.contains_key("grid") && !matches!(value.get("grid"), Some(Value::Bool(_)))
-                {
-                    return Err("invalid_input:content".into());
-                }
-                Ok(())
-            }
-            _ => Err("invalid_input:content".into()),
-        },
-        _ => Err("invalid_input:contentType".into()),
-    }
-}
-
-fn content_object(value: &Value) -> Result<&Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| "invalid_input:content".to_owned())
-}
-
-fn exact_content_fields(
-    value: &Map<String, Value>,
-    required: &[&str],
-    optional: &[&str],
-) -> Result<(), String> {
-    if required.iter().any(|key| !value.contains_key(*key))
-        || value
-            .keys()
-            .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
-    {
-        return Err("invalid_input:content".into());
-    }
-    Ok(())
-}
-
-fn content_string<'a>(value: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| "invalid_input:content".to_owned())
-}
-
-fn optional_content_string(value: &Map<String, Value>, key: &str) -> Result<(), String> {
-    if value.contains_key(key) {
-        content_string(value, key)?;
-    }
-    Ok(())
-}
-
-fn topology_target(input: &Map<String, Value>) -> Result<(), String> {
-    let target = object(input, "target")?;
-    if target.get("root") == Some(&Value::Bool(true))
-        || target
-            .get("paneId")
-            .and_then(safe_integer)
-            .is_some_and(|pane_id| (1..=MAX_SAFE_INTEGER).contains(&pane_id))
-    {
-        return Ok(());
-    }
-    Err("invalid_input:target".into())
-}
-
-fn launched_at(input: &Map<String, Value>) -> Result<(), String> {
-    let value = required_string(input, "launchedAt")?;
-    if !matches!(value.as_bytes().get(10), Some(b'T' | b't')) {
-        return Err("invalid_input:launchedAt".to_owned());
-    }
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|_| ())
-        .map_err(|_| "invalid_input:launchedAt".to_owned())
-}
-
-fn desired_topology(value: &Value) -> Result<(), String> {
-    let desired = value
-        .as_object()
-        .ok_or_else(|| "invalid_input:desired".to_owned())?;
-    match desired.get("type").and_then(Value::as_str) {
-        Some("pane") => {
-            if desired.contains_key("paneId") {
-                positive_integer(desired, "paneId")?;
-            }
-            Ok(())
-        }
-        Some("split") => {
-            match desired.get("direction").and_then(Value::as_str) {
-                Some("horizontal" | "vertical") => {}
-                _ => return Err("invalid_input:desired".into()),
-            }
-            let children = desired
-                .get("children")
-                .and_then(Value::as_array)
-                .filter(|children| children.len() >= 2)
-                .ok_or_else(|| "invalid_input:desired".to_owned())?;
-            for child in children {
-                desired_topology(child)?;
-            }
-            Ok(())
-        }
-        _ => Err("invalid_input:desired".into()),
-    }
-}
-
-fn direction(input: &Map<String, Value>) -> Result<(), String> {
-    match string(input, "direction")? {
-        "horizontal" | "vertical" => Ok(()),
-        _ => Err("invalid_input:direction".into()),
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Invocation {
-    pub command: Command,
-    pub endpoint: Option<String>,
-    pub registry: Option<String>,
-    pub input: Map<String, Value>,
-    pub product_label: Option<String>,
-    pub projection_capacity_bytes: u64,
-    pub state_root: PathBuf,
+    None
 }

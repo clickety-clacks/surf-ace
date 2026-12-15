@@ -480,6 +480,9 @@ func surfAceSplitChildBounds(parent: CGRect, direction: SurfAceLayoutDirection,
 struct SurfAceRegistrySettingsView: View {
     let runtime: SurfAceRuntime
     @State private var text = ""
+    @State private var fleetDestination: (url: URL, fleetId: String)?
+    @State private var confirmFleetChange = false
+    @State private var checkingFleet = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -498,12 +501,16 @@ struct SurfAceRegistrySettingsView: View {
                             .accessibilityIdentifier("surf-ace-registry-url-error")
                     }
                 } header: {
-                    Text("Registry URL")
+                    Text("Fleet service URL")
                 } footer: {
-                    Text("Optional. When no URL is saved, the registry is found automatically with Bonjour.")
+                    Text("When no URL is saved, Surf Ace looks for your fleet using Bonjour.")
                 }
                 Section {
                     Button("Save") { runtime.saveRegistryURL(text) }
+                    if runtime.outboundFleetId != nil {
+                        Button("Switch fleet…") { checkFleetURL() }
+                            .disabled(checkingFleet)
+                    }
                     Button("Clear saved URL", role: .destructive) {
                         runtime.clearRegistryURL()
                         text = ""
@@ -511,15 +518,21 @@ struct SurfAceRegistrySettingsView: View {
                     .disabled(runtime.registrySavedURL == nil)
                 }
                 Section("Connection") {
-                    if runtime.registrySourceReports.isEmpty {
-                        Text("No registry connection attempt reported yet.")
+                    if let fleet = runtime.outboundFleetId {
+                        LabeledContent("Fleet", value: fleet)
                     }
-                    ForEach(Array(runtime.registrySourceReports.enumerated()), id: \.offset) { _, report in
-                        Text(report.summary)
-                    }
+                    if let error = runtime.outboundConnectionDescription { Text(error) }
                 }
             }
-            .navigationTitle("Registry")
+            .navigationTitle("Fleet")
+            .confirmationDialog("Switch Surf Ace fleet?", isPresented: $confirmFleetChange,
+                                titleVisibility: .visible, presenting: fleetDestination) { destination in
+                Button("Switch fleet") {
+                    runtime.chooseOutboundFleet(url: destination.url, expectedFleet: destination.fleetId)
+                }
+            } message: { destination in
+                Text("Join fleet " + destination.fleetId + " at " + destination.url.absoluteString + ".")
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -529,6 +542,22 @@ struct SurfAceRegistrySettingsView: View {
         }
         .onAppear { text = runtime.registrySavedURL ?? "" }
     }
+
+    private func checkFleetURL() {
+        let entered = text
+        checkingFleet = true
+        Task { @MainActor in
+            defer { checkingFleet = false }
+            guard let destination = await runtime.checkOutboundFleetURL(entered) else { return }
+            if runtime.outboundFleetId != nil, runtime.outboundFleetId != destination.fleetId {
+                fleetDestination = destination
+                confirmFleetChange = true
+            } else {
+                runtime.saveRegistryURL(destination.url.absoluteString)
+            }
+        }
+    }
+
 }
 
 private struct SurfAceCentralConnectionBanner: View {
@@ -662,6 +691,10 @@ private struct SurfAcePaneTreeView: View {
                                 y: expanded ? displayed.minY - tile.minY : 0)
                         .allowsHitTesting(poppedPaneId == nil || expanded)
                         .accessibilityHidden(poppedPaneId != nil && !expanded)
+                        .onChange(of: poppedPaneId, initial: true) { _, popout in
+                            runtime.setPanePresentationCoverage(surfaceId: surface.surfaceId, paneId: paneId,
+                                                                covered: popout != nil && popout != paneId)
+                        }
                 }
             } else {
                 Color.clear
@@ -2145,6 +2178,7 @@ private struct SurfAceBrowserControlsPill: View {
                 Image(systemName: "chevron.backward")
             }
             .buttonStyle(SurfAceGlassButtonStyle())
+            .accessibilityLabel("Browser Back")
             .disabled(!pane.canBrowserGoBack)
             .opacity(pane.canBrowserGoBack ? 1 : 0.4)
 
@@ -2154,6 +2188,7 @@ private struct SurfAceBrowserControlsPill: View {
                 Image(systemName: "chevron.forward")
             }
             .buttonStyle(SurfAceGlassButtonStyle())
+            .accessibilityLabel("Browser Forward")
             .disabled(!pane.canBrowserGoForward)
             .opacity(pane.canBrowserGoForward ? 1 : 0.4)
 
@@ -2376,6 +2411,26 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
                 guard let self else { return }
                 self.onInteractionBegan()
             }
+            hostView.onPresentation = { [weak self] contentId, phase, message in
+                guard let self else { return }
+                self.runtime.noteOutboundPresentation(surfaceId: self.surfaceId, paneId: self.paneId,
+                                                      contentId: contentId, phase: phase, message: message)
+            }
+            hostView.onBrowserVisit = { [weak self] contentId, allow in
+                guard let self else { return false }
+                return self.runtime.orderOutboundBrowserVisit(surfaceId: self.surfaceId, paneId: self.paneId,
+                                                              contentId: contentId, allow: allow)
+            }
+            hostView.onBrowserVisitCommitted = { [weak self] contentId, url, requiresLiveDocument, isCurrent in
+                guard let self else { return }
+                self.runtime.commitOutboundBrowserVisit(surfaceId: self.surfaceId, paneId: self.paneId,
+                                                        contentId: contentId, url: url,
+                                                        requiresLiveDocument: requiresLiveDocument, isCurrent: isCurrent)
+            }
+            hostView.onBrowserFormReplayUnavailable = { [weak self] in
+                guard let self else { return }
+                self.runtime.reportBrowserFormReplayUnavailable(surfaceId: self.surfaceId, paneId: self.paneId)
+            }
             hostView.onPencilContact = { [weak self] in
                 guard let self else { return }
                 self.runtime.handlePencilContact(surfaceId: self.surfaceId, paneId: self.paneId)
@@ -2448,8 +2503,20 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
             hostView?.render(entry: entry, restoreViewport: restoreViewport)
         }
 
+        func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool {
+            hostView?.adoptBrowserEntry(entry) ?? false
+        }
+
+        func retainBrowserResponses(for entryIDs: Set<String>) {
+            hostView?.retainBrowserResponses(for: entryIDs)
+        }
+
         func reloadBrowserURL() {
             hostView?.reloadBrowserURL()
+        }
+
+        func observeBrowserPresentation(contentId: String) {
+            hostView?.observeBrowserPresentation(contentId: contentId)
         }
 
         func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult {
@@ -2477,6 +2544,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
 
         func captureDrawingData() -> Data {
             hostView?.captureDrawingData() ?? Data()
+        }
+
+        func captureStrokes() -> [SurfAceStroke] {
+            hostView?.captureStrokes() ?? []
         }
 
         func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {
@@ -2729,6 +2800,10 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     var onPDFPageChanged: ((Int, Int, String?) -> Void)?
     var onStrokeBatch: (([SurfAceStroke], Data) -> Void)?
     var onBrowserNavigationStateChanged: ((_ canGoBack: Bool, _ canGoForward: Bool) -> Void)?
+    var onPresentation: ((String, String, String?) -> Void)?
+    var onBrowserVisit: ((String, @escaping @MainActor (Bool) -> Void) -> Bool)?
+    var onBrowserVisitCommitted: ((String, URL, Bool, @escaping @MainActor () -> Bool) -> Void)?
+    var onBrowserFormReplayUnavailable: (() -> Void)?
 
     private struct TrackedStroke {
         let strokeId: String
@@ -2742,11 +2817,39 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private let navigationMessageName = "surfAceNavigation"
     private let focusMessageName = "surfAceFocus"
 
-    private let webView: WKWebView
+    private struct BrowserResponse {
+        let view: WKWebView
+        let navigation: WKNavigation
+    }
+
+    private lazy var webView = makeWebView()
+    private var browserResponses: [String: BrowserResponse] = [:]
+    private let browserResponseUnavailable = UILabel()
+    private weak var sessionStorageSeedView: WKWebView?
+    private var transferringBrowserContext = false
+    private static let restoreSessionStorage = """
+        if (location.origin === snapshot.origin) {
+            Storage.prototype.clear.call(sessionStorage);
+            for (const [key, value] of Object.entries(snapshot.values)) {
+                Storage.prototype.setItem.call(sessionStorage, key, value);
+            }
+        }
+        """
     private let pdfView = PDFView()
     private let canvasView = SurfAceAnnotationCanvasView()
     private let pencilContactRecognizer = SurfAcePencilContactGestureRecognizer()
     private var currentEntry: SurfAcePaneEntry?
+    private var pdfPresentationFailed = false
+    private var presentationLoad: WKNavigation?
+    private var presentationFragment: String?
+    private var authorizedVisitContentId: String?
+    private var authorizedVisitRequiresLiveDocument = false
+    private var browserVisit: WKNavigation?
+    private var paintedWebNavigation: WKNavigation?
+    private var failedWebNavigation: WKNavigation?
+    private var presentationGeneration = 0
+
+    private var pendingBrowserVisit: Bool { authorizedVisitContentId != nil }
     private var pendingBrowserNavigation: CheckedContinuation<SurfAceBrowserNavigationResult, Never>?
     private var pendingBrowserNavigationLoad: WKNavigation?
     private var pendingBrowserNavigationURL: String?
@@ -2772,21 +2875,30 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private var lastReportedBrowserCanGoForward = false
 
     override init(frame: CGRect) {
-        let config = WKWebViewConfiguration()
-        let contentController = WKUserContentController()
-        config.userContentController = contentController
-        config.allowsInlineMediaPlayback = true
-        config.defaultWebpagePreferences.allowsContentJavaScript = true
-        webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
         setupViewHierarchy()
-        setupScripts()
         setupPDFTracking()
         setupInteractionTracking()
         setupBrowserNavigationObservers()
         render(entry: nil, restoreViewport: nil)
+    }
+
+    private func makeWebView(sessionStorage: String? = nil) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        configureWebView(webView)
+        setupScripts(for: webView)
+        if let sessionStorage, let literal = try? JSONEncoder().encode(sessionStorage) {
+            let source = "(() => { const snapshot = JSON.parse(\(String(decoding: literal, as: UTF8.self)));\n\(Self.restoreSessionStorage) })();"
+            webView.configuration.userContentController.addUserScript(WKUserScript(
+                source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+            sessionStorageSeedView = webView
+        }
+        return webView
     }
 
     required init?(coder: NSCoder) {
@@ -2811,6 +2923,46 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func render(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?) {
+        let response = entry?.contentId.flatMap { browserResponses[$0] }
+        let preservesActiveResponse = browserResponses.values.contains { $0.view === webView }
+        let sourceAvailable = !webView.isHidden || transferringBrowserContext
+        resetWebPresentation(stopLoading: !preservesActiveResponse || pendingBrowserVisit)
+        currentEntry = entry
+        let replacesView = response.map { $0.view !== webView } ?? preservesActiveResponse
+        guard replacesView, entry?.url != nil, sourceAvailable else {
+            if let response { mountWebView(response.view) }
+            else if preservesActiveResponse { mountWebView(makeWebView()) }
+            renderPrepared(entry: entry, restoreViewport: restoreViewport, response: response)
+            return
+        }
+        let generation = presentationGeneration
+        let source = webView
+        transferringBrowserContext = true
+        source.isHidden = true
+        // The requested history URL can redirect. Match the origins of the actual documents.
+        Task { @MainActor [weak self] in
+            guard let self, self.presentationGeneration == generation else { return }
+            let storage = try? await source.callAsyncJavaScript("""
+                if (location.origin === 'null') return null;
+                return JSON.stringify({origin: location.origin, values: Object.fromEntries(Object.entries(sessionStorage))});
+                """, contentWorld: .defaultClient) as? String
+            guard self.presentationGeneration == generation else { return }
+            if let response, let storage, self.browserResponses[entry?.contentId ?? ""]?.view === response.view {
+                _ = try? await response.view.callAsyncJavaScript("""
+                    const snapshot = JSON.parse(storage);
+                    \(Self.restoreSessionStorage)
+                    """, arguments: ["storage": storage], contentWorld: .defaultClient)
+            }
+            guard self.presentationGeneration == generation else { return }
+            let retained = entry?.contentId.flatMap { self.browserResponses[$0] }
+            self.mountWebView(retained?.view ?? self.makeWebView(sessionStorage: storage))
+            self.transferringBrowserContext = false
+            self.renderPrepared(entry: entry, restoreViewport: restoreViewport, response: retained)
+        }
+    }
+
+    private func renderPrepared(entry: SurfAcePaneEntry?, restoreViewport: SurfAceViewport?, response: BrowserResponse?) {
+        pdfPresentationFailed = false
         finishPendingBrowserNavigation(
             status: "failed",
             errorMessage: "browser_url navigation was superseded",
@@ -2839,9 +2991,41 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                 showWebView()
             case .pdf(let data):
                 finishPendingHTMLRender()
-                renderPDF(data)
+                renderPDF(Data(base64Encoded: data, options: [.ignoreUnknownCharacters]).flatMap(PDFDocument.init(data:)))
                 applyCurrentInteractionState()
                 return
+            case .localFile(let type, let name, let mediaType):
+                let file = surfAceLocalContentFile(name)
+                switch type {
+                case .pdf:
+                    finishPendingHTMLRender()
+                    renderPDF(PDFDocument(url: file))
+                    applyCurrentInteractionState()
+                    return
+                case .html:
+                    beginPendingHTMLRender()
+                    pendingViewportRestore = restoreViewport
+                    showWebView()
+                    presentationLoad = webView.loadFileURL(file, allowingReadAccessTo: file)
+                    applyCurrentInteractionState()
+                    return
+                case .image:
+                    let data = (try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data()
+                    html = imageHTML(data: data.base64EncodedString(), mediaType: mediaType, alt: entry.title)
+                case .video:
+                    beginPendingHTMLRender()
+                    showWebView()
+                    presentationLoad = webView.loadFileURL(file, allowingReadAccessTo: file)
+                    applyCurrentInteractionState()
+                    return
+                case .markdown:
+                    html = markdownHTML((try? String(contentsOf: file, encoding: .utf8)) ?? "")
+                default:
+                    html = placeholderHTML(title: "Content unavailable", detail: "This file could not be displayed.")
+                }
+                beginPendingHTMLRender()
+                baseURL = nil
+                showWebView()
             case .terminal(let lines, _):
                 beginPendingHTMLRender()
                 html = terminalHTML(lines: lines)
@@ -2863,7 +3047,23 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                 baseURL = nil
                 showWebView()
             case .browserURL(let url, _, _):
-                finishPendingHTMLRender()
+                if entry.requiresLiveBrowserDocument == true {
+                    if let response {
+                        showWebView()
+                        reportWebLoad(response.navigation)
+                    } else {
+                        webView.isHidden = true
+                        pdfView.isHidden = true
+                        browserResponseUnavailable.isHidden = false
+                        if let contentId = entry.contentId {
+                            onPresentation?(contentId, "failed", browserResponseUnavailable.text)
+                        }
+                    }
+                    applyCurrentInteractionState()
+                    return
+                }
+                beginPendingHTMLRender()
+                pendingViewportRestore = restoreViewport
                 guard let requestURL = URL(string: url) else {
                     html = placeholderHTML(title: "Browser URL", detail: "Invalid URL.")
                     baseURL = nil
@@ -2871,7 +3071,19 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
                     break
                 }
                 showWebView()
-                webView.load(URLRequest(url: requestURL))
+                // A restored entry may share the current document URL. Load its
+                // document first so WebKit cannot satisfy the request by scrolling.
+                var documentURL = requestURL
+                if isFragmentNavigation(from: webView.url, to: requestURL),
+                   var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: true) {
+                    let fragment = components.percentEncodedFragment
+                    components.fragment = nil
+                    if let url = components.url {
+                        documentURL = url
+                        presentationFragment = fragment
+                    }
+                }
+                presentationLoad = webView.load(URLRequest(url: documentURL))
                 applyCurrentInteractionState()
                 return
             case nil:
@@ -2899,11 +3111,38 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 #endif
         }
 
-        webView.loadHTMLString(html, baseURL: baseURL)
+        presentationLoad = webView.loadHTMLString(html, baseURL: baseURL)
         applyCurrentInteractionState()
     }
 
+    func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool {
+        guard let visit = browserVisit, paintedWebNavigation === visit,
+              webView.url?.absoluteString == entry.url else { return false }
+        currentEntry = entry
+        if entry.requiresLiveBrowserDocument == true, let contentId = entry.contentId {
+            browserResponses[contentId] = BrowserResponse(view: webView, navigation: visit)
+        }
+        authorizedVisitContentId = nil
+        applyWebCanvas()
+        applyCurrentInteractionState()
+        return true
+    }
+
+    func retainBrowserResponses(for entryIDs: Set<String>) {
+        browserResponses = browserResponses.filter { entryIDs.contains($0.key) }
+    }
+
+    private func mountWebView(_ replacement: WKWebView) {
+        guard replacement !== webView else { return }
+        webView.removeFromSuperview()
+        webView = replacement
+        insertSubview(webView, at: 0)
+        setupBrowserNavigationObservers()
+    }
+
     func renderBrowserURL(entry: SurfAcePaneEntry) async -> SurfAceBrowserNavigationResult {
+        resetWebPresentation()
+        pdfPresentationFailed = false
         finishPendingBrowserNavigation(
             status: "failed",
             errorMessage: "browser_url navigation was superseded",
@@ -2924,6 +3163,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             finishPendingHTMLRender()
             showWebView()
             let navigation = webView.load(URLRequest(url: requestURL))
+            presentationLoad = navigation
             pendingBrowserNavigationLoad = navigation
             applyCurrentInteractionState()
             Task { @MainActor [weak self] in
@@ -2939,7 +3179,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func reloadBrowserURL() {
-        webView.reload()
+        guard let entry = currentEntry, !webView.isHidden else { return }
+        render(entry: entry, restoreViewport: lastViewport)
     }
 
     func browserGoBack() {
@@ -3059,31 +3300,38 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         canvasView.drawing.dataRepresentation()
     }
 
-    func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {
-        let metadata = await fetchSnapshotMetadata()
-        guard let imageBase64 = await captureRenderedImageBase64(), !imageBase64.isEmpty else {
-            return nil
-        }
+    func captureStrokes() -> [SurfAceStroke] {
+        _ = syncTrackedStrokes(with: canvasView.drawing.strokes, emitChanges: false)
+        return trackedStrokes.map { serializeStroke($0.stroke, strokeId: $0.strokeId) }
+    }
 
-        return SurfAceSurfaceSnapshot(
-            viewport: metadata.viewport,
-            selection: metadata.selection,
-            imageBase64: imageBase64
-        )
+    func fetchSnapshot() async -> SurfAceSurfaceSnapshot? {
+        await fetchPresentationSnapshot(includeCanvas: true)
     }
 
     func fetchAnnotationBackgroundSnapshot() async -> SurfAceSurfaceSnapshot? {
-        let metadata = await fetchSnapshotMetadata()
-        let imageBase64: String?
-        if !webView.isHidden, let webImage = await captureWebViewSnapshot() {
-            imageBase64 = renderCompositeImageBase64(webImage: webImage, includeCanvas: false)
-        } else {
-            let wasHidden = canvasView.isHidden
-            canvasView.isHidden = true
-            imageBase64 = captureFullScreenshotBase64()
-            canvasView.isHidden = wasHidden
+        await fetchPresentationSnapshot(includeCanvas: false)
+    }
+
+    private func fetchPresentationSnapshot(includeCanvas: Bool) async -> SurfAceSurfaceSnapshot? {
+        guard canCapturePresentation else { return nil }
+        if currentEntry == nil {
+            guard let image = captureEmptyPane(includeCanvas: includeCanvas) else { return nil }
+            return SurfAceSurfaceSnapshot(viewport: lastViewport, selection: lastSelection, imageBase64: image)
         }
-        guard let imageBase64, !imageBase64.isEmpty else { return nil }
+        guard webView.isHidden || paintedWebNavigation != nil else { return nil }
+        let generation = presentationGeneration
+        let navigation = paintedWebNavigation
+        let frame = bounds
+        let webFrame = webView.frame
+        let page = pdfView.currentPage
+        let pageRect = page.map { pdfView.convert($0.bounds(for: pdfView.displayBox), from: $0) }
+        let metadata = await fetchSnapshotMetadata()
+        guard let imageBase64 = await capturePresentation(includeCanvas: includeCanvas),
+              generation == presentationGeneration, navigation === paintedWebNavigation,
+              bounds == frame, webView.frame == webFrame,
+              page === pdfView.currentPage,
+              pageRect == page.map({ pdfView.convert($0.bounds(for: pdfView.displayBox), from: $0) }) else { return nil }
         return SurfAceSurfaceSnapshot(viewport: metadata.viewport, selection: metadata.selection,
                                       imageBase64: imageBase64)
     }
@@ -3092,12 +3340,13 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         await waitForPendingHTMLRenderIfNeeded()
 
         switch currentEntry?.payload {
-        case .html, .markdown, .image, .terminal, .browserURL, .video, .canvas:
+        case .html, .markdown, .image, .terminal, .browserURL, .video, .canvas, .localFile(.html, _, _),
+             .localFile(.image, _, _), .localFile(.markdown, _, _), .localFile(.video, _, _):
             await refreshWebViewportFromDocument()
-        case .pdf:
+        case .pdf, .localFile(.pdf, _, _):
             lastViewport = pdfViewport()
             lastSelection = nil
-        case nil:
+        case .localFile, nil:
             break
         }
 
@@ -3189,7 +3438,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any] else { return }
+        guard message.webView === webView, !transferringBrowserContext,
+              let body = message.body as? [String: Any] else { return }
         onInteractionBegan?()
 
         switch message.name {
@@ -3225,20 +3475,16 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
-        let changed = syncTrackedStrokes(with: canvasView.drawing.strokes, emitChanges: !isApplyingProgrammaticDrawingChange)
-        if !isApplyingProgrammaticDrawingChange, !changed.isEmpty {
-            onInteractionBegan?()
-            onStrokeBatch?(changed, canvasView.drawing.dataRepresentation())
-        }
+        // Programmatic updates reconcile stroke IDs at the call site. In particular,
+        // a finger stroke still needs to be reported by handleFingerStroke.
+        guard !isApplyingProgrammaticDrawingChange else { return }
+        let changed = syncTrackedStrokes(with: canvasView.drawing.strokes, emitChanges: true)
+        guard !changed.isEmpty else { return }
+        onInteractionBegan?()
+        onStrokeBatch?(changed, canvasView.drawing.dataRepresentation())
     }
 
-    private func setupViewHierarchy() {
-#if os(visionOS)
-        backgroundColor = .clear
-#else
-        backgroundColor = .black
-#endif
-
+    private func configureWebView(_ webView: WKWebView) {
         webView.translatesAutoresizingMaskIntoConstraints = true
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -3257,6 +3503,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         #if !os(visionOS)
         webView.scrollView.keyboardDismissMode = .onDrag
         #endif
+    }
+
+    private func setupViewHierarchy() {
+#if os(visionOS)
+        backgroundColor = .clear
+#else
+        backgroundColor = .black
+#endif
 
         pdfView.translatesAutoresizingMaskIntoConstraints = false
         pdfView.backgroundColor = .black
@@ -3280,8 +3534,18 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         addSubview(webView)
         addSubview(pdfView)
         addSubview(canvasView)
+        browserResponseUnavailable.translatesAutoresizingMaskIntoConstraints = false
+        browserResponseUnavailable.text = "Form response unavailable"
+        browserResponseUnavailable.textColor = .white
+        browserResponseUnavailable.font = .preferredFont(forTextStyle: .body)
+        browserResponseUnavailable.numberOfLines = 0
+        browserResponseUnavailable.isHidden = true
+        addSubview(browserResponseUnavailable)
 
         NSLayoutConstraint.activate([
+            browserResponseUnavailable.centerXAnchor.constraint(equalTo: centerXAnchor),
+            browserResponseUnavailable.centerYAnchor.constraint(equalTo: centerYAnchor),
+            browserResponseUnavailable.widthAnchor.constraint(lessThanOrEqualTo: layoutMarginsGuide.widthAnchor),
             pdfView.leadingAnchor.constraint(equalTo: leadingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: trailingAnchor),
             pdfView.topAnchor.constraint(equalTo: topAnchor),
@@ -3293,15 +3557,26 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         ])
     }
 
-    private func setupScripts() {
-        let script = WKUserScript(source: bridgeScript(), injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+    private func setupScripts(for webView: WKWebView) {
         let controller = webView.configuration.userContentController
-        controller.addUserScript(script)
+        addBridgeScript(to: controller)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: selectionMessageName)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: scrollMessageName)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: tapMessageName)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: navigationMessageName)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: focusMessageName)
+    }
+
+    private func addBridgeScript(to controller: WKUserContentController) {
+        controller.addUserScript(WKUserScript(source: bridgeScript(), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+
+    private func clearSessionStorageSeed(in webView: WKWebView) {
+        guard sessionStorageSeedView === webView else { return }
+        sessionStorageSeedView = nil
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        addBridgeScript(to: controller)
     }
 
     private func setupInteractionTracking() {
@@ -3354,17 +3629,180 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.restorePendingViewportIfNeeded()
-            await self.applyWebContentScale()
-            await self.publishCurrentWebViewportIfNeeded()
-            await self.waitForWebContentPaint()
-            self.finishPendingHTMLRender()
-            self.finishPendingBrowserNavigation(status: "applied", errorMessage: nil, navigation: navigation, url: self.pendingBrowserNavigationURL)
-            self.reportBrowserNavigationStateIfNeeded()
+    private func resetWebPresentation(stopLoading: Bool = true) {
+        presentationGeneration += 1
+        transferringBrowserContext = false
+        clearSessionStorageSeed(in: webView)
+        browserResponseUnavailable.isHidden = true
+        authorizedVisitContentId = nil
+        authorizedVisitRequiresLiveDocument = false
+        browserVisit = nil
+        paintedWebNavigation = nil
+        failedWebNavigation = nil
+        presentationLoad = nil
+        presentationFragment = nil
+        if stopLoading { webView.stopLoading() }
+        finishPendingHTMLRender()
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard webView === self.webView, browserResponseUnavailable.isHidden else { return .cancel }
+        let type = navigationAction.navigationType
+        let mainFrame = navigationAction.targetFrame?.isMainFrame == true
+        let requiresLiveDocument = (navigationAction.request.httpMethod ?? "GET") != "GET"
+        if mainFrame, type == .formResubmitted || (type == .backForward && requiresLiveDocument) {
+            onBrowserFormReplayUnavailable?()
+            return .cancel
         }
+        if mainFrame && (transferringBrowserContext || (currentEntry?.requiresLiveBrowserDocument == true && type == .reload)) {
+            return .cancel
+        }
+        guard !webView.isHidden, mainFrame,
+              let url = navigationAction.request.url, ["http", "https"].contains(url.scheme ?? ""),
+              type != .reload,
+              !pendingBrowserVisit || type != .other,
+              presentationLoad == nil || type != .other,
+              let contentId = currentEntry?.contentId, let onBrowserVisit else { return .allow }
+        let generation = presentationGeneration
+        let sameDocument = !requiresLiveDocument && isFragmentNavigation(from: webView.url, to: url)
+        return await withCheckedContinuation { decision in
+            let ordered = onBrowserVisit(contentId) { [weak self] allowed in
+                guard allowed, let self, self.presentationGeneration == generation,
+                      self.currentEntry?.contentId == contentId else {
+                    decision.resume(returning: .cancel)
+                    return
+                }
+                // Fragment navigation scrolls the current document and may never call didCommit.
+                if !sameDocument {
+                    self.authorizedVisitContentId = contentId
+                    self.authorizedVisitRequiresLiveDocument = requiresLiveDocument
+                    self.browserVisit = nil
+                }
+                decision.resume(returning: .allow)
+            }
+            if !ordered { decision.resume(returning: .allow) }
+        }
+    }
+
+    private func isFragmentNavigation(from currentURL: URL?, to url: URL) -> Bool {
+        guard let currentURL,
+              var current = URLComponents(url: currentURL, resolvingAgainstBaseURL: true),
+              var destination = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              destination.fragment != nil else { return false }
+        current.fragment = nil
+        destination.fragment = nil
+        return current == destination
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView, let navigation, !webView.isHidden, presentationLoad !== navigation else { return }
+        if pendingBrowserVisit {
+            presentationLoad = nil
+            presentationFragment = nil
+            browserVisit = navigation
+        } else if presentationLoad == nil {
+            // Pages outside the outbound display path can still navigate in WebKit.
+            presentationLoad = navigation
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        clearSessionStorageSeed(in: webView)
+        browserResponses = browserResponses.filter { $0.value.view !== webView }
+        guard webView === self.webView, let navigation, !webView.isHidden else { return }
+        if browserVisit === navigation, let contentId = authorizedVisitContentId, let url = webView.url {
+            paintedWebNavigation = navigation
+            let generation = presentationGeneration
+            onBrowserVisitCommitted?(contentId, url, authorizedVisitRequiresLiveDocument) { [weak self] in
+                self?.presentationGeneration == generation && self?.browserVisit === navigation
+            }
+        } else if presentationLoad === navigation, presentationFragment == nil,
+                  case .browserURL = currentEntry?.payload {
+            reportWebLoad(navigation)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView, let navigation, !webView.isHidden else { return }
+        if presentationLoad === navigation {
+            if let fragment = presentationFragment {
+                restorePresentationFragment(fragment, navigation: navigation)
+                return
+            }
+            presentationLoad = nil
+            reportWebLoad(navigation)
+        } else if browserVisit === navigation, !pendingBrowserVisit {
+            reportWebLoad(navigation)
+        }
+    }
+
+    private func restorePresentationFragment(_ fragment: String, navigation: WKNavigation) {
+        Task { @MainActor [weak self] in
+            guard let self, self.presentationLoad === navigation else { return }
+            do {
+                _ = try await self.webView.callAsyncJavaScript("""
+                    const destination = new URL(location.href);
+                    if (destination.hash) return;
+                    destination.hash = '#' + fragment;
+                    if (destination.href === location.href) return;
+                    await new Promise(resolve => {
+                        addEventListener('hashchange', () => resolve(), { once: true });
+                        location.replace(destination.href);
+                    });
+                    """, arguments: ["fragment": fragment], contentWorld: .defaultClient)
+                guard self.presentationLoad === navigation else { return }
+                self.presentationLoad = nil
+                self.presentationFragment = nil
+                self.reportWebLoad(navigation)
+            } catch {
+                self.failWebNavigation(navigation, error: error)
+            }
+        }
+    }
+
+    private func reportWebLoad(_ navigation: WKNavigation) {
+        paintedWebNavigation = navigation
+        observeBrowserPresentation(contentId: currentEntry?.contentId)
+    }
+
+    func observeBrowserPresentation(contentId: String?) {
+        guard currentEntry?.contentId == contentId, let navigation = paintedWebNavigation,
+              failedWebNavigation !== navigation, !pdfPresentationFailed else { return }
+        authorizedVisitContentId = nil
+        if let contentId { onPresentation?(contentId, "loaded", nil) }
+        let generation = presentationGeneration
+        Task { @MainActor [weak self] in
+            guard let self, self.isCurrentWebPaint(navigation, generation: generation) else { return }
+            await self.restorePendingViewportIfNeeded()
+            guard self.isCurrentWebPaint(navigation, generation: generation) else { return }
+            await self.applyWebContentScale()
+            guard self.isCurrentWebPaint(navigation, generation: generation) else { return }
+            await self.publishCurrentWebViewportIfNeeded()
+            guard self.isCurrentWebPaint(navigation, generation: generation) else { return }
+            self.finishPendingHTMLRender()
+            self.finishPendingBrowserNavigation(status: "applied", errorMessage: nil, navigation: navigation,
+                                                url: self.pendingBrowserNavigationURL)
+            self.reportBrowserNavigationStateIfNeeded()
+            if let contentId, self.currentEntry?.contentId == contentId,
+               await self.capturePresentation(includeCanvas: false) != nil,
+               self.currentEntry?.contentId == contentId,
+               self.isCurrentWebPaint(navigation, generation: generation) {
+                self.onPresentation?(contentId, "displayed", nil)
+            }
+        }
+    }
+
+    private func isCurrentWebPaint(_ navigation: WKNavigation, generation: Int) -> Bool {
+        presentationGeneration == generation && paintedWebNavigation === navigation
+            && failedWebNavigation !== navigation && !webView.isHidden && !pendingBrowserVisit
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        browserResponses = browserResponses.filter { $0.value.view !== webView }
+        guard webView === self.webView, !webView.isHidden, !pdfPresentationFailed else { return }
+        finishPendingBrowserNavigation(status: "failed", errorMessage: "Web content process stopped", url: webView.url?.absoluteString)
+        if let contentId = currentEntry?.contentId { onPresentation?(contentId, "loading", nil) }
+        render(entry: currentEntry, restoreViewport: lastViewport)
     }
 
     func webView(
@@ -3373,7 +3811,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard navigationAction.targetFrame == nil,
+        guard webView === self.webView, browserResponseUnavailable.isHidden, navigationAction.targetFrame == nil,
               let externalURL = SurfAceExternalBrowserURL.resolve(navigationAction.request.url?.absoluteString ?? "") else {
             return nil
         }
@@ -3382,13 +3820,36 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        finishPendingHTMLRender()
-        finishPendingBrowserNavigation(status: "failed", error: error, navigation: navigation, url: pendingBrowserNavigationURL)
+        browserResponses = browserResponses.filter { $0.value.navigation !== navigation }
+        guard webView === self.webView else { return }
+        failWebNavigation(navigation, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
+        failWebNavigation(navigation, error: error)
+    }
+
+    private func failWebNavigation(_ navigation: WKNavigation?, error: Error) {
+        guard let navigation, !webView.isHidden,
+              presentationLoad === navigation || browserVisit === navigation
+                || (currentEntry?.requiresLiveBrowserDocument == true && paintedWebNavigation === navigation) else { return }
+        if browserVisit === navigation, authorizedVisitContentId != nil {
+            authorizedVisitContentId = nil
+            browserVisit = nil
+            if paintedWebNavigation === navigation {
+                render(entry: currentEntry, restoreViewport: lastViewport)
+            }
+            return
+        }
+        presentationLoad = nil
+        presentationFragment = nil
+        browserVisit = nil
         finishPendingHTMLRender()
         finishPendingBrowserNavigation(status: "failed", error: error, navigation: navigation, url: pendingBrowserNavigationURL)
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        failedWebNavigation = navigation
+        if let contentId = currentEntry?.contentId { onPresentation?(contentId, "failed", error.localizedDescription) }
     }
 
     private func finishPendingBrowserNavigation(status: String, errorMessage: String?, navigation: WKNavigation? = nil, url: String?) {
@@ -3416,7 +3877,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         // Let WebKit paint the browser canvas, including the page's color-scheme.
         // Generated presentations retain their transparent pane composition.
         switch currentEntry?.payload {
-        case .html, .browserURL:
+        case .html, .browserURL, .localFile(.html, _, _):
             webView.isOpaque = true
         default:
             webView.isOpaque = false
@@ -3438,11 +3899,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         webView.isHidden = true
     }
 
-    private func renderPDF(_ base64Data: String) {
+    private func renderPDF(_ document: PDFDocument?) {
         webView.isHidden = true
         pdfView.isHidden = false
-        guard let data = Data(base64Encoded: base64Data, options: [.ignoreUnknownCharacters]),
-              let document = PDFDocument(data: data) else {
+        guard let document else {
+            pdfPresentationFailed = true
+            if let contentId = currentEntry?.contentId {
+                onPresentation?(contentId, "failed", "PDFKit could not open the document")
+            }
             pdfView.document = nil
             webView.loadHTMLString(placeholderHTML(title: "PDF unavailable", detail: "This PDF could not be rendered on iOS."), baseURL: nil)
             showWebView()
@@ -3454,22 +3918,32 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         applyPDFContentScale()
         lastViewport = pdfViewport()
         lastVisibleText = currentPDFPageText() ?? ""
-        DispatchQueue.main.async { [weak self] in
-            self?.applyPDFContentScale()
-            self?.notifyPDFPageChanged()
+        let contentId = currentEntry?.contentId
+        if let contentId { onPresentation?(contentId, "loaded", nil) }
+        DispatchQueue.main.async { [weak self, weak document] in
+            guard let self, let document, self.pdfView.document === document else { return }
+            self.layoutIfNeeded()
+            self.pdfView.layoutIfNeeded()
+            self.applyPDFContentScale()
+            self.notifyPDFPageChanged()
+            if let contentId, self.currentEntry?.contentId == contentId, self.canCapturePresentation,
+               self.capturePDFPresentation(includeCanvas: false) != nil {
+                self.onPresentation?(contentId, "displayed", nil)
+            }
         }
     }
 
     private func applyCurrentContentScale() {
         guard surfAcePaneContentCanScale(currentEntry ?? .empty()) else { return }
         switch currentEntry?.payload {
-        case .pdf:
+        case .pdf, .localFile(.pdf, _, _):
             applyPDFContentScale()
-        case .html, .image, .terminal, .markdown, .browserURL:
+        case .html, .image, .terminal, .markdown, .browserURL, .localFile(.html, _, _),
+             .localFile(.image, _, _), .localFile(.markdown, _, _):
             Task { @MainActor in
                 await applyWebContentScale()
             }
-        case .canvas, .video, nil:
+        case .canvas, .video, .localFile, nil:
             break
         }
     }
@@ -3484,7 +3958,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 
     private var webPresentationScale: CGFloat {
         switch currentEntry?.payload {
-        case .html, .browserURL:
+        case .html, .browserURL, .localFile(.html, _, _):
             (SurfAceWebContentScale.base * contentScale * 1000).rounded() / 1000
         default:
             1
@@ -3508,14 +3982,14 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private func applyWebContentScale() async {
         guard !webView.isHidden else { return }
         let baseScale: CGFloat = switch currentEntry?.payload {
-        case .html, .browserURL:
+        case .html, .browserURL, .localFile(.html, _, _):
             SurfAceWebContentScale.base
-        case .image, .terminal, .markdown, .video, .canvas, .pdf, nil:
+        case .image, .terminal, .markdown, .video, .canvas, .pdf, .localFile, nil:
             1
         }
         let effectiveScale = (baseScale * contentScale * 1000).rounded() / 1000
         let scalesWholePage: Bool = switch currentEntry?.payload {
-        case .html, .browserURL: true
+        case .html, .browserURL, .localFile(.html, _, _): true
         default: false
         }
         layoutWebViewport()
@@ -3767,10 +4241,6 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         }
     }
 
-    private func waitForWebContentPaint() async {
-        try? await Task.sleep(nanoseconds: 50_000_000)
-    }
-
     private func finishPendingHTMLRender() {
         pendingHTMLRenderActive = false
         let continuations = pendingHTMLRenderContinuations
@@ -3881,12 +4351,52 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         return nil
     }
 
-    private func captureRenderedImageBase64() async -> String? {
-        guard bounds.width > 1, bounds.height > 1 else { return nil }
-        if !webView.isHidden, let webImage = await captureWebViewSnapshot() {
-            return renderCompositeImageBase64(webImage: webImage)
+    private var canCapturePresentation: Bool {
+        window?.windowScene?.activationState == .foregroundActive && !pendingBrowserVisit
+            && !transferringBrowserContext && browserResponseUnavailable.isHidden
+            && !pdfPresentationFailed && bounds.width > 1 && bounds.height > 1
+    }
+
+    private func capturePresentation(includeCanvas: Bool) async -> String? {
+        guard canCapturePresentation else { return nil }
+        if !pdfView.isHidden { return capturePDFPresentation(includeCanvas: includeCanvas) }
+        if !webView.isHidden {
+            guard let navigation = paintedWebNavigation else { return nil }
+            let generation = presentationGeneration
+            let frame = bounds
+            let webFrame = webView.frame
+            guard let image = await captureWebViewSnapshot(), canCapturePresentation,
+                  isCurrentWebPaint(navigation, generation: generation),
+                  bounds == frame, webView.frame == webFrame else { return nil }
+            return renderCompositeImageBase64(webImage: image, includeCanvas: includeCanvas)
         }
+        return nil
+    }
+
+    private func captureEmptyPane(includeCanvas: Bool) -> String? {
+        let wasHidden = canvasView.isHidden
+        if !includeCanvas { canvasView.isHidden = true }
+        defer { canvasView.isHidden = wasHidden }
         return captureFullScreenshotBase64()
+    }
+
+    private func capturePDFPresentation(includeCanvas: Bool) -> String? {
+        guard let document = pdfView.document, let page = pdfView.currentPage,
+              page.document === document, pdfView.visiblePages.contains(where: { $0 === page }) else { return nil }
+        let pageRect = pdfView.convert(page.bounds(for: pdfView.displayBox), from: page)
+        guard pdfView.bounds.intersects(pageRect) else { return nil }
+        let renderer = UIGraphicsImageRenderer(bounds: bounds)
+        var drewPDF = false
+        let image = renderer.image { _ in
+            (backgroundColor ?? .black).setFill()
+            UIRectFill(bounds)
+            drewPDF = pdfView.drawHierarchy(in: pdfView.convert(pdfView.bounds, to: self), afterScreenUpdates: true)
+            if includeCanvas && !canvasView.drawing.strokes.isEmpty {
+                drewPDF = canvasView.drawHierarchy(in: canvasView.convert(canvasView.bounds, to: self),
+                                                    afterScreenUpdates: true) && drewPDF
+            }
+        }
+        return drewPDF ? image.pngData()?.base64EncodedString() : nil
     }
 
     private func captureWebViewSnapshot() async -> UIImage? {
@@ -3917,10 +4427,11 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     private func captureFullScreenshotBase64() -> String? {
         guard bounds.width > 1, bounds.height > 1 else { return nil }
         let renderer = UIGraphicsImageRenderer(bounds: bounds)
+        var drewHierarchy = false
         let image = renderer.image { _ in
-            drawHierarchy(in: bounds, afterScreenUpdates: true)
+            drewHierarchy = drawHierarchy(in: bounds, afterScreenUpdates: true)
         }
-        return image.pngData()?.base64EncodedString()
+        return drewHierarchy ? image.pngData()?.base64EncodedString() : nil
     }
 
     private func standbyHTML() -> String {

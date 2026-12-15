@@ -2,6 +2,415 @@ import XCTest
 
 final class SurfAceResizeUITests: XCTestCase {
     @MainActor
+    func testOutboundRotationBackgroundAndOfflineDone() throws {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.frame.width > app.windows.firstMatch.frame.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 10), .completed)
+        let rotated = XCTAttachment(screenshot: app.screenshot())
+        rotated.name = "Rotated production pane"
+        rotated.lifetime = .keepAlways
+        add(rotated)
+        XCUIDevice.shared.orientation = .portrait
+        let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.frame.height > app.windows.firstMatch.frame.width
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [portrait], timeout: 10), .completed)
+
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        done.tap()
+        let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        if saved.waitForExistence(timeout: 15) {
+            XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
+        } else {
+            XCTFail("Offline Done status did not appear")
+        }
+        let committed = XCTAttachment(screenshot: app.screenshot())
+        committed.name = "Offline Done"
+        committed.lifetime = .keepAlways
+        add(committed)
+
+        XCUIDevice.shared.press(.home)
+        let background = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.state == .runningBackground || app.state == .runningBackgroundSuspended
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [background], timeout: 10), .completed)
+        app.activate()
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        let restored = XCTAttachment(screenshot: app.screenshot())
+        restored.name = "Foreground restored local annotation"
+        restored.lifetime = .keepAlways
+        add(restored)
+        let next = app.links["Open next card"].firstMatch
+        if next.exists {
+            next.tap()
+            XCTAssertTrue(app.staticTexts["Next local card"].firstMatch.waitForExistence(timeout: 10))
+        }
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    @MainActor
+    func testOutboundOfflineNewWindowAndDone() {
+        _ = createAndDrawInOfflineWindow()
+    }
+
+    @MainActor
+    func testOutboundOfflineNewWindowDoneAndClose() {
+        let app = createAndDrawInOfflineWindow()
+        closeOutboundWindow(app)
+    }
+
+    @MainActor
+    func testOutboundClosePendingWindow() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch.waitForExistence(timeout: 15))
+        closeOutboundWindow(app)
+    }
+
+    @MainActor
+    func testOutboundOfflineDoneOnOriginalPane() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        drawOffline(app, sketch: app.buttons["hand.draw"].firstMatch, start: start, end: end)
+    }
+
+    @MainActor
+    func testOutboundOfflineDoneInSplitPane() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sketch = app.buttons.matching(identifier: "hand.draw").element(boundBy: 1)
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        let toolbar = sketch.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: toolbar.midX - 48, dy: toolbar.minY - 130))
+        let end = origin.withOffset(CGVector(dx: toolbar.midX + 45, dy: toolbar.minY - 60))
+        drawOffline(app, sketch: sketch, start: start, end: end)
+    }
+
+    @MainActor
+    func testOutboundBrowserLinkBackToEarlierURL() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let next = app.links["Open next card"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        next.tap()
+        let linkToFirst = app.links["Visit first card as a link"].firstMatch
+        XCTAssertTrue(linkToFirst.waitForExistence(timeout: 15))
+        linkToFirst.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
+        if restoreToolbar.exists { restoreToolbar.tap() }
+        let back = app.buttons["Browser Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(linkToFirst.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Browser Back restored the second visit")
+    }
+
+    @MainActor
+    func testOutboundBackAndPDFWhileLinkIsLoading() async throws {
+        let streamingGate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_STREAM_GATE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let first = app.links["Open streaming card"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        first.tap()
+        let streaming = app.links["Still streaming"].firstMatch
+        XCTAssertTrue(streaming.waitForExistence(timeout: 15))
+        let toolbar = app.buttons["Restore toolbar"].firstMatch
+        if toolbar.exists { toolbar.tap() }
+        let back = app.buttons["Browser Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Browser Back while the response was still streaming")
+
+        first.tap()
+        XCTAssertTrue(streaming.waitForExistence(timeout: 15))
+        let (_, response) = try await URLSession.shared.data(from: streamingGate)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let replaced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: streaming)
+        XCTAssertEqual(XCTWaiter.wait(for: [replaced], timeout: 30), .completed)
+        attachRecoveryScreenshot("PDF replaced the still-loading browser visit")
+    }
+
+    @MainActor
+    func testOutboundHealthyLinkAfterFailedStreamAndFragment() async throws {
+        let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_BROWSER_GATE"].flatMap(URL.init(string:)))
+        _ = try await openHealthyBrowserSection(gate: gate)
+        attachRecoveryScreenshot("Healthy browser page after following its in-document link")
+    }
+
+    @MainActor
+    func testOutboundArticleLinkBackAndForm() async throws {
+        let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_BROWSER_GATE"].flatMap(URL.init(string:)))
+        let app = try await openHealthyBrowserSection(gate: gate)
+
+        let openArticle = app.links["Open article at section"].firstMatch
+        XCTAssertTrue(openArticle.waitForExistence(timeout: 15))
+        openArticle.tap()
+        let fromTop = app.links["Read the article from the top"].firstMatch
+        XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-section", at: gate)
+        fromTop.tap()
+
+        let submit = app.buttons["Submit article response"].firstMatch
+        XCTAssertTrue(submit.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-top", at: gate)
+        submit.tap()
+        let posted = app.staticTexts["Article response received"].firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-form", at: gate)
+
+        let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
+        if restoreToolbar.exists { restoreToolbar.tap() }
+        let back = app.buttons["Browser Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(submit.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-first-back", at: gate)
+        back.tap()
+        XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-article-second-back", at: gate)
+        attachRecoveryScreenshot("Browser Back restored the original article section")
+
+        let saveDraft = app.buttons["Save browsing draft"].firstMatch
+        XCTAssertTrue(saveDraft.waitForExistence(timeout: 15))
+        saveDraft.tap()
+        let draft = app.staticTexts["Browsing draft retained"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        let submitAtSection = app.buttons["Submit from this section"].firstMatch
+        XCTAssertTrue(submitAtSection.waitForExistence(timeout: 15))
+        submitAtSection.tap()
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-same-url-form", at: gate)
+
+        if !back.exists && restoreToolbar.exists { restoreToolbar.tap() }
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(fromTop.waitForExistence(timeout: 15))
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-after-same-url-form-back", at: gate)
+
+        let forward = app.buttons["Browser Forward"].firstMatch
+        if !forward.exists && restoreToolbar.exists { restoreToolbar.tap() }
+        XCTAssertTrue(forward.waitForExistence(timeout: 15))
+        forward.tap()
+        try await verifyBrowserProof("capture-after-same-url-form-forward", at: gate)
+        XCTAssertTrue(posted.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Browser Forward restored the submitted form response")
+
+        app.terminate()
+        app.launch()
+        let unavailable = app.staticTexts["Form response unavailable"].firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 15))
+        XCTAssertFalse(posted.exists)
+        XCTAssertFalse(fromTop.exists)
+        try await verifyBrowserProof("capture-cold-form-response", at: gate)
+
+        if !back.exists && restoreToolbar.exists { restoreToolbar.tap() }
+        XCTAssertTrue(back.waitForExistence(timeout: 15))
+        back.tap()
+        XCTAssertTrue(submitAtSection.waitForExistence(timeout: 15))
+        submitAtSection.tap()
+        let followUp = app.links["Open article follow-up"].firstMatch
+        XCTAssertTrue(followUp.waitForExistence(timeout: 15))
+        followUp.tap()
+        let pageBack = app.buttons["Back in the page"].firstMatch
+        XCTAssertTrue(pageBack.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-before-page-back", at: gate)
+        pageBack.tap()
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 15))
+        XCTAssertTrue(pageBack.exists)
+        try await verifyBrowserProof("capture-after-page-back", at: gate)
+    }
+
+    @MainActor
+    private func openHealthyBrowserSection(gate: URL) async throws -> XCUIApplication {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        if let environment = ProcessInfo.processInfo.environment["SURF_ACE_PROOF_APP_ENVIRONMENT"] {
+            app.launchEnvironment = try JSONDecoder().decode([String: String].self, from: Data(environment.utf8))
+        }
+        app.launch()
+
+        let start = app.links["Open failing stream"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        start.tap()
+        let recover = app.links["Open the healthy page"].firstMatch
+        XCTAssertTrue(recover.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("break-stream", at: gate)
+        recover.tap()
+
+        let anchor = app.links["Jump to the blue section"].firstMatch
+        XCTAssertTrue(anchor.waitForExistence(timeout: 15))
+        try await verifyBrowserProof("capture-healthy", at: gate)
+        anchor.tap()
+        let section = app.staticTexts["Blue section proof"].firstMatch
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: section)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 15), .completed)
+        try await verifyBrowserProof("capture-anchor", at: gate)
+        return app
+    }
+
+    @MainActor
+    private func verifyBrowserProof(_ step: String, at gate: URL) async throws {
+        let (_, response) = try await URLSession.shared.data(from: gate.appendingPathComponent(step))
+        _ = try XCTUnwrap((response as? HTTPURLResponse).flatMap { $0.statusCode == 204 ? $0 : nil }, step)
+    }
+
+    @MainActor
+    func testOutboundChooseFleetWithConfirmation() throws {
+        let destination = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_FLEET"])
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        if app.state == .notRunning { app.launch() } else { app.activate() }
+        let restoreToolbar = app.buttons["Restore toolbar"].firstMatch
+        if restoreToolbar.exists && restoreToolbar.isHittable { restoreToolbar.tap() }
+        let settings = app.buttons.matching(identifier: "surf-ace-registry-settings")
+        XCTAssertTrue(settings.firstMatch.waitForExistence(timeout: 15))
+        let field = app.textFields["surf-ace-registry-url-field"]
+        for button in settings.allElementsBoundByIndex.reversed() where button.isHittable {
+            button.tap()
+            if field.waitForExistence(timeout: 3) { break }
+        }
+        guard field.exists else { return XCTFail("Registry settings did not open in the active window") }
+        let clear = app.buttons["Clear saved URL"]
+        if clear.isEnabled { clear.tap() }
+        field.tap()
+        field.typeText(destination)
+        XCTAssertEqual(field.value as? String, destination)
+        let switchFleet = app.buttons["Switch fleet…"].firstMatch
+        XCTAssertTrue(switchFleet.isHittable)
+        let confirm = app.buttons["Switch fleet"].firstMatch
+        switchFleet.coordinate(withNormalizedOffset: CGVector(dx: 0.13, dy: 0.5)).tap()
+        if !confirm.waitForExistence(timeout: 3) { switchFleet.tap() }
+        guard confirm.waitForExistence(timeout: 15) else {
+            return XCTFail("Registry did not present the deliberate fleet confirmation")
+        }
+        confirm.tap()
+        app.buttons["Done"].firstMatch.tap()
+        attachRecoveryScreenshot("Deliberate fleet change through Registry settings")
+    }
+
+    @MainActor
+    func testOutboundStrokeAfterInFlightRecovery() async throws {
+        let refRepair = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_DRAFT_GATE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let (_, response) = try await URLSession.shared.data(from: refRepair)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let toolbar = done.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: toolbar.midX - 70, dy: toolbar.minY - 155))
+            .press(forDuration: 0.15, thenDragTo: origin.withOffset(CGVector(dx: toolbar.midX + 55, dy: toolbar.minY - 65)))
+        done.tap()
+        let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("A stroke saved on the draft after fleet ref repair")
+    }
+
+    @MainActor
+    func testOutboundLeaveParkedDrawingOpen() async throws {
+        let gate = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_DELTA_GATE"].flatMap(URL.init(string:)))
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let sourcePage = app.staticTexts["Restored fleet content"].firstMatch
+        XCTAssertTrue(sourcePage.waitForExistence(timeout: 15))
+        let sketch = app.buttons["hand.draw"].firstMatch
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let finish = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.56))
+        start.press(forDuration: 0.15, thenDragTo: finish)
+        let (_, response) = try await URLSession.shared.data(from: gate)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        XCTAssertTrue(done.exists)
+        attachRecoveryScreenshot("A drawing with an acknowledged delta before parking its fleet")
+    }
+
+    @MainActor
+    func testOutboundFinishParkedDrawingAfterRelaunch() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        done.tap()
+        let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Done after relaunch with the original fleet selected")
+    }
+
+    @MainActor
+    private func closeOutboundWindow(_ app: XCUIApplication) {
+        let statusBarAppName = app.coordinate(withNormalizedOffset: CGVector(dx: 0.236, dy: 0.013))
+        statusBarAppName.tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let close = springboard.buttons["Close-button"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        attachRecoveryScreenshot("Native Close control on the offline window")
+        close.tap()
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Restored fleet content"].firstMatch.waitForExistence(timeout: 15))
+        attachRecoveryScreenshot("Original window after discarding the offline window")
+    }
+
+    @MainActor
+    private func createAndDrawInOfflineWindow() -> XCUIApplication {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15))
+        app.typeKey("n", modifierFlags: .command)
+        attachRecoveryScreenshot("Local New Window before fleet recovery")
+
+        let sketch = app.buttons["hand.draw"].firstMatch
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
+        drawOffline(app, sketch: sketch, start: start, end: end)
+        return app
+    }
+
+    @MainActor
+    private func drawOffline(_ app: XCUIApplication, sketch: XCUIElement, start: XCUICoordinate, end: XCUICoordinate) {
+        XCTAssertTrue(sketch.waitForExistence(timeout: 15))
+        sketch.tap()
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        done.tap()
+        let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertTrue(saved.label.contains("Saved on device"))
+        attachRecoveryScreenshot("Offline Done with a saved drawing")
+    }
+
+    @MainActor
+    private func attachRecoveryScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
     func testSupported240PaneKeepsChromeHitRegionsInsideItsTile() throws {
         try preparePopoutWithoutVoiceOver()
         let app = XCUIApplication()

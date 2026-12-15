@@ -7,7 +7,7 @@ export function browserContentScaleScript(scale: number, nonce = "", revision = 
   return `(() => {
     const key = Symbol.for('surf-ace.public-terminal-font-scale.v2');
     if (window[key] === undefined) Object.defineProperty(window, key, { value: {
-      scale: 1, revision: 0, active: null, states: new WeakMap(), timer: null,
+      scale: 1, revision: 0, active: null, states: new WeakMap(),
       observer: null, mode: null, modeSequence: 0, hostNonce: '', hostRevision: 0
     }});
     const c = window[key];
@@ -17,7 +17,6 @@ export function browserContentScaleScript(scale: number, nonce = "", revision = 
     c.hostRevision = ${JSON.stringify(revision)};
     c.modeSequence = 0;
     ++c.revision;
-    if (c.timer !== null) { clearTimeout(c.timer); c.timer = null; }
     const root = document.documentElement;
     const reportMode = (mode, force = false) => {
       if (!force && c.mode === mode) return c.modeSequence;
@@ -110,20 +109,6 @@ export function browserContentScaleScript(scale: number, nonce = "", revision = 
       return { mode: 'public-terminal-font', fontSize, sequence };
     };
     const result = reconcile(true);
-    // A bounded current-document readiness window covers ttyd's asynchronous initialization.
-    if (result.mode === 'host-transform') {
-      const revision = c.revision;
-      let remaining = 40;
-      const poll = () => {
-        c.timer = null;
-        if (c.revision !== revision) return;
-        try {
-          if (reconcile().mode === 'public-terminal-font') return;
-        } catch (error) { console.warn('Terminal readiness reconciliation failed', error); return; }
-        if (--remaining > 0) c.timer = setTimeout(poll, 50);
-      };
-      c.timer = setTimeout(poll, 50);
-    }
     // Keep mode changes observable after readiness, including terminal replacement and teardown.
     if (!c.observer && typeof MutationObserver === 'function' && root) {
       c.observer = new MutationObserver(() => {

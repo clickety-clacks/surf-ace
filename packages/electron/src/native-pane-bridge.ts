@@ -114,7 +114,7 @@ export type NativePaneOverlaySet = {
     kind: "native_pane";
     rect: Rect;
     zIndex: number;
-    captures: string[];
+    captures: CompositorOverlayCapture[];
   }>;
 };
 
@@ -435,12 +435,10 @@ export function overlayRequestForCompositor(
     ...materialization.overlaySet,
     regions: materialization.overlaySet.regions.map((region) => {
       const pane = panesById.get(String(region.paneId));
-      if (!pane || region.kind !== "native_pane") {
-        return region;
-      }
+      const overlay = { ...region, kind: "other" as const };
+      if (!pane) return overlay;
       return {
-        ...region,
-        kind: "other",
+        ...overlay,
         paneId: compositorPaneIdForSurface(materialization.focus.surfaceId, pane.id),
         paneInstanceId: nativePaneInstanceIdForCompositor(pane),
         rect: {
@@ -452,7 +450,8 @@ export function overlayRequestForCompositor(
       };
     }),
     revision: materialization.panes[0]?.geometry.geometryRevision ?? materialization.overlaySet.revision,
-    topologyEpoch: options.topologyEpoch ?? materialization.panes[0]?.geometry.topologyEpoch ?? materialization.overlaySet.topologyEpoch,
+    topologyEpoch: String(options.topologyEpoch ?? materialization.panes[0]?.geometry.topologyEpoch ??
+      materialization.overlaySet.topologyEpoch),
     type: "overlay_regions.set",
     updateReason: materialization.op === "native_pane.host" ? "initial" : "update",
   };
