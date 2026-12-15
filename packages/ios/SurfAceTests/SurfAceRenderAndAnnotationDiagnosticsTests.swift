@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import PencilKit
@@ -382,7 +383,11 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
 
     func testLocalHistoryCallerRendersOncePerChangedSelectionAndNeverForNoop() async throws {
-        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: try locklessStateURL())
+        let key = Curve25519.Signing.PrivateKey()
+        let identity = SurfAceIdentity(privateKey: key, publicKeyRaw: key.publicKey.rawRepresentation,
+                                       fingerprint: "history-test")
+        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: try locklessStateURL(),
+                                     enableFleetDiscovery: false, isolatedTestLoopback: true, isolatedTestIdentity: identity)
         await runtime.restoreLocklessAuthority(reason: "caller-regression")
         let registered = await runtime.registerSurfaceForScene(sceneKey: "caller-regression")
         let surface = try XCTUnwrap(registered)
@@ -810,7 +815,20 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testDefaultMarkdownSnapshotIncludesScreenshotAndMeasuredViewport() async throws {
         let frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
         let hostView = SurfAceSurfaceHostView(frame: frame)
+        controller.view.addSubview(hostView)
+        defer {
+            hostView.removeFromSuperview()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
         hostView.setNeedsLayout()
         hostView.layoutIfNeeded()
         let markdown = "# Measured pane\n\nThis markdown must retain its source text while reporting the rendered document geometry."
@@ -832,8 +850,10 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
             restoreViewport: nil
         )
 
-        let rawSnapshot = await hostView.fetchSnapshot()
-        let snapshot = try XCTUnwrap(rawSnapshot)
+        let snapshot: SurfAceSurfaceSnapshot = try await eventually("mounted Markdown reports viewport and image after paint") {
+            guard let snapshot = await hostView.fetchSnapshot(), snapshot.imageBase64 != nil else { return nil }
+            return snapshot
+        }
         XCTAssertEqual(snapshot.viewport.visibleRect.width, Double(frame.width), accuracy: 1)
         XCTAssertEqual(snapshot.viewport.visibleRect.height, Double(frame.height), accuracy: 1)
         XCTAssertGreaterThanOrEqual(snapshot.viewport.contentSize.width, Double(frame.width) - 1)
@@ -1181,7 +1201,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testLocklessBackgroundForegroundRestoresAuthorityBeforeSceneAdmission() async throws {
         let stateURL = try locklessStateURL()
-        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL)
+        let runtime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                     enableFleetDiscovery: false)
         XCTAssertFalse(runtime.isSceneAuthorityReady)
 
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
@@ -1201,286 +1222,113 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         XCTAssertEqual(foreground.state.liveSurfaces[surface.surfaceId]?.surfaceId, surface.surfaceId)
     }
 
-    func testConfiguredSourceCommitsFrameWithoutDirectControllerDelivery() async throws {
-        let runtime = SurfAceRuntime(
-            userDefaults: isolatedUserDefaults(), locklessStateURL: try locklessStateURL(),
-            configuredRegistryURL: try XCTUnwrap(URL(string: "ws://127.0.0.1:29999")),
-            annotationClientId: "client-ios-fixture", enableFleetDiscovery: false,
-            isolatedTestLoopback: true
-        )
-        addTeardownBlock { await runtime.stop() }
-        await runtime.start()
-        let registered = await runtime.registerSurfaceForScene(sceneKey: "annotation-source-test")
-        let surface = try XCTUnwrap(registered)
+    func testOfflineDrawingRestoresTheOpenFrameAndDoneKeepsHistory() async throws {
+        let fleet = try await startTestFleet()
+        let (runtime, stateURL) = try makeOutboundRuntime(location: fleet.location)
+        let sceneKey = "drawing-restart"
+        let surface = try await openOutboundTestSurface(runtime, sceneKey: sceneKey)
         let pane = try XCTUnwrap(surface.panes.first)
-        let adapter = try runtime.locklessAuthorityForLocalMutation()
-        let configuredState = await adapter.snapshot()
-        XCTAssertNotNil(configuredState.annotationPublisher,
-                        "Configured publisher unavailable: \(runtime.endpointError ?? "no endpoint error")")
-        let surfaceId = surface.surfaceId
-        let paneId = pane.paneId
-        _ = try await adapter.commitLocalMutation(operation: "test.annotation.content") { state, _ in
-            _ = try SurfAceLocklessContentOperations.set(state: &state, intent: .init(
-                content: .object(["html": .string("<p>Annotate</p>")]),
-                contentId: "content-source", contentType: "html", controllerProductName: "test",
-                friendlyChatName: "test", paneId: Int64(paneId), surfaceId: surfaceId))
-            return .object([:])
+        let mounted = try SurfAceMountedTestPane(runtime: runtime, surface: surface)
+        defer { mounted.close() }
+        try await fleet.waitForDisplay(in: self)
+        let target = try XCTUnwrap(fleet.targets.first)
+        let earlier = try await fleet.show(path: "/earlier", in: self)
+        let visible = try await fleet.show(path: "/paint", in: self)
+        let entryId = try XCTUnwrap(visible.fields["entryId"]?.fleetString)
+        _ = try await eventually("visible annotation background") {
+            guard mounted.webView?.title == "Surf Ace /paint", pane.currentEntry.contentId == entryId,
+                  let snapshot = await pane.bridge?.fetchAnnotationBackgroundSnapshot(),
+                  snapshot.imageBase64 != nil else { return nil as Bool? }
+            return true
         }
-        await runtime.restoreLocklessAuthority(reason: "annotation-source-content")
-        let bridge = RecordingPaneBridge()
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 80)).pngData { _ in
-            UIColor.white.setFill()
-            UIRectFill(CGRect(x: 0, y: 0, width: 100, height: 80))
-        }.base64EncodedString()
-        bridge.annotationBackground = SurfAceSurfaceSnapshot(
-            viewport: SurfAceViewport(
-                scrollOffset: .init(x: 3, y: 7),
-                visibleRect: .init(x: 0, y: 0, width: 100, height: 80),
-                contentSize: .init(width: 100, height: 80), zoomLevel: 1
-            ), selection: nil, imageBase64: image
-        )
-        runtime.attachPaneBridge(surfaceId: surfaceId, paneId: paneId, bridge: bridge)
-        runtime.handleNewStrokes(surfaceId: surfaceId, paneId: paneId, strokes: [
-            SurfAceStroke(strokeId: "stroke-source", points: [
-                .init(x: 10, y: 20, pressure: 0.5, timestamp: 1_000),
-                .init(x: 12, y: 24, pressure: 0.7, timestamp: 1_010),
-            ], tool: "pencil"),
-        ], drawingData: annotationDrawingData(strokeCount: 1))
-        await runtime.awaitAnnotationStrokeCapture(surfaceId: surfaceId, paneId: paneId)
-        let openedState = await adapter.snapshot()
-        let open = try XCTUnwrap(openedState.annotationPublisher?
-            .openFrame(surfaceId: surfaceId, paneId: paneId))
-        XCTAssertEqual(open.image, image)
-        XCTAssertEqual(open.scrollOffset.x, 3)
-        runtime.setAnnotationMode(surfaceId: surfaceId, paneId: paneId,
-                                  enabled: false, fingerDrawEnabled: false)
-        await runtime.awaitAnnotationModeTransition(surfaceId: surfaceId, paneId: paneId)
-        await runtime.awaitAnnotationDirectCompletion(surfaceId: surfaceId, paneId: paneId)
-        let finalState = await adapter.snapshot()
-        let publisher = try XCTUnwrap(finalState.annotationPublisher)
-        let entries = try XCTUnwrap(publisher.surfaces[surfaceId]?.fifo)
-        XCTAssertEqual(entries.map(\.kind), ["payload", "payload"])
-        let records = try entries.map { entry -> [String: Any] in
-            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(entry.canonical.utf8)) as? [String: Any])
-        }
-        XCTAssertEqual(records.map { $0["kind"] as? String }, ["live_delta", "frame_commit"])
-        let commit = try XCTUnwrap(records.last?["payload"] as? [String: Any])
-        let closed = try XCTUnwrap(commit["frame"] as? [String: Any])
-        XCTAssertEqual(closed["image"] as? String, image)
-        XCTAssertEqual((closed["strokes"] as? [[String: Any]])?.count, 1)
-        XCTAssertNil(publisher.openFrame(surfaceId: surfaceId, paneId: paneId))
-        for entry in entries {
-            print("SURF_ACE_IOS_ANNOTATION_RECORD_BASE64:\(Data(entry.canonical.utf8).base64EncodedString())")
-        }
-    }
-
-    func testInterruptedDirectFlushResumesBeforeSourceCommit() async throws {
-        let defaults = isolatedUserDefaults()
-        let stateURL = try locklessStateURL()
-        let registry = try XCTUnwrap(URL(string: "ws://127.0.0.1:29999"))
-        let firstRuntime = SurfAceRuntime(
-            userDefaults: defaults, locklessStateURL: stateURL,
-            configuredRegistryURL: registry, annotationClientId: "client-ios-restart",
-            enableFleetDiscovery: false, isolatedTestLoopback: true
-        )
-        await firstRuntime.start()
-        let registered = await firstRuntime.registerSurfaceForScene(sceneKey: "restart")
-        let surface = try XCTUnwrap(registered)
-        let paneId = try XCTUnwrap(surface.panes.first?.paneId)
-        let surfaceId = surface.surfaceId
-        let adapter = try firstRuntime.locklessAuthorityForLocalMutation()
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in
-            UIColor.white.setFill()
-            UIRectFill(CGRect(x: 0, y: 0, width: 2, height: 2))
-        }.base64EncodedString()
-        _ = try await adapter.transactAnnotationPublisher(surfaceId: surfaceId) { outbox in
-            _ = try outbox.beginFrame(
-                surfaceId: surfaceId, paneId: paneId,
-                contextKey: "content-restart", contentId: "content-restart",
-                contentType: "html", revision: 1, url: nil,
-                scrollOffset: .init(x: 0, y: 0),
-                viewport: .init(width: 2, height: 2, scale: 1), openedAt: 1, image: image
-            )
-            try outbox.recordStroke(surfaceId: surfaceId, paneId: paneId, stroke: .init(
-                strokeId: "stroke-restart", points: [.init(x: 1, y: 1, pressure: nil)],
-                bbox: .init(x: 1, y: 1, width: 0, height: 0), startedAt: 1, endedAt: 2
-            ))
-            outbox.setFrameCommitRequested(surfaceId: surfaceId, paneId: paneId, requested: true)
-            try outbox.stageDirectFlush(surfaceId: surfaceId, paneId: paneId, event: .init(
-                eventId: "ev_restart", payload: "{\"strokes\":[{\"strokeId\":\"stroke-restart\"}]}",
-                sentAt: 3, throughStrokeCount: 1,
-                sourceViewport: "{\"scrollOffset\":{\"x\":0,\"y\":0},\"visibleRect\":{\"x\":0,\"y\":0,\"width\":2,\"height\":2},\"contentSize\":{\"width\":2,\"height\":2},\"zoomLevel\":1}"
-            ))
-        }
-        let interrupted = await adapter.snapshot().annotationPublisher
-        XCTAssertEqual(interrupted?.surfaces[surfaceId]?.fifo.count, 0)
-        XCTAssertEqual(interrupted?.openFrame(surfaceId: surfaceId, paneId: paneId)?.directCommitDelivered, nil)
-        await firstRuntime.stop()
-
-        let restartedRuntime = SurfAceRuntime(
-            userDefaults: defaults, locklessStateURL: stateURL,
-            configuredRegistryURL: registry, annotationClientId: "client-ios-restart",
-            enableFleetDiscovery: false, isolatedTestLoopback: true
-        )
-        addTeardownBlock { await restartedRuntime.stop() }
-        await restartedRuntime.start()
-        let recoveredAdapter = try restartedRuntime.locklessAuthorityForLocalMutation()
-        await restartedRuntime.awaitAnnotationRecovery()
-        let recovered = await recoveredAdapter.snapshot().annotationPublisher
-        let records = try XCTUnwrap(recovered?.surfaces[surfaceId]?.fifo).map { entry in
-            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(entry.canonical.utf8))
-                as? [String: Any])
-        }
-        XCTAssertEqual(records.map { $0["kind"] as? String }, ["live_delta", "frame_commit"])
-        XCTAssertNil(recovered?.openFrame(surfaceId: surfaceId, paneId: paneId))
-    }
-
-    func testCommitRequestBeforeFlushStagingRecoversDurableStroke() async throws {
-        let defaults = isolatedUserDefaults()
-        let stateURL = try locklessStateURL()
-        let registry = try XCTUnwrap(URL(string: "ws://127.0.0.1:29999"))
-        let first = SurfAceRuntime(
-            userDefaults: defaults, locklessStateURL: stateURL,
-            configuredRegistryURL: registry, annotationClientId: "client-ios-unstaged",
-            enableFleetDiscovery: false, isolatedTestLoopback: true
-        )
-        await first.start()
-        let registered = await first.registerSurfaceForScene(sceneKey: "unstaged")
-        let surface = try XCTUnwrap(registered)
-        let surfaceId = surface.surfaceId
-        let paneId = try XCTUnwrap(surface.panes.first?.paneId)
-        let adapter = try first.locklessAuthorityForLocalMutation()
-        let stroke = SurfAceStroke(strokeId: "stroke-unstaged", points: [
-            .init(x: 1, y: 1, pressure: 0.5, timestamp: 10),
-            .init(x: 2, y: 2, pressure: 0.5, timestamp: 20),
+        await runtime.handleDidEnterBackground()
+        runtime.setAnnotationMode(surfaceId: surface.surfaceId, paneId: pane.paneId, enabled: true, fingerDrawEnabled: true)
+        await runtime.awaitAnnotationModeTransition(surfaceId: surface.surfaceId, paneId: pane.paneId)
+        XCTAssertTrue(pane.annotationMode)
+        let drawing = annotationDrawingData(strokeCount: 1)
+        let stroke = SurfAceStroke(strokeId: "offline-stroke", points: [
+            .init(x: 10, y: 20, pressure: 0.5, timestamp: 1_000),
+            .init(x: 12, y: 24, pressure: 0.7, timestamp: 1_010),
         ], tool: "pencil")
-        let strokeJSON = try JSONDecoder().decode(
-            SurfAceLocklessJSON.self, from: JSONEncoder().encode(stroke)
-        )
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in
-            UIColor.white.setFill()
-            UIRectFill(CGRect(x: 0, y: 0, width: 2, height: 2))
-        }.base64EncodedString()
-        let viewport = "{\"scrollOffset\":{\"x\":0,\"y\":0},\"visibleRect\":{\"x\":0,\"y\":0,\"width\":2,\"height\":2},\"contentSize\":{\"width\":2,\"height\":2},\"zoomLevel\":1}"
-        _ = try await adapter.commitLocalMutation(operation: "test.unstaged.frame") { state, _ in
-            var live = try XCTUnwrap(state.liveSurfaces[surfaceId])
-            var pane = try XCTUnwrap(live.panes[String(paneId)])
-            pane.history.visible.contentId = "content-unstaged"
-            pane.history.visible.contentType = "html"
-            pane.history.visible.annotations = .object([
-                "drawingData": .string(""),
-                "strokesById": .object([stroke.strokeId: strokeJSON]),
-            ])
-            live.panes[String(paneId)] = pane
-            state.liveSurfaces[surfaceId] = live
-            var outbox = try XCTUnwrap(state.annotationPublisher)
-            _ = try outbox.beginFrame(
-                surfaceId: surfaceId, paneId: paneId,
-                contextKey: "content-unstaged", contentId: "content-unstaged",
-                contentType: "html", revision: 1, url: nil,
-                scrollOffset: .init(x: 0, y: 0),
-                viewport: .init(width: 2, height: 2, scale: 1), openedAt: 10, image: image
-            )
-            try outbox.recordStroke(surfaceId: surfaceId, paneId: paneId, stroke: .init(
-                strokeId: stroke.strokeId, points: [.init(x: 1, y: 1, pressure: nil)],
-                bbox: .init(x: 1, y: 1, width: 1, height: 1), startedAt: 10, endedAt: 20
-            ), sourceViewport: viewport)
-            outbox.setFrameCommitRequested(surfaceId: surfaceId, paneId: paneId, requested: true)
-            state.annotationPublisher = outbox
-            return .object([:])
-        }
-        let interrupted = await adapter.snapshot()
-        XCTAssertNil(interrupted.annotationPublisher?
-            .openFrame(surfaceId: surfaceId, paneId: paneId)?.pendingDirectFlush)
-        await first.stop()
+        runtime.handleNewStrokes(surfaceId: surface.surfaceId, paneId: pane.paneId,
+                                 strokes: [stroke], drawingData: drawing)
+        await runtime.awaitAnnotationStrokeCapture(surfaceId: surface.surfaceId, paneId: pane.paneId)
+        let adapter = try runtime.locklessAuthorityForLocalMutation()
+        let open = await adapter.snapshot()
+        let paneRef = try XCTUnwrap(open.outbound?.windows[surface.surfaceId]?.panes[pane.paneLineageId])
+        let draft = try XCTUnwrap(open.outbound?.drawingDrafts?[paneRef])
+        XCTAssertEqual(draft.entryId, entryId)
+        XCTAssertEqual(draft.strokes.map(\.strokeId), [stroke.strokeId])
+        XCTAssertNotNil(UIImage(data: draft.image))
+        XCTAssertEqual(pane.currentEntry.strokesById[stroke.strokeId], stroke)
+        XCTAssertEqual(pane.currentEntry.drawingData, drawing)
+        await runtime.stop()
+        mounted.close()
 
-        let restarted = SurfAceRuntime(
-            userDefaults: defaults, locklessStateURL: stateURL,
-            configuredRegistryURL: registry, annotationClientId: "client-ios-unstaged",
-            enableFleetDiscovery: false, isolatedTestLoopback: true
-        )
-        addTeardownBlock { await restarted.stop() }
-        await restarted.start()
-        let recoveredAdapter = try restarted.locklessAuthorityForLocalMutation()
-        await restarted.awaitAnnotationRecovery()
-        let recovered = await recoveredAdapter.snapshot().annotationPublisher
-        let records = try XCTUnwrap(recovered?.surfaces[surfaceId]?.fifo).map { entry in
-            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(entry.canonical.utf8))
-                as? [String: Any])
-        }
-        XCTAssertEqual(records.map { $0["kind"] as? String }, ["live_delta", "frame_commit"])
-        let delta = try XCTUnwrap(records.first?["payload"] as? [String: Any])
-        XCTAssertEqual((delta["strokes"] as? [[String: Any]])?.first?["strokeId"] as? String,
-                       stroke.strokeId)
-        XCTAssertNil(recovered?.openFrame(surfaceId: surfaceId, paneId: paneId))
-    }
+        let restarted = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                       enableFleetDiscovery: false, isolatedTestLoopback: true)
+        let recovered = try await openOutboundTestSurface(restarted, sceneKey: sceneKey)
+        let restoredPane = try XCTUnwrap(recovered.panes.first)
+        let restartedAdapter = try restarted.locklessAuthorityForLocalMutation()
+        let restored = await restartedAdapter.snapshot()
+        XCTAssertEqual(recovered.surfaceId, surface.surfaceId)
+        let restoredDraft = try XCTUnwrap(restored.outbound?.drawingDrafts?[paneRef])
+        // Codable can decode whole-valued viewport doubles as integers. Compare the complete durable representation.
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(restoredDraft), try SurfAceLocklessJSON.fleetEncode(draft))
+        XCTAssertEqual(restoredPane.currentEntry.strokesById[stroke.strokeId], stroke)
+        XCTAssertEqual(restoredPane.backStack.last?.contentId, earlier.fields["entryId"]?.fleetString)
 
-    func testDirectCommitCrashWindowsCloseTheSameFrame() async throws {
-        for directCommitDelivered in [false, true] {
-            let defaults = isolatedUserDefaults()
-            let stateURL = try locklessStateURL()
-            let registry = try XCTUnwrap(URL(string: "ws://127.0.0.1:29999"))
-            let first = SurfAceRuntime(
-                userDefaults: defaults, locklessStateURL: stateURL,
-                configuredRegistryURL: registry, annotationClientId: "client-ios-commit-window",
-                enableFleetDiscovery: false, isolatedTestLoopback: true
-            )
-            await first.start()
-            let registered = await first.registerSurfaceForScene(sceneKey: "commit-window")
-            let surface = try XCTUnwrap(registered)
-            let surfaceId = surface.surfaceId
-            let paneId = try XCTUnwrap(surface.panes.first?.paneId)
-            let adapter = try first.locklessAuthorityForLocalMutation()
-            let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in
-                UIColor.white.setFill()
-                UIRectFill(CGRect(x: 0, y: 0, width: 2, height: 2))
-            }.base64EncodedString()
-            _ = try await adapter.transactAnnotationPublisher(surfaceId: surfaceId) { outbox in
-                _ = try outbox.beginFrame(
-                    surfaceId: surfaceId, paneId: paneId,
-                    contextKey: "content-commit-window", contentId: "content-commit-window",
-                    contentType: "html", revision: 1, url: nil,
-                    scrollOffset: .init(x: 0, y: 0),
-                    viewport: .init(width: 2, height: 2, scale: 1), openedAt: 1, image: image
-                )
-                outbox.setFrameCommitRequested(surfaceId: surfaceId, paneId: paneId, requested: true)
-                try outbox.stageDirectCommit(surfaceId: surfaceId, paneId: paneId, event: .init(
-                    eventId: "ev_commit_window", payload: "{\"paneId\":\(paneId),\"contentId\":\"content-commit-window\",\"revision\":1,\"committedAt\":3}",
-                    sentAt: 3, throughStrokeCount: 0
-                ))
-                try outbox.markDirectCommitAttempted(
-                    surfaceId: surfaceId, paneId: paneId, eventId: "ev_commit_window"
-                )
-                if directCommitDelivered {
-                    try outbox.markDirectCommitDelivered(
-                        surfaceId: surfaceId, paneId: paneId, eventId: "ev_commit_window"
-                    )
-                }
-            }
-            await first.stop()
-            let restarted = SurfAceRuntime(
-                userDefaults: defaults, locklessStateURL: stateURL,
-                configuredRegistryURL: registry, annotationClientId: "client-ios-commit-window",
-                enableFleetDiscovery: false, isolatedTestLoopback: true
-            )
-            await restarted.start()
-            let recoveredAdapter = try restarted.locklessAuthorityForLocalMutation()
-            await restarted.awaitAnnotationRecovery()
-            let recovered = await recoveredAdapter.snapshot().annotationPublisher
-            let records = try XCTUnwrap(recovered?.surfaces[surfaceId]?.fifo).map { entry in
-                try XCTUnwrap(JSONSerialization.jsonObject(with: Data(entry.canonical.utf8))
-                    as? [String: Any])
-            }
-            XCTAssertEqual(records.map { $0["kind"] as? String }, ["frame_commit"])
-            XCTAssertNil(recovered?.openFrame(surfaceId: surfaceId, paneId: paneId))
-            await restarted.stop()
+        restarted.setAnnotationMode(surfaceId: recovered.surfaceId, paneId: restoredPane.paneId,
+                                    enabled: false, fingerDrawEnabled: false)
+        await restarted.awaitAnnotationModeTransition(surfaceId: recovered.surfaceId, paneId: restoredPane.paneId)
+        let closed = try XCTUnwrap(SurfAceLocklessGenerationStore(stateURL: stateURL).load())
+        let outbound = try XCTUnwrap(closed.outbound)
+        let receipt = try XCTUnwrap(outbound.annotationReferences?[entryId])
+        XCTAssertEqual(receipt.frameId, draft.frameId)
+        XCTAssertEqual(outbound.annotationOutbox.deliveryState(for: receipt.eventId), .saved)
+        var queued = outbound.annotationOutbox
+        // Inspect through earlier deltas in a copy. The runtime remains offline with its original queue.
+        while let earlier = queued.nextPending(fleetId: fleet.fleetId), earlier.record.kind == "live_delta" {
+            XCTAssertEqual(earlier.record.frameId, draft.frameId)
+            queued.recordAcceptance(fleetId: fleet.fleetId, sourceEventId: earlier.record.sourceEventId,
+                                    cursor: .init(epoch: "inspection", sequence: earlier.record.sourceSequence))
         }
+        let append = try XCTUnwrap(queued.nextPending(fleetId: fleet.fleetId))
+        let frame = try XCTUnwrap(append.record.frame)
+        let origin = append.record.source
+        let original = try draft.completed()
+        XCTAssertEqual(append.record.kind, "frame_commit")
+        XCTAssertEqual(append.record.sourceEventId, receipt.eventId)
+        XCTAssertEqual(append.record.entryId, entryId)
+        XCTAssertEqual(frame.frameId, draft.frameId)
+        XCTAssertEqual(frame.url, draft.url)
+        XCTAssertEqual(frame.openedAt, draft.openedAt)
+        XCTAssertEqual(frame.updatedAt, draft.updatedAt)
+        XCTAssertEqual(append.bytes, draft.image)
+        XCTAssertEqual(frame.image.sha256, SHA256.hash(data: draft.image).map { String(format: "%02x", $0) }.joined())
+        XCTAssertEqual(frame.image.byteLength, String(draft.image.count))
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(frame.viewport),
+                       try SurfAceLocklessJSON.fleetEncode(original.viewport))
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(frame.strokes),
+                       try SurfAceLocklessJSON.fleetEncode(original.strokes))
+        XCTAssertEqual(origin.windowRef, draft.windowRef)
+        XCTAssertEqual(origin.paneRef, draft.paneRef)
+        XCTAssertEqual(origin.windowAssignment?.id, target.windowId)
+        XCTAssertEqual(origin.windowAssignment?.generation, Int(target.windowGeneration))
+        XCTAssertEqual(origin.paneAssignment?.id, target.paneId)
+        XCTAssertEqual(origin.paneAssignment?.generation, Int(target.paneGeneration))
+        XCTAssertNil(outbound.drawingDrafts?[paneRef])
+        XCTAssertFalse(restoredPane.annotationMode)
+        XCTAssertEqual(restoredPane.currentEntry.contentId, entryId)
+        XCTAssertEqual(restoredPane.currentEntry.strokesById[stroke.strokeId], stroke)
+        XCTAssertEqual(restoredPane.backStack.last?.contentId, earlier.fields["entryId"]?.fleetString)
     }
 
     func testFinalWindowCloseDoesNotRestoreTheClosedSurfaceIdentity() async throws {
         let runtime = SurfAceRuntime(
             userDefaults: isolatedUserDefaults(),
-            locklessStateURL: try locklessStateURL()
+            locklessStateURL: try locklessStateURL(),
+            enableFleetDiscovery: false
         )
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredOriginal = await runtime.registerSurfaceForScene(sceneKey: "scene-zero-live")
@@ -1507,7 +1355,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
     func testLocklessSceneDisconnectDetachesProjectionAndKeepsLiveAuthorityForReconnect() async throws {
         let runtime = SurfAceRuntime(
             userDefaults: isolatedUserDefaults(),
-            locklessStateURL: try locklessStateURL()
+            locklessStateURL: try locklessStateURL(),
+            enableFleetDiscovery: false
         )
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
         let registered = await runtime.registerSurfaceForScene(sceneKey: "scene-involuntary-loss")
@@ -1687,7 +1536,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testLocklessProcessRestartRestoresLiveSceneIdentityAndAllocationGenerations() async throws {
         let stateURL = try locklessStateURL()
-        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL)
+        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                          enableFleetDiscovery: false)
         await firstRuntime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredOriginal = await firstRuntime.registerSurfaceForScene(sceneKey: "scene-restart")
         let original = try XCTUnwrap(registeredOriginal)
@@ -1733,7 +1583,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testLocklessProcessRestartRecoversPendingTargetWorkWithoutLiveSceneBeforeAdmission() async throws {
         let stateURL = try locklessStateURL()
-        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL)
+        let firstRuntime = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
+                                          enableFleetDiscovery: false)
         await firstRuntime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredSurface = await firstRuntime.registerSurfaceForScene(
             sceneKey: "scene-pending-target"
@@ -1797,7 +1648,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
     func testLocalPaneFinalCloseCannotRestoreItsRemovedIdentity() async throws {
         let runtime = SurfAceRuntime(
             userDefaults: isolatedUserDefaults(),
-            locklessStateURL: try locklessStateURL()
+            locklessStateURL: try locklessStateURL(),
+            enableFleetDiscovery: false
         )
         await runtime.restoreLocklessAuthority(reason: "test_process_start")
         let registeredSurface = await runtime.registerSurfaceForScene(sceneKey: "scene-pane-close")
@@ -2135,75 +1987,27 @@ final class SurfAceWebCanvasRenderingTests: XCTestCase {
 // fixture that sends CSP frame-ancestors 'none' and X-Frame-Options: DENY.
 @MainActor
 final class SurfAceFrameAncestorsRenderingTests: XCTestCase {
-    func testDocumentedCLIWebsitePath() async throws {
-        // Skip before creating a runtime or mounting UI when the companion is absent.
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["SURF_ACE_WEBSITE_CLI_PROOF"] == "1",
-                         "Run scripts/run-website-cli-proof.py with the actual Rust CLI")
-        let fixture = try FrameAncestorsHTTPFixture()
-        let url = try await fixture.start() + "documented-cli"
-        defer { fixture.stop() }
-        let name = "SurfAceWebsiteCLI-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
-        let runtime = SurfAceRuntime(userDefaults: defaults,
-            locklessStateURL: directory.appendingPathComponent("state.json"),
-            configuredRegistryURL: URL(string: "ws://127.0.0.1:1/ws")!,
-            annotationClientId: name, enableFleetDiscovery: false, isolatedTestLoopback: true)
-        await runtime.start()
-        addTeardownBlock { await runtime.stop() }
-        addTeardownBlock {
-            defaults.removePersistentDomain(forName: name)
-            try? FileManager.default.removeItem(at: directory)
+    func testOutboundWebsiteCommandDisplaysProtectedSiteAtTopLevel() async throws {
+        let fleet = try await startTestFleet()
+        let runtime = try makeOutboundTestRuntime(location: fleet.location)
+        let surface = try await openOutboundTestSurface(runtime)
+        let mounted = try SurfAceMountedTestPane(runtime: runtime, surface: surface)
+        defer { mounted.close() }
+        try await fleet.waitForDisplay(in: self)
+        _ = try await fleet.show(path: "/protected", in: self)
+        let url = fleet.page("/protected")
+        let visible = try await eventually("outbound command reaches protected top-level browser") {
+            guard let web = mounted.webView,
+                  (try? await web.evaluateJavaScript(
+                    "window.top === window && location.href === '\(url)' && document.getElementById('proof')?.textContent === 'Standard site loaded'"
+                  ) as? Bool) == true else { return nil as WKWebView? }
+            return web
         }
-        let registered = await runtime.registerSurfaceForScene(sceneKey: name)
-        let surface = try XCTUnwrap(registered)
-        let pane = try XCTUnwrap(surface.panes.first)
-        let controller = UIHostingController(rootView: SurfAceWindowView(runtime: runtime, surface: surface))
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let previous = scene.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 1000, height: 800)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
-        let completion = directory.appendingPathComponent("cli-result.json")
-        let ready: [String: Any] = ["endpoint": "ws://127.0.0.1:\(runtime.serverPort)/ws",
-            "surfaceId": surface.surfaceId, "paneId": pane.paneId,
-            "url": url, "completionPath": completion.path]
-        print("WEBSITE_CLI_READY " + String(decoding: try JSONSerialization.data(withJSONObject: ready), as: UTF8.self))
-        let claim = completion.appendingPathExtension("claimed")
-        for _ in 0..<30 {
-            if FileManager.default.fileExists(atPath: claim.path) { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: claim.path),
-                         "Run scripts/run-website-cli-proof.py with the actual Rust CLI")
-        for _ in 0..<300 {
-            if FileManager.default.fileExists(atPath: completion.path) { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let result = try Data(contentsOf: completion)
-        let report = try XCTUnwrap(try JSONSerialization.jsonObject(with: result) as? [String: Any])
-        XCTAssertEqual(report["ok"] as? Bool, true, String(decoding: result, as: UTF8.self))
-        func findWeb(_ view: UIView) -> WKWebView? {
-            if let web = view as? WKWebView { return web }
-            return view.subviews.lazy.compactMap { findWeb($0) }.first
-        }
-        var rendered: WKWebView?
-        for _ in 0..<100 {
-            if let web = findWeb(controller.view),
-               (try? await web.evaluateJavaScript("window.top === window && location.href === '\(url)' && document.getElementById('proof')?.textContent === 'Standard site loaded'") as? Bool) == true {
-                rendered = web; break
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let web = try XCTUnwrap(rendered, "Documented CLI request must display the protected site in the actual pane")
-        let attachment = XCTAttachment(image: try await web.takeSnapshot(configuration: nil))
-        attachment.name = "documented-cli-protected-site"; attachment.lifetime = .keepAlways
+        let attachment = XCTAttachment(image: try await visible.takeSnapshot(configuration: nil))
+        attachment.name = "outbound-protected-site"
+        attachment.lifetime = .keepAlways
         add(attachment)
-        print("WEBSITE_CLI_VISIBLE passed=true")
     }
-
 
     func testTopLevelNavigationAndFramedNegativeControl() async throws {
         let fixture = try FrameAncestorsHTTPFixture()
