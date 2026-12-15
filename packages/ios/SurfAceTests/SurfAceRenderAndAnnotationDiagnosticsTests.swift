@@ -1230,6 +1230,7 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         let mounted = try SurfAceMountedTestPane(runtime: runtime, surface: surface)
         defer { mounted.close() }
         try await fleet.waitForDisplay(in: self)
+        let target = try XCTUnwrap(fleet.targets.first)
         let earlier = try await fleet.show(path: "/earlier", in: self)
         let visible = try await fleet.show(path: "/paint", in: self)
         let entryId = try XCTUnwrap(visible.fields["entryId"]?.fleetString)
@@ -1279,11 +1280,42 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         restarted.setAnnotationMode(surfaceId: recovered.surfaceId, paneId: restoredPane.paneId,
                                     enabled: false, fingerDrawEnabled: false)
         await restarted.awaitAnnotationModeTransition(surfaceId: recovered.surfaceId, paneId: restoredPane.paneId)
-        let closed = await restartedAdapter.snapshot()
+        let closed = try XCTUnwrap(SurfAceLocklessGenerationStore(stateURL: stateURL).load())
         let outbound = try XCTUnwrap(closed.outbound)
         let receipt = try XCTUnwrap(outbound.annotationReferences?[entryId])
         XCTAssertEqual(receipt.frameId, draft.frameId)
         XCTAssertEqual(outbound.annotationOutbox.deliveryState(for: receipt.eventId), .saved)
+        var queued = outbound.annotationOutbox
+        // Inspect through earlier deltas in a copy. The runtime remains offline with its original queue.
+        while let earlier = queued.nextPending(fleetId: fleet.fleetId), earlier.record.kind == "live_delta" {
+            XCTAssertEqual(earlier.record.frameId, draft.frameId)
+            queued.recordAcceptance(fleetId: fleet.fleetId, sourceEventId: earlier.record.sourceEventId,
+                                    cursor: .init(epoch: "inspection", sequence: earlier.record.sourceSequence))
+        }
+        let append = try XCTUnwrap(queued.nextPending(fleetId: fleet.fleetId))
+        let frame = try XCTUnwrap(append.record.frame)
+        let origin = append.record.source
+        let original = try draft.completed()
+        XCTAssertEqual(append.record.kind, "frame_commit")
+        XCTAssertEqual(append.record.sourceEventId, receipt.eventId)
+        XCTAssertEqual(append.record.entryId, entryId)
+        XCTAssertEqual(frame.frameId, draft.frameId)
+        XCTAssertEqual(frame.url, draft.url)
+        XCTAssertEqual(frame.openedAt, draft.openedAt)
+        XCTAssertEqual(frame.updatedAt, draft.updatedAt)
+        XCTAssertEqual(append.bytes, draft.image)
+        XCTAssertEqual(frame.image.sha256, SHA256.hash(data: draft.image).map { String(format: "%02x", $0) }.joined())
+        XCTAssertEqual(frame.image.byteLength, String(draft.image.count))
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(frame.viewport),
+                       try SurfAceLocklessJSON.fleetEncode(original.viewport))
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(frame.strokes),
+                       try SurfAceLocklessJSON.fleetEncode(original.strokes))
+        XCTAssertEqual(origin.windowRef, draft.windowRef)
+        XCTAssertEqual(origin.paneRef, draft.paneRef)
+        XCTAssertEqual(origin.windowAssignment?.id, target.windowId)
+        XCTAssertEqual(origin.windowAssignment?.generation, Int(target.windowGeneration))
+        XCTAssertEqual(origin.paneAssignment?.id, target.paneId)
+        XCTAssertEqual(origin.paneAssignment?.generation, Int(target.paneGeneration))
         XCTAssertNil(outbound.drawingDrafts?[paneRef])
         XCTAssertFalse(restoredPane.annotationMode)
         XCTAssertEqual(restoredPane.currentEntry.contentId, entryId)

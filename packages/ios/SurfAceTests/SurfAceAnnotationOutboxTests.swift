@@ -94,26 +94,74 @@ final class SurfAceAnnotationOutboxTests: XCTestCase {
         XCTAssertNil(state.deliveryState(for: event))
     }
 
-    func testDefiniteRejectionKeepsGapAtOriginalSequenceAheadOfSiblingFrame() throws {
+    func testDefiniteRejectionDurablyRetriesGapAheadOfSiblingFrame() async throws {
         var state = AnnotationOutboxState()
         let first = try state.stageDone(frame(), source: source(fleetId: fleet, assigned: true))
         let second = try state.stageDone(frame(entry: "other-pane"),
                                          source: source(fleetId: fleet, pane: "3", assigned: true))
-        state.rejectPendingPayload(fleetId: fleet, sourceEventId: first, error: .contextImageInvalid)
-        state = try reload(state)
-        let gap = try XCTUnwrap(state.nextPending(fleetId: fleet))
-        XCTAssertEqual(gap.record.kind, "source_gap")
-        XCTAssertEqual(gap.record.sourceEventId, first)
-        XCTAssertEqual(gap.record.sourceSequence, "1")
-        XCTAssertEqual(gap.record.lostFromSequence, "1")
-        XCTAssertNil(gap.bytes)
-        let cursor = OutboundAnnotationCursor(epoch: "journal", sequence: "8")
-        state.recordAcceptance(fleetId: fleet, sourceEventId: first, cursor: cursor)
-        XCTAssertEqual(state.deliveryState(for: first),
-                       .unavailable(reason: "source_record_rejected", errorCode: "annotation_context_image_invalid", cursor: cursor))
-        XCTAssertEqual(state.deliveryState(for: second), .saved)
-        XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceEventId, second)
-        XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceSequence, "2")
+        let durable = try annotationFile(state)
+        let rejected = expectation(description: "delivery receives the definite frame rejection")
+        let interrupted = expectation(description: "gap reply is lost")
+        let delivery = OutboundAnnotationDelivery(readCommitted: { durable.committed },
+            withDurableEdit: { edit in try durable.edit(edit) },
+            reportFailure: { error in
+                if let rejectedError = error as? OutboundAnnotationRecordRejected {
+                    XCTAssertEqual(rejectedError, .contextImageInvalid)
+                    rejected.fulfill()
+                } else {
+                    XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+                    interrupted.fulfill()
+                }
+            })
+        var attempts: [PendingOutboundAnnotation] = []
+        delivery.setSession(.init(id: "reject-frame", fleetId: fleet, appendAnnotation: { pending in
+            attempts.append(pending)
+            if pending.record.kind == "frame_commit" { throw OutboundAnnotationRecordRejected.contextImageInvalid }
+            XCTAssertEqual(pending.record.kind, "source_gap")
+            throw URLError(.networkConnectionLost)
+        }))
+        await fulfillment(of: [rejected, interrupted], timeout: 5, enforceOrder: true)
+        delivery.setSession(nil)
+        try durable.reload()
+        let original = try XCTUnwrap(attempts.first)
+        let attemptedGap = try XCTUnwrap(attempts.last)
+        let savedGap = try XCTUnwrap(durable.committed.nextPending(fleetId: fleet))
+        XCTAssertEqual(try immutableRecord(savedGap), try immutableRecord(attemptedGap))
+        XCTAssertEqual(savedGap.record.sourceEpoch, original.record.sourceEpoch)
+        XCTAssertEqual(savedGap.record.sourceEventId, first)
+        XCTAssertEqual(savedGap.record.sourceSequence, original.record.sourceSequence)
+        XCTAssertEqual(savedGap.record.lostFromSequence, "1")
+        XCTAssertEqual(savedGap.record.lostThroughSequence, "1")
+        XCTAssertEqual(savedGap.record.source.windowRef, original.record.source.windowRef)
+        XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(savedGap.record.source.windowAssignment),
+                       try SurfAceLocklessJSON.fleetEncode(original.record.source.windowAssignment))
+        XCTAssertNil(savedGap.record.source.paneRef)
+        XCTAssertNil(savedGap.record.source.paneAssignment)
+        XCTAssertNil(savedGap.bytes)
+        XCTAssertEqual(durable.committed.deliveryState(for: first),
+                       .unavailable(reason: "source_record_rejected", errorCode: "annotation_context_image_invalid", cursor: nil))
+        let gapCursor = OutboundAnnotationCursor(epoch: "journal", sequence: "8")
+        let siblingCursor = OutboundAnnotationCursor(epoch: "journal", sequence: "9")
+        let reopened = OutboundAnnotationDelivery(readCommitted: { durable.committed },
+            withDurableEdit: { edit in try durable.edit(edit) },
+            reportFailure: { XCTFail("gap replay failed: \($0)") })
+        reopened.setSession(.init(id: "retry-gap", fleetId: fleet, appendAnnotation: { pending in
+            attempts.append(pending)
+            if pending.record.kind == "source_gap" {
+                XCTAssertEqual(try self.immutableRecord(pending), try self.immutableRecord(savedGap))
+                return gapCursor
+            }
+            XCTAssertEqual(pending.record.sourceEventId, second)
+            XCTAssertEqual(pending.record.sourceSequence, "2")
+            return siblingCursor
+        }))
+        _ = try await eventually("the sibling follows the gap receipt") {
+            durable.committed.deliveryState(for: second) == .delivered(siblingCursor) ? true : nil
+        }
+        reopened.setSession(nil)
+        XCTAssertEqual(attempts.map { $0.record.kind }, ["frame_commit", "source_gap", "source_gap", "frame_commit"])
+        XCTAssertEqual(durable.committed.deliveryState(for: first),
+                       .unavailable(reason: "source_record_rejected", errorCode: "annotation_context_image_invalid", cursor: gapCursor))
     }
 
     func testRetentionOverflowPreservesAcceptedPrefixAndCoalescesSourceGap() throws {
@@ -153,45 +201,119 @@ final class SurfAceAnnotationOutboxTests: XCTestCase {
         XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceSequence, "258")
     }
 
-    func testResumedFleetDeliveryRetriesExactPersistedFrameBeforeLaterSibling() async throws {
+    func testBytePressureKeepsEarlierSameEntryReceiptSeparateFromLoss() throws {
+        var state = AnnotationOutboxState()
+        let origin = source(fleetId: fleet, assigned: true)
+        let completed = frame()
+        let delivered = try state.stageDone(completed, source: origin)
+        let earlierCursor = OutboundAnnotationCursor(epoch: "journal", sequence: "4")
+        state.recordAcceptance(fleetId: fleet, sourceEventId: delivered, cursor: earlierCursor)
+
+        // Exercise the serialized outbox budget with a few records under the per-frame image limit.
+        var large = frame(entry: completed.entryId)
+        large.image = Data(repeating: 0, count: 9 * 1_024 * 1_024)
+        var accepted: [String] = []
+        for _ in 0..<5 {
+            let event = try state.stageDone(large, source: origin)
+            XCTAssertEqual(state.deliveryState(for: event), .saved)
+            accepted.append(event)
+        }
+        let loss = try state.stageDone(large, source: origin)
+        XCTAssertNotEqual(loss, delivered)
+        XCTAssertEqual(state.deliveryState(for: delivered), .delivered(earlierCursor))
+        XCTAssertEqual(state.deliveryState(for: loss),
+                       .unavailable(reason: "source_retention_overflow", errorCode: nil, cursor: nil))
+        state = try reload(state)
+        state.sealGaps(fleetId: fleet)
+        for (index, event) in accepted.enumerated() {
+            let item = try XCTUnwrap(state.nextPending(fleetId: fleet))
+            XCTAssertEqual(item.record.kind, "frame_commit")
+            XCTAssertEqual(item.record.sourceEventId, event)
+            XCTAssertEqual(item.record.sourceSequence, String(index + 2))
+            XCTAssertEqual(item.record.entryId, completed.entryId)
+            state.recordAcceptance(fleetId: fleet, sourceEventId: event,
+                                   cursor: .init(epoch: "journal", sequence: String(index + 5)))
+        }
+        let gap = try XCTUnwrap(state.nextPending(fleetId: fleet))
+        XCTAssertEqual(gap.record.kind, "source_gap")
+        XCTAssertEqual(gap.record.sourceEventId, loss)
+        XCTAssertEqual(gap.record.lostFromSequence, "7")
+        XCTAssertEqual(gap.record.lostThroughSequence, "7")
+        let gapCursor = OutboundAnnotationCursor(epoch: "journal", sequence: "10")
+        state.recordAcceptance(fleetId: fleet, sourceEventId: loss, cursor: gapCursor)
+        state = try reload(state)
+        XCTAssertEqual(state.deliveryState(for: delivered), .delivered(earlierCursor))
+        XCTAssertEqual(state.deliveryState(for: loss),
+                       .unavailable(reason: "source_retention_overflow", errorCode: nil, cursor: gapCursor))
+        XCTAssertNil(state.nextPending(fleetId: fleet))
+    }
+
+    func testResumedFleetDeliveryReplaysCommittedFrameWithOriginalCursorBeforeSibling() async throws {
         var initial = AnnotationOutboxState()
         let completed = frame()
         let first = try initial.stageDone(completed, source: source(fleetId: fleet, assigned: true))
         let second = try initial.stageDone(frame(entry: "later"),
                                            source: source(fleetId: fleet, pane: "3", assigned: true))
-        let durable = try TestAnnotationFile(initial: initial)
-        addTeardownBlock { try? FileManager.default.removeItem(at: durable.file.deletingLastPathComponent()) }
-        let interrupted = expectation(description: "original session lost its append reply")
+        let durable = try annotationFile(initial)
+        let interrupted = expectation(description: "fleet committed the frame and lost its reply")
         let delivery = OutboundAnnotationDelivery(readCommitted: { durable.committed },
             withDurableEdit: { edit in try durable.edit(edit) },
-            reportFailure: { _ in interrupted.fulfill() })
-        var attempts: [PendingOutboundAnnotation] = []
-        delivery.setSession(.init(id: "original", fleetId: fleet, appendAnnotation: { record in
-            attempts.append(record)
+            reportFailure: { error in
+                XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost)
+                interrupted.fulfill()
+            })
+        let originalCursor = OutboundAnnotationCursor(epoch: "fleet-journal", sequence: "31")
+        let siblingCursor = OutboundAnnotationCursor(epoch: "fleet-journal", sequence: "32")
+        var attempts: [String] = []
+        var committed: [(pending: PendingOutboundAnnotation, cursor: OutboundAnnotationCursor)] = []
+        delivery.setSession(.init(id: "original", fleetId: fleet, appendAnnotation: { pending in
+            attempts.append(pending.record.sourceEventId)
+            committed.append((pending, originalCursor))
             throw URLError(.networkConnectionLost)
         }))
         await fulfillment(of: [interrupted], timeout: 5)
-        XCTAssertEqual(attempts.map { $0.record.sourceEventId }, [first])
+        XCTAssertEqual(committed.map { $0.pending.record.sourceEventId }, [first])
         delivery.setSession(nil)
         try durable.reload()
         XCTAssertEqual(durable.committed.deliveryState(for: first), .saved)
         let reopened = OutboundAnnotationDelivery(readCommitted: { durable.committed },
             withDurableEdit: { edit in try durable.edit(edit) },
             reportFailure: { XCTFail("recovered fleet append failed: \($0)") })
-        reopened.setSession(.init(id: "replacement", fleetId: fleet, appendAnnotation: { record in
-            attempts.append(record)
-            return .init(epoch: "journal", sequence: record.record.sourceSequence)
+        reopened.setSession(.init(id: "replacement", fleetId: fleet, appendAnnotation: { pending in
+            attempts.append(pending.record.sourceEventId)
+            if let existing = committed.first(where: { $0.pending.record.sourceEventId == pending.record.sourceEventId }) {
+                XCTAssertEqual(try self.immutableRecord(pending), try self.immutableRecord(existing.pending))
+                XCTAssertEqual(pending.bytes, existing.pending.bytes)
+                XCTAssertEqual(pending.record.frame?.frameId, completed.frameId)
+                XCTAssertEqual(committed.count, 1)
+                return existing.cursor
+            }
+            XCTAssertEqual(committed.map { $0.pending.record.sourceEventId }, [first])
+            XCTAssertEqual(durable.committed.deliveryState(for: first), .delivered(originalCursor))
+            committed.append((pending, siblingCursor))
+            return siblingCursor
         }))
         _ = try await eventually("both durable frame receipts are delivered") {
-            durable.committed.deliveryState(for: second) == .delivered(.init(epoch: "journal", sequence: "2")) ? true : nil
+            durable.committed.deliveryState(for: second) == .delivered(siblingCursor) ? true : nil
         }
         reopened.setSession(nil)
-        XCTAssertEqual(attempts.map { $0.record.sourceEventId }, [first, first, second])
-        XCTAssertEqual(attempts.map { $0.record.sourceSequence }, ["1", "1", "2"])
-        XCTAssertEqual(attempts[0].record.sourceEpoch, attempts[1].record.sourceEpoch)
-        XCTAssertEqual(attempts[0].bytes, attempts[1].bytes)
-        XCTAssertEqual(attempts[1].record.frame?.frameId, completed.frameId)
-        XCTAssertEqual(durable.committed.deliveryState(for: first), .delivered(.init(epoch: "journal", sequence: "1")))
+        XCTAssertEqual(attempts, [first, first, second])
+        XCTAssertEqual(committed.map { $0.pending.record.sourceEventId }, [first, second])
+        XCTAssertEqual(committed.map { $0.pending.record.sourceSequence }, ["1", "2"])
+        try durable.reload()
+        XCTAssertEqual(durable.committed.deliveryState(for: first), .delivered(originalCursor))
+    }
+
+    private func annotationFile(_ state: AnnotationOutboxState) throws -> TestAnnotationFile {
+        let file = try TestAnnotationFile(initial: state)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file.file.deletingLastPathComponent()) }
+        return file
+    }
+
+    private func immutableRecord(_ pending: PendingOutboundAnnotation) throws -> SurfAceLocklessJSON {
+        var record = pending.record
+        record.frame?.image.transferId = ""
+        return try SurfAceLocklessJSON.fleetEncode(record)
     }
 
     func testDoneAdmissionWaitNoticeFailureAndStaleTimeoutPreserveLocalState() throws {

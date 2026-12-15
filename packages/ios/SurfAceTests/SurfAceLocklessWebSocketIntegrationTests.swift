@@ -60,20 +60,36 @@ final class SurfAceLocklessWebSocketIntegrationTests: XCTestCase {
         let before = await state.snapshot()
         let publicationCount = fleet.inventories.count
         let target = try XCTUnwrap(originalNames.last)
+        let old = try XCTUnwrap(before.liveSurfaces[surface.surfaceId])
+        let outbound = try XCTUnwrap(before.outbound)
+        let member = try XCTUnwrap(outbound.current)
+        let localWindow = try XCTUnwrap(outbound.windows[surface.surfaceId])
+        XCTAssertEqual(member.name(for: localWindow.ref)?.assignment,
+                       SurfAceFleetAssignment(id: target.windowId, generation: target.windowGeneration))
+        let targetedLineage = try XCTUnwrap(localWindow.panes.first { _, ref in
+            member.name(for: ref)?.assignment == SurfAceFleetAssignment(id: target.paneId,
+                                                                         generation: target.paneGeneration)
+        }?.key)
+        let key = try XCTUnwrap(old.panes.first { $0.value.paneLineageId == targetedLineage }?.key)
+        let predecessor = try XCTUnwrap(old.panes[key]?.history.visible)
         let requestId = UUID().uuidString
         let result = try await fleet.show(path: "/new", pane: 6, requestId: requestId, in: self)
+        let entry = try XCTUnwrap(result.fields["entryId"]?.fleetString)
+        XCTAssertNotEqual(entry, predecessor.contentId)
+        let duplicate = try await fleet.invoke("show", args: ["kind": .string("url"), "url": .string(fleet.page("/new"))],
+                                               target: target, requestId: requestId, in: self)
         let replay = try await fleet.invoke("show", args: ["kind": .string("url"), "url": .string(fleet.page("/new"))],
                                             target: target, requestId: requestId, type: "status", in: self)
-        XCTAssertEqual(result.fields["entryId"], replay.fields["entryId"])
+        XCTAssertEqual(duplicate.fields["entryId"]?.fleetString, entry)
+        XCTAssertEqual(replay.fields["entryId"]?.fleetString, entry)
         XCTAssertEqual(fleet.targets, originalNames)
         XCTAssertEqual(fleet.inventories.count, publicationCount, "content and reads do not publish topology")
         let after = await state.snapshot()
-        let old = try XCTUnwrap(before.liveSurfaces[surface.surfaceId])
         let updated = try XCTUnwrap(after.liveSurfaces[surface.surfaceId])
-        let changed = old.panes.keys.filter { old.panes[$0]?.history != updated.panes[$0]?.history }
-        XCTAssertEqual(changed.count, 1)
-        let key = try XCTUnwrap(changed.first)
-        XCTAssertEqual(updated.panes[key]?.history.back.last, old.panes[key]?.history.visible)
+        XCTAssertEqual(updated.panes[key]?.history.visible.contentId, entry)
+        XCTAssertEqual(updated.panes[key]?.history.back.last, predecessor)
+        XCTAssertEqual(old.panes.filter { $0.key != key }.count, 6)
+        XCTAssertEqual(updated.panes.filter { $0.key != key }, old.panes.filter { $0.key != key })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         XCTAssertEqual(try encoder.encode(before.outbound?.annotationOutbox),
