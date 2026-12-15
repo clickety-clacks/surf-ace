@@ -28,7 +28,8 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         defer { DNSServiceRefDeallocate(registration) }
         defer { DNSServiceRefDeallocate(unrelatedRegistration) }
 
-        let (runtime, _) = try makeOutboundRuntime(location: nil, bonjourFixture: (serviceName, fleet.location))
+        let runtime = try makeOutboundTestInstallation().runtime(
+            fleetDiscoveryFixture: .bonjour(name: serviceName, endpoint: fleet.location))
         guard runtime.outboundServiceLocations.isEmpty, runtime.outboundFleetId == nil else {
             XCTFail("The discovery test must start without a configured or saved fleet")
             return
@@ -103,19 +104,20 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         let unrelated = try await startTestFleet()
         let unrelatedRegistration = try unrelated.advertiseLocally(name: "Surf Ace XCTest \(unrelated.fleetId)")
         defer { DNSServiceRefDeallocate(unrelatedRegistration) }
-        let (first, stateURL) = try makeOutboundRuntime(location: original.location)
+        let installation = try makeOutboundTestInstallation()
+        let first = installation.runtime(location: original.location)
         let sceneKey = "saved-fleet"
         let surface = try await openOutboundTestSurface(first, sceneKey: sceneKey)
         try await original.waitForDisplay(in: self)
         let target = try XCTUnwrap(original.targets.first)
         let shown = try await original.show(path: "/saved", in: self)
         await first.stop()
+        let store = SurfAceLocklessGenerationStore(stateURL: installation.stateURL)
+        let publisherId = try XCTUnwrap(store.load()?.annotationPublisher?.clientId)
+        XCTAssertEqual(publisherId, installation.identity.clientId)
         let hellos = original.displayHellos.count
-        let restored = SurfAceRuntime(
-            userDefaults: registrySettingDefaults(), locklessStateURL: stateURL,
-            configuredRegistryURL: other.location, fleetDiscoveryFixture: .endpoints([other.location, original.location]),
-            isolatedTestLoopback: true
-        )
+        let restored = installation.runtime(location: other.location,
+            fleetDiscoveryFixture: .endpoints([other.location, original.location]))
         let recovered = try await openOutboundTestSurface(restored, sceneKey: sceneKey)
         XCTAssertEqual(recovered.surfaceId, surface.surfaceId)
         try await original.waitForRejoin(after: hellos, target: target, in: self)
@@ -125,6 +127,7 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         let saved = try XCTUnwrap(restored.outboundBinding)
         let adapter = try restored.locklessAuthorityForLocalMutation()
         let beforeOutage = await adapter.snapshot()
+        XCTAssertEqual(beforeOutage.annotationPublisher?.clientId, publisherId)
         let previousForeignProbes = other.agentHelloCount
         await original.stop()
         await original.disconnectDisplay()

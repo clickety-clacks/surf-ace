@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import UIKit
 import SwiftUI
@@ -211,7 +212,7 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         let fleet = try await startTestFleet()
         let gate = SurfAceAnnotationDoneMutationGate(failAfterRelease: false)
         addTeardownBlock { await gate.release() }
-        let (runtime, _) = try makeOutboundRuntime(location: fleet.location,
+        let runtime = try makeOutboundTestInstallation().runtime(location: fleet.location,
             annotationModeMutationPreparation: { enabled in try await gate.prepare(enabled: enabled) })
         let surface = try await openOutboundTestSurface(runtime)
         let pane = try XCTUnwrap(surface.panes.first)
@@ -248,8 +249,10 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         let fleet = try await startTestFleet()
         let gate = SurfAceAnnotationDoneMutationGate(failAfterRelease: !storageFault)
         addTeardownBlock { await gate.release() }
-        let (runtime, stateURL) = try makeOutboundRuntime(location: fleet.location,
+        let installation = try makeOutboundTestInstallation()
+        let runtime = installation.runtime(location: fleet.location,
             annotationModeMutationPreparation: { enabled in try await gate.prepare(enabled: enabled) })
+        let stateURL = installation.stateURL
         let surface = try await openOutboundTestSurface(runtime)
         let pane = try XCTUnwrap(surface.panes.first)
         let mounted = try SurfAceMountedTestPane(runtime: runtime, surface: surface)
@@ -375,6 +378,23 @@ private actor SurfAceTestReleaseGate {
 }
 
 @MainActor
+struct SurfAceOutboundTestInstallation {
+    let defaults: UserDefaults
+    let stateURL: URL
+    let identity: SurfAceIdentity
+
+    func runtime(location: URL? = nil, enableFleetDiscovery: Bool = true,
+                 fleetDiscoveryFixture: SurfAceFleetDiscoveryFixture? = nil,
+                 annotationModeMutationPreparation: (@Sendable (Bool) async throws -> Void)? = nil) -> SurfAceRuntime {
+        SurfAceRuntime(userDefaults: defaults, locklessStateURL: stateURL, configuredRegistryURL: location,
+            enableFleetDiscovery: enableFleetDiscovery,
+            fleetDiscoveryFixture: fleetDiscoveryFixture ?? .endpoints(location.map { [$0] } ?? []),
+            isolatedTestLoopback: true, isolatedTestIdentity: identity,
+            annotationModeMutationPreparation: annotationModeMutationPreparation)
+    }
+}
+
+@MainActor
 extension XCTestCase {
     func startTestFleet(fleetId: String = UUID().uuidString.lowercased()) async throws -> SurfAceTestFleet {
         let fleet = SurfAceTestFleet(fleetId: fleetId)
@@ -383,27 +403,24 @@ extension XCTestCase {
         return fleet
     }
 
-    func makeOutboundRuntime(location: URL?, bonjourFixture: (name: String, endpoint: URL)? = nil,
-        annotationModeMutationPreparation: (@Sendable (Bool) async throws -> Void)? = nil
-    ) throws -> (SurfAceRuntime, URL) {
+    func makeOutboundTestInstallation() throws -> SurfAceOutboundTestInstallation {
         let suite = "SurfAceOutboundTest-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        let stateURL = directory.appendingPathComponent("authority.json")
         addTeardownBlock {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
-        let runtime = SurfAceRuntime(userDefaults: defaults, locklessStateURL: stateURL,
-            configuredRegistryURL: location, annotationClientId: suite,
-            fleetDiscoveryFixture: bonjourFixture.map { .bonjour(name: $0.name, endpoint: $0.endpoint) }
-                ?? .endpoints(location.map { [$0] } ?? []), isolatedTestLoopback: true,
-            annotationModeMutationPreparation: annotationModeMutationPreparation)
-        return (runtime, stateURL)
+        let key = Curve25519.Signing.PrivateKey()
+        let publicKey = key.publicKey.rawRepresentation
+        let fingerprint = SHA256.hash(data: publicKey).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let identity = SurfAceIdentity(privateKey: key, publicKeyRaw: publicKey, fingerprint: fingerprint)
+        return SurfAceOutboundTestInstallation(defaults: defaults,
+            stateURL: directory.appendingPathComponent("authority.json"), identity: identity)
     }
 
     func makeOutboundTestRuntime(location: URL) throws -> SurfAceRuntime {
-        try makeOutboundRuntime(location: location).0
+        try makeOutboundTestInstallation().runtime(location: location)
     }
 
     func openOutboundTestSurface(_ runtime: SurfAceRuntime, sceneKey: String = UUID().uuidString) async throws

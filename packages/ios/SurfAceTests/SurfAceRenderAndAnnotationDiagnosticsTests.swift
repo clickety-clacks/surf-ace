@@ -1224,7 +1224,8 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
 
     func testOfflineDrawingRestoresTheOpenFrameAndDoneKeepsHistory() async throws {
         let fleet = try await startTestFleet()
-        let (runtime, stateURL) = try makeOutboundRuntime(location: fleet.location)
+        let installation = try makeOutboundTestInstallation()
+        let runtime = installation.runtime(location: fleet.location)
         let sceneKey = "drawing-restart"
         let surface = try await openOutboundTestSurface(runtime, sceneKey: sceneKey)
         let pane = try XCTUnwrap(surface.panes.first)
@@ -1265,13 +1266,16 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         await runtime.stop()
         mounted.close()
 
-        let restarted = SurfAceRuntime(userDefaults: isolatedUserDefaults(), locklessStateURL: stateURL,
-                                       enableFleetDiscovery: false, isolatedTestLoopback: true)
+        let store = SurfAceLocklessGenerationStore(stateURL: installation.stateURL)
+        let publisherId = try XCTUnwrap(store.load()?.annotationPublisher?.clientId)
+        XCTAssertEqual(publisherId, installation.identity.clientId)
+        let restarted = installation.runtime(enableFleetDiscovery: false)
         let recovered = try await openOutboundTestSurface(restarted, sceneKey: sceneKey)
         let restoredPane = try XCTUnwrap(recovered.panes.first)
         let restartedAdapter = try restarted.locklessAuthorityForLocalMutation()
         let restored = await restartedAdapter.snapshot()
         XCTAssertEqual(recovered.surfaceId, surface.surfaceId)
+        XCTAssertEqual(restored.annotationPublisher?.clientId, publisherId)
         let restoredDraft = try XCTUnwrap(restored.outbound?.drawingDrafts?[paneRef])
         // Codable can decode whole-valued viewport doubles as integers. Compare the complete durable representation.
         XCTAssertEqual(try SurfAceLocklessJSON.fleetEncode(restoredDraft), try SurfAceLocklessJSON.fleetEncode(draft))
@@ -1281,7 +1285,7 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         restarted.setAnnotationMode(surfaceId: recovered.surfaceId, paneId: restoredPane.paneId,
                                     enabled: false, fingerDrawEnabled: false)
         await restarted.awaitAnnotationModeTransition(surfaceId: recovered.surfaceId, paneId: restoredPane.paneId)
-        let closed = try XCTUnwrap(SurfAceLocklessGenerationStore(stateURL: stateURL).load())
+        let closed = try XCTUnwrap(store.load())
         let outbound = try XCTUnwrap(closed.outbound)
         let receipt = try XCTUnwrap(outbound.annotationReferences?[entryId])
         XCTAssertEqual(receipt.frameId, draft.frameId)
