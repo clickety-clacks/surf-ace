@@ -24,7 +24,7 @@ final class SurfAceLocklessWebSocketIntegrationTests: XCTestCase {
         let result = try await fleet.show(path: "/paint", in: self)
         let entryId = try XCTUnwrap(result.fields["entryId"]?.fleetString)
         let image: UIImage = try await eventually("mounted WebKit paints the commanded page") {
-            guard web.title == "Surf Ace /paint",
+            guard mounted.isForeground, web.title == "Surf Ace /paint",
                   let snapshot = try? await web.takeSnapshot(configuration: nil),
                   self.hasExpectedVisiblePixel(in: snapshot.cgImage) else { return nil }
             return snapshot
@@ -447,6 +447,10 @@ final class SurfAceMountedTestPane {
             (view as? WKWebView) ?? view.subviews.lazy.compactMap(find).first
         }
         return find(host.view)
+    }
+
+    var isForeground: Bool {
+        window.isKeyWindow && !window.isHidden && window.windowScene?.activationState == .foregroundActive
     }
 
     func close() {

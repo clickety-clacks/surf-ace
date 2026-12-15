@@ -1,4 +1,5 @@
 import Foundation
+import dnssd
 import XCTest
 @testable import SurfAce
 
@@ -15,6 +16,38 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         XCTAssertEqual(SurfAceFleetSession.normalize(try XCTUnwrap(URL(string: "wss://example.test:443/ws"))),
                        URL(string: "wss://example.test/ws"))
         XCTAssertNil(SurfAceFleetSession.normalize(try XCTUnwrap(URL(string: "http://example.test/ws"))))
+    }
+
+    func testDiscoversLocalOnlyFleetAndConfirmsItsInventoryWithoutAHint() async throws {
+        let fleet = try await startTestFleet()
+        let serviceName = "Surf Ace XCTest \(fleet.fleetId)"
+        let registration = try fleet.advertiseLocally(name: serviceName)
+        defer { DNSServiceRefDeallocate(registration) }
+
+        let browse = SurfAceTestFleetBrowse()
+        defer { browse.stop() }
+        let visible = try await eventually("local-only fleet appears in the Bonjour browse") {
+            browse.saw(serviceName) ? browse.names : nil
+        }
+        // Avoid starting a test display on a network with another fleet advertisement.
+        guard visible == [serviceName] else {
+            XCTFail("The Bonjour test requires its isolated fleet to be the only visible service")
+            return
+        }
+
+        let runtime = try makeOutboundTestRuntime(location: nil)
+        guard runtime.outboundServiceLocations.isEmpty, runtime.outboundFleetId == nil else {
+            XCTFail("The discovery test must start without a configured or saved fleet")
+            return
+        }
+        let surface = try await openOutboundTestSurface(runtime)
+        try await fleet.waitForDisplay(in: self)
+        XCTAssertEqual(runtime.outboundFleetId, fleet.fleetId)
+        let target = try XCTUnwrap(fleet.targets.first)
+        XCTAssertEqual(target.fleetId, fleet.fleetId)
+        let show = try await fleet.show(path: "/discovered", in: self)
+        XCTAssertEqual(surface.panes.first?.currentEntry.contentId, show.fields["entryId"]?.fleetString)
+        await runtime.stop()
     }
 
     func testOutboundRejoinKeepsConfirmedNamesContentAndReceipt() async throws {
@@ -255,4 +288,48 @@ final class SurfAceCentralRegistrationTests: XCTestCase {
         XCTAssertFalse(reason.isEmpty)
     }
 
+}
+
+@MainActor
+private final class SurfAceTestFleetBrowse: NSObject, @preconcurrency NetServiceBrowserDelegate {
+    private let browser = NetServiceBrowser()
+    private(set) var names = Set<String>()
+    private var sawCompleteBatch = false
+
+    override init() {
+        super.init()
+        browser.delegate = self
+        browser.searchForServices(ofType: "_surf-ace-fleet._tcp.", inDomain: "local.")
+    }
+
+    func saw(_ name: String) -> Bool { sawCompleteBatch && names.contains(name) }
+    func stop() { browser.stop() }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        names.insert(service.name)
+        sawCompleteBatch = !moreComing
+    }
+
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        names.remove(service.name)
+        sawCompleteBatch = !moreComing
+    }
+}
+
+@MainActor
+private extension SurfAceTestFleet {
+    func advertiseLocally(name: String) throws -> DNSServiceRef {
+        let port = try XCTUnwrap(location.port.flatMap(UInt16.init(exactly:)))
+        let text = NetService.data(fromTXTRecord: [
+            "v": Data("1".utf8), "path": Data("/ws".utf8), "scheme": Data("ws".utf8),
+            "fleetId": Data(fleetId.utf8),
+        ])
+        var registration: DNSServiceRef?
+        let status = text.withUnsafeBytes { bytes in
+            DNSServiceRegister(&registration, 0, kDNSServiceInterfaceIndexLocalOnly, name, "_surf-ace-fleet._tcp",
+                               "local.", "localhost.", port.bigEndian, UInt16(bytes.count), bytes.baseAddress, nil, nil)
+        }
+        XCTAssertEqual(status, DNSServiceErrorType(kDNSServiceErr_NoError))
+        return try XCTUnwrap(registration)
+    }
 }
