@@ -821,12 +821,19 @@ async def exercise_browser(binary, root):
         assert no_replay["state"] == "unknown" and no_replay["code"] == "display_restarted"
         assert len(fleet.browser_actions) == invokes_before
 
-        # retry replays on matching browserEpoch.
+        # status -> not_committed without details.browserEpoch => unknown/display_restarted, retry refuses replay.
+        fleet.browser_mode = "normal"
+        missing_epoch = await call("status", lost["requestId"], code=1, env=flag_on)
+        assert missing_epoch["state"] == "unknown" and missing_epoch["code"] == "display_restarted"
+        no_replay_missing = await call("retry", lost["requestId"], code=1, env=flag_on)
+        assert no_replay_missing["state"] == "unknown" and no_replay_missing["code"] == "display_restarted"
+        assert len(fleet.browser_actions) == invokes_before
+
+        # retry replays only on confirmed matching browserEpoch.
         fleet.browser_epoch = "epoch-1"
         fleet.browser_mode = "replay"
         not_comm = await call("status", lost["requestId"], code=1, env=flag_on)
         assert not_comm["state"] == "not_committed"
-        fleet.browser_mode = "normal"
         replayed = await call("retry", lost["requestId"], env=flag_on)
         assert replayed["state"] == "dispatched" and replayed["requestId"] == lost["requestId"]
         assert len(fleet.browser_actions) == invokes_before + 1

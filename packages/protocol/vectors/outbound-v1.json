@@ -1415,7 +1415,9 @@
       "id": "br-capture1",
       "controllerId": "ctl-a",
       "requestId": "rq-br-capture1",
-      "state": "committed",
+      "state": "displayed",
+      "entryId": "e8",
+      "presentationRevision": 1,
       "png": {
         "transferId": "00000000-0000-4000-8000-000000000009",
         "byteLength": "128",

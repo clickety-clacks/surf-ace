@@ -10,13 +10,15 @@ import os
 from pathlib import Path
 import re
 import shlex
+import socket
+import ssl
 import struct
 import subprocess
 import sys
-from threading import Barrier, Lock
+from threading import Barrier, Event, Lock, Thread
 import time
 from urllib.error import URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 from uuid import uuid4
 import zlib
@@ -251,10 +253,203 @@ def write_minimal_pdf(path: Path):
     path.write_bytes(doc)
 
 
+class InFlightFaultProxy:
+    """Minimal WebSocket proxy that drops the client connection between invoke and result."""
+
+    def __init__(self, upstream_url: str):
+        self.upstream_url = upstream_url
+        parsed = urlsplit(upstream_url)
+        self.scheme = parsed.scheme.lower()
+        self.host = parsed.hostname or "127.0.0.1"
+        self.port = parsed.port or (443 if self.scheme == "wss" else 80)
+        self.path = parsed.path or "/"
+        if parsed.query:
+            self.path = f"{self.path}?{parsed.query}"
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind(("127.0.0.1", 0))
+        self._server.listen(4)
+        self._server.settimeout(0.5)
+        local_port = self._server.getsockname()[1]
+        self.url = f"ws://127.0.0.1:{local_port}{self.path}"
+        self._stop = Event()
+        self.dropped = Event()
+        self.observed_request_id = None
+        self._thread = None
+
+    def __enter__(self):
+        self._thread = Thread(target=self._serve, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._stop.set()
+        try:
+            self._server.close()
+        except OSError:
+            pass
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+
+    @staticmethod
+    def _recv_exact(sock, buf: bytearray, count: int):
+        while len(buf) < count:
+            chunk = sock.recv(max(4096, count - len(buf)))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        out = bytes(buf[:count])
+        del buf[:count]
+        return out
+
+    @classmethod
+    def _read_http_headers(cls, sock, buf: bytearray):
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        end = buf.index(b"\r\n\r\n") + 4
+        out = bytes(buf[:end])
+        del buf[:end]
+        return out
+
+    @classmethod
+    def _read_ws_frame(cls, sock, buf: bytearray):
+        head = cls._recv_exact(sock, buf, 2)
+        if head is None:
+            return None
+        b0, b1 = head[0], head[1]
+        opcode = b0 & 0x0F
+        masked = bool(b1 & 0x80)
+        length = b1 & 0x7F
+        raw = bytearray(head)
+        if length == 126:
+            ext = cls._recv_exact(sock, buf, 2)
+            if ext is None:
+                return None
+            raw.extend(ext)
+            length = struct.unpack("!H", ext)[0]
+        elif length == 127:
+            ext = cls._recv_exact(sock, buf, 8)
+            if ext is None:
+                return None
+            raw.extend(ext)
+            length = struct.unpack("!Q", ext)[0]
+        mask_key = None
+        if masked:
+            mask_key = cls._recv_exact(sock, buf, 4)
+            if mask_key is None:
+                return None
+            raw.extend(mask_key)
+        payload = cls._recv_exact(sock, buf, length) if length else b""
+        if payload is None:
+            return None
+        raw.extend(payload)
+        if masked and mask_key:
+            unmasked = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+        else:
+            unmasked = payload
+        return bytes(raw), opcode, unmasked
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                client, _addr = self._server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            Thread(target=self._handle_client, args=(client,), daemon=True).start()
+
+    def _handle_client(self, client: socket.socket):
+        upstream = None
+        try:
+            upstream = socket.create_connection((self.host, self.port), timeout=10.0)
+            if self.scheme == "wss":
+                upstream = ssl.create_default_context().wrap_socket(upstream, server_hostname=self.host)
+            client.settimeout(None)
+            upstream.settimeout(None)
+            c_buf = bytearray()
+            u_buf = bytearray()
+            req_headers = self._read_http_headers(client, c_buf)
+            if req_headers is None:
+                return
+            upstream.sendall(req_headers)
+            resp_headers = self._read_http_headers(upstream, u_buf)
+            if resp_headers is None:
+                return
+            client.sendall(resp_headers)
+
+            def forward_c2s():
+                try:
+                    while not self._stop.is_set():
+                        frame = self._read_ws_frame(client, c_buf)
+                        if frame is None:
+                            break
+                        raw, opcode, payload = frame
+                        if opcode == 1:
+                            try:
+                                msg = json.loads(payload.decode("utf-8"))
+                            except (UnicodeDecodeError, json.JSONDecodeError):
+                                msg = None
+                            if (isinstance(msg, dict) and msg.get("type") == "invoke"
+                                    and str(msg.get("action", "")).startswith("browser.")):
+                                self.observed_request_id = msg.get("requestId")
+                        upstream.sendall(raw)
+                except OSError:
+                    pass
+
+            def forward_s2c():
+                try:
+                    while not self._stop.is_set():
+                        frame = self._read_ws_frame(upstream, u_buf)
+                        if frame is None:
+                            break
+                        raw, opcode, payload = frame
+                        if opcode == 1:
+                            try:
+                                msg = json.loads(payload.decode("utf-8"))
+                            except (UnicodeDecodeError, json.JSONDecodeError):
+                                msg = None
+                            if (isinstance(msg, dict) and msg.get("type") == "result"
+                                    and (self.observed_request_id is None
+                                         or msg.get("requestId") == self.observed_request_id)
+                                    and not self.dropped.is_set()):
+                                self.dropped.set()
+                                try:
+                                    client.shutdown(socket.SHUT_RDWR)
+                                except OSError:
+                                    pass
+                                client.close()
+                                upstream.close()
+                                return
+                        client.sendall(raw)
+                except OSError:
+                    pass
+
+            t1 = Thread(target=forward_c2s, daemon=True)
+            t2 = Thread(target=forward_s2c, daemon=True)
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+        except OSError:
+            pass
+        finally:
+            for sock in (client, upstream):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+
 class BrowserRun:
     def __init__(self, args):
         self.args = args
         self.platform = args.platform
+        self.display_os = (args.display_os or sys.platform).lower()
         self.is_electron = self.platform == "electron"
         self.is_apple = self.platform in ("ipad-simulator", "ipad-device")
         self.directory = args.evidence.resolve()
@@ -281,16 +476,16 @@ class BrowserRun:
         merged["SURF_ACE_FEATURE_BROWSER_CONTROL"] = "1"
         return merged
 
-    def argv(self, agent, *words):
+    def argv(self, agent, *words, service_url=None):
         return [
             str(self.binary),
-            "--service", self.url,
+            "--service", service_url or self.url,
             "--state-root", str(self.state / f"agent-{agent}"),
             *map(str, words),
         ]
 
-    def cli(self, agent, *words, failure=False):
-        argv = self.argv(agent, *words)
+    def cli(self, agent, *words, failure=False, service_url=None):
+        argv = self.argv(agent, *words, service_url=service_url)
         started = time.monotonic_ns()
         proc = subprocess.run(argv, capture_output=True, text=True, env=self.env())
         finished = time.monotonic_ns()
@@ -450,7 +645,7 @@ def assert_dispatched(res, code, label):
 
 
 def run_form_exercise(run: BrowserRun, address: str, run_tag: str, frame_filter: str | None = None,
-                      verify_trusted: bool = False):
+                      expected_frame_tag: str | None = None, verify_trusted: bool = False):
     snap, _ = run.snapshot("a", address)
     require(snap.get("state") == "committed", f"snapshot failed: {snap}")
     nodes = snap["browser"]["nodes"]
@@ -480,11 +675,17 @@ def run_form_exercise(run: BrowserRun, address: str, run_tag: str, frame_filter:
     click_radio = assert_dispatched(*run.cli("a", "click", address, high_ref), "click radio")
     click_sub = assert_dispatched(*run.cli("a", "click", address, submit_ref), "click submit")
 
-    events = run.wait_for_event(run_tag, lambda e: e.get("type") == "submit")
-    submits = [e for e in events if e.get("type") == "submit"]
+    def matches_frame(evt):
+        return expected_frame_tag is None or evt.get("frame") == expected_frame_tag
+
+    events = run.wait_for_event(run_tag, lambda e: e.get("type") == "submit" and matches_frame(e))
+    frame_events = [e for e in events if matches_frame(e)]
+    submits = [e for e in frame_events if e.get("type") == "submit"]
     latest = submits[-1]["value"]
     require(latest.get("fullName") == "Ada Lovelace", f"fullName mismatch: {latest}")
+    require(latest.get("password") == "hunter2", f"password mismatch: {latest}")
     require(latest.get("notes") == "Hello browser", f"notes mismatch: {latest}")
+    require(latest.get("richEditor") == "Editable body", f"richEditor mismatch: {latest}")
     require(latest.get("country") == "ca", f"country mismatch: {latest}")
     require(sorted(latest.get("tags", [])) == ["alpha", "gamma"], f"tags mismatch: {latest}")
     require(latest.get("agree") is True, f"agree mismatch: {latest}")
@@ -492,7 +693,7 @@ def run_form_exercise(run: BrowserRun, address: str, run_tag: str, frame_filter:
 
     if verify_trusted and run.is_electron:
         untrusted = [
-            e for e in events
+            e for e in frame_events
             if not e.get("isTrusted")
             and not (e.get("target") in ("country-select", "tags-select") and e.get("type") in ("input", "change"))
         ]
@@ -503,7 +704,7 @@ def run_form_exercise(run: BrowserRun, address: str, run_tag: str, frame_filter:
         "checkboxHit": click_cb.get("browser", {}).get("hit"),
         "radioHit": click_radio.get("browser", {}).get("hit"),
         "submitHit": click_sub.get("browser", {}).get("hit"),
-        "eventCount": len(events),
+        "eventCount": len(frame_events),
     }
 
 
@@ -643,18 +844,56 @@ def scenario_4(run: BrowserRun, address: str, _secondary: str | None):
         timeout=15.0,
     )
     frames = snap["browser"]["frames"]
+    nodes = snap["browser"]["nodes"]
     cross_frames = [f for f in frames if f.get("origin") == run.cross_site]
     require(len(cross_frames) >= 2, f"expected cross-site + nested same-site iframes from {run.cross_site}, got: {frames}")
     cross_child = next((f for f in cross_frames if "cross-child" in f.get("url", "")), cross_frames[0])
     nested_child = next((f for f in cross_frames if "nested-child" in f.get("url", "")), cross_frames[-1])
 
-    outer_result = run_form_exercise(run, address, tag, frame_filter=cross_child["frame"], verify_trusted=True)
+    def find_iframe_node(search_nodes, frame_info):
+        owner_ref = frame_info.get("owner")
+        for node, _depth, _parent in flatten_nodes(search_nodes):
+            if node.get("role") != "iframe":
+                continue
+            if owner_ref and node.get("ref") == owner_ref:
+                return node
+            if find_node(node.get("children"), frame=frame_info["frame"]) is not None:
+                return node
+        return None
+
+    cross_iframe = find_iframe_node(nodes, cross_child)
+    require(cross_iframe is not None, f"missing iframe node owning cross-site frame {cross_child}")
+    require_node(cross_iframe.get("children"), role="textbox", name_contains="Full name", frame=cross_child["frame"])
+    require_node(cross_iframe.get("children"), role="button", name_contains="Submit form", frame=cross_child["frame"])
+
+    nested_iframe = find_iframe_node(cross_iframe.get("children"), nested_child)
+    require(nested_iframe is not None, f"missing nested iframe node under cross-site iframe for {nested_child}")
+    require_node(nested_iframe.get("children"), role="textbox", name_contains="Full name", frame=nested_child["frame"])
+    require_node(nested_iframe.get("children"), role="button", name_contains="Submit form", frame=nested_child["frame"])
+
+    outer_result = run_form_exercise(
+        run, address, tag,
+        frame_filter=cross_child["frame"],
+        expected_frame_tag="cross-child",
+        verify_trusted=True,
+    )
     require(outer_result["submitHit"].get("matched") is True, f"cross-site submit hit not matched: {outer_result}")
 
-    nested_result = run_form_exercise(run, address, tag, frame_filter=nested_child["frame"], verify_trusted=True)
+    nested_result = run_form_exercise(
+        run, address, tag,
+        frame_filter=nested_child["frame"],
+        expected_frame_tag="nested-child",
+        verify_trusted=True,
+    )
     require(nested_result["submitHit"].get("matched") is True, f"nested iframe submit hit not matched: {nested_result}")
 
-    return {"frameCount": len(frames), "crossChild": outer_result, "nestedChild": nested_result}
+    return {
+        "frameCount": len(frames),
+        "crossIframeRef": cross_iframe["ref"],
+        "nestedIframeRef": nested_iframe["ref"],
+        "crossChild": outer_result,
+        "nestedChild": nested_result,
+    }
 
 
 def scenario_5(run: BrowserRun, address: str, _secondary: str | None):
@@ -665,7 +904,7 @@ def scenario_5(run: BrowserRun, address: str, _secondary: str | None):
     text_ref = require_node(snap["browser"]["nodes"], role="textbox", name_contains="Full name")["ref"]
 
     assert_dispatched(*run.cli("a", "fill", address, text_ref, "Initial Value"), "fill before select-all")
-    select_all = "Meta+a" if (sys.platform == "darwin" and run.is_electron) else "Control+a"
+    select_all = "Meta+a" if (run.display_os == "darwin" and run.is_electron) else "Control+a"
     assert_dispatched(*run.cli("a", "press", address, select_all), f"press {select_all}")
     assert_dispatched(*run.cli("a", "type", address, "Caf"), "type replacement")
     assert_dispatched(*run.cli("a", "press", address, "é"), "press accented char")
@@ -720,8 +959,14 @@ def scenario_6(run: BrowserRun, address: str, _secondary: str | None):
         run.run_hook_or_prompt(None, "Change page zoom or content scale on the canvas pane.", "Scenario 6 zoom")
         zoom_agent = f"s6-zoom-{run.run_id}"
         _zb, _zcap1 = run.capture(zoom_agent, address, "s6-zoom-before")
+        prior_dots = sum(1 for e in run.fetch_events(frame_tag) if e.get("type") == "canvas_dot")
         zx, zy = 260, 200
         assert_dispatched(*run.cli(zoom_agent, "click", address, f"{zx},{zy}"), "zoomed coordinate click")
+        wait_for(
+            lambda: sum(1 for e in run.fetch_events(frame_tag) if e.get("type") == "canvas_dot"),
+            lambda count: count > prior_dots,
+            timeout=10.0,
+        )
         zafter_png, zcap2 = run.capture(zoom_agent, address, "s6-zoom-after")
         zoom_dot = verify_red_dot_in_png(zafter_png, zcap2["browser"]["view"]["viewport"], zx, zy,
                                          composition=zcap2.get("composition"))
@@ -904,7 +1149,32 @@ def scenario_12(run: BrowserRun, address: str, secondary: str | None):
     snap_a3, _ = run.snapshot("a", address)
     notes_node = require_node(snap_a3["browser"]["nodes"], role="textbox", name_contains="Notes")
     require("focused" in notes_node.get("states", []), f"expected focus to move to agent's target field: {notes_node}")
-    return {"paneA": val_a, "paneB": val_b, "samePaneFocusMoved": True}
+
+    person_concurrent = None
+    if run.args.review_screens:
+        run.show_url("b", pane_b, f"{run.primary_site}/form?run={tag_b}-person")
+        snap_b_person, _ = run.snapshot("b", pane_b)
+        ref_b_person = require_node(snap_b_person["browser"]["nodes"], role="textbox", name_contains="Full name")["ref"]
+        input(
+            f"[Scenario 12] Begin scrolling and typing in pane {address} right after pressing Enter; "
+            f"agent B will type into pane {pane_b} concurrently. Press Enter to start. "
+        )
+        assert_dispatched(
+            *run.cli("b", "type", pane_b, ref_b_person, "AgentB while person types"),
+            "agent B concurrent type while person scrolls and types",
+        )
+        run.run_hook_or_prompt(
+            None,
+            f"Confirm you scrolled and typed cleanly in pane {address} without focus stealing from pane {pane_b}.",
+            "Scenario 12 person verify",
+        )
+        snap_b_person2, _ = run.snapshot("b", pane_b)
+        val_b_person = require_node(snap_b_person2["browser"]["nodes"], role="textbox", name_contains="Full name").get("value")
+        require(val_b_person == "AgentB while person types",
+                f"agent B text corrupted during person interaction: {val_b_person!r}")
+        person_concurrent = {"paneB": val_b_person, "verified": True}
+
+    return {"paneA": val_a, "paneB": val_b, "samePaneFocusMoved": True, "personConcurrent": person_concurrent}
 
 
 def scenario_13(run: BrowserRun, address: str, _secondary: str | None):
@@ -940,13 +1210,13 @@ def scenario_14(run: BrowserRun, address: str, secondary: str | None):
     run.show_url("a", address, f"{run.primary_site}/dialog?run={tag}")
     snap, _ = run.snapshot("a", address)
     alert_ref = require_node(snap["browser"]["nodes"], role="button", name_contains="Trigger alert")["ref"]
-    del_ref = require_node(snap["browser"]["nodes"], role="button", name_contains="Delete row")["ref"]
+    ping_ref = require_node(snap["browser"]["nodes"], role="button", name_contains="Ping dialog page")["ref"]
 
     act1, code1 = run.cli("a", "click", address, alert_ref)
     require(code1 == 0 and act1.get("state") == "pending", f"expected pending on alert(): {act1}")
     require(act1.get("browser", {}).get("blockedBy") == "dialog", f"expected blockedBy='dialog': {act1}")
 
-    act2, code2 = run.cli("a", "click", address, del_ref)
+    act2, code2 = run.cli("a", "click", address, ping_ref)
     require(code2 == 0 and act2.get("state") == "pending", f"expected immediate pending for second act: {act2}")
 
     blocked_snap, blocked_code = run.snapshot("a", address, failure=True)
@@ -994,20 +1264,36 @@ def scenario_16(run: BrowserRun, address: str, _secondary: str | None):
 
     restart_info = None
     if run.args.on_display_restart_cmd or run.args.review_screens:
+        with InFlightFaultProxy(run.url) as fault_proxy:
+            res, _ = run.cli("a", "click", address, btn_ref, failure=True, service_url=fault_proxy.url)
+            require(fault_proxy.dropped.is_set(),
+                    f"in-flight fault proxy did not intercept reply for restart test: {res}")
+        req_id = res.get("requestId")
+        require(req_id and res.get("state") in ("unknown", "pending"),
+                f"expected unknown/pending with requestId after in-flight drop, got: {res}")
         run.run_hook_or_prompt(
             run.args.on_display_restart_cmd,
-            "Restart the display process now (or fault between invoke and reply) so browserEpoch changes.",
+            "Restart the display process now so browserEpoch changes and wait for it to reconnect.",
             "Scenario 16 restart",
         )
-        res, _ = run.cli("a", "click", address, btn_ref, failure=True)
-        req_id = res.get("requestId")
-        if req_id:
-            status_res, status_code = run.cli("a", "status", req_id, failure=True)
-            retry_res, retry_code = run.cli("a", "retry", req_id, failure=True)
-            require(retry_code != 0, f"CLI must refuse retry after display restart: {retry_res}")
-            restart_info = {"click": res, "status": status_res, "statusExit": status_code, "retry": retry_res}
-        else:
-            restart_info = {"click": res}
+        wait_for(
+            lambda: run.cli("a", "list", failure=True)[0],
+            lambda d: d.get("type") == "directory"
+            and any(
+                w.get("online") and any(f"{w['windowLabel']}{p['paneLabel']}" == address for p in w.get("panes", []))
+                for w in d.get("windows", [])
+            ),
+            timeout=30.0,
+        )
+        status_res, status_code = run.cli("a", "status", req_id, failure=True)
+        require(status_code != 0 and status_res.get("state") == "unknown"
+                and status_res.get("code") == "display_restarted",
+                f"expected unknown/display_restarted from status after display restart, got exit={status_code} {status_res}")
+        retry_res, retry_code = run.cli("a", "retry", req_id, failure=True)
+        require(retry_code != 0 and retry_res.get("state") == "unknown"
+                and retry_res.get("code") == "display_restarted",
+                f"CLI must refuse retry with unknown/display_restarted after display restart, got exit={retry_code} {retry_res}")
+        restart_info = {"click": res, "status": status_res, "statusExit": status_code, "retry": retry_res}
 
     drop_info = None
     if run.args.on_connection_drop_cmd or run.args.review_screens:
@@ -1015,20 +1301,29 @@ def scenario_16(run: BrowserRun, address: str, _secondary: str | None):
         run.show_url("a", address, f"{run.primary_site}/form?run={tag}-drop")
         snap_d, _ = run.snapshot("a", address)
         btn_d = require_node(snap_d["browser"]["nodes"], role="button", name_contains="Submit form")["ref"]
-        run.run_hook_or_prompt(
-            run.args.on_connection_drop_cmd,
-            "Drop only the service connection (without restarting the display) during the next act.",
-            "Scenario 16 connection drop",
-        )
-        res_d, _ = run.cli("a", "click", address, btn_d, failure=True)
+        with InFlightFaultProxy(run.url) as fault_proxy:
+            res_d, _ = run.cli("a", "click", address, btn_d, failure=True, service_url=fault_proxy.url)
+            require(fault_proxy.dropped.is_set(),
+                    f"in-flight fault proxy did not intercept reply for connection-drop test: {res_d}")
+        if run.args.on_connection_drop_cmd:
+            run.run_hook_or_prompt(
+                run.args.on_connection_drop_cmd,
+                "Connection dropped without restarting the display.",
+                "Scenario 16 connection drop",
+            )
         req_id_d = res_d.get("requestId")
-        require(req_id_d, f"missing requestId on connection-drop act: {res_d}")
+        require(req_id_d and res_d.get("state") in ("unknown", "pending"),
+                f"missing unknown/pending requestId on connection-drop act: {res_d}")
         settled = run.reconcile("a", req_id_d)
         require(settled.get("state") == "dispatched", f"expected ledger dispatched after reconnect: {settled}")
+        retry_d, retry_d_code = run.cli("a", "retry", req_id_d, failure=True)
+        require(retry_d_code == 0 and retry_d.get("state") == "dispatched",
+                f"expected idempotent dispatched on retry of same requestId: exit={retry_d_code} {retry_d}")
+        run.wait_for_event(f"{tag}-drop", lambda e: e.get("type") == "submit")
         events = run.fetch_events(f"{tag}-drop")
         submits = [e for e in events if e.get("type") == "submit"]
         require(len(submits) == 1, f"expected exactly 1 submit (no double dispatch), got {len(submits)}")
-        drop_info = {"settled": settled, "submitCount": len(submits)}
+        drop_info = {"settled": settled, "retry": retry_d, "submitCount": len(submits)}
 
     return {"displayRestart": restart_info, "connectionDrop": drop_info}
 
@@ -1170,8 +1465,26 @@ def scenario_20(run: BrowserRun, address: str, _secondary: str | None):
                 args.append(tok)
         if verb in ("back", "forward"):
             res, code = run.cli("a", verb, *args, failure=True)
+            if code != 0 and res.get("code") == "stale_view":
+                run.snapshot("a", address)
+                res, code = run.cli("a", verb, *args, failure=True)
             require(code == 0 or res.get("code") == "no_page_history",
                     f"skill command {raw_cmd!r} failed unexpectedly: {res}")
+            if code == 0 and res.get("state") == "dispatched":
+                time.sleep(0.3)
+                wait_for(
+                    lambda: run.snapshot("a", address, failure=True)[0],
+                    lambda s: s.get("state") == "committed"
+                    and not s["browser"]["view"].get("loading", False),
+                    timeout=15.0,
+                )
+        elif verb == "reload":
+            res, code = run.cli("a", verb, *args, failure=True)
+            if code != 0 and res.get("code") == "stale_view":
+                run.snapshot("a", address)
+                res, code = run.cli("a", verb, *args)
+            else:
+                require(code == 0, f"skill command {raw_cmd!r} failed unexpectedly: {res}")
         else:
             res, code = run.cli("a", verb, *args)
         executed.append({"raw": raw_cmd, "verb": verb, "state": res.get("state"), "exit": code})
@@ -1226,6 +1539,8 @@ def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=("electron", "ipad-simulator", "ipad-device"), required=True,
                         help="Target display platform for evidence and platform-specific assertions")
+    parser.add_argument("--display-os", default=sys.platform,
+                        help="Target display OS (e.g., darwin, linux) for platform-specific key chords in Scenario 5")
     parser.add_argument("--cli", type=Path, required=True, help="Path to shipped surf-ace CLI binary")
     parser.add_argument("--service", required=True, help="Fleet service WebSocket URL")
     parser.add_argument("--primary-site", required=True, help="Primary fixture HTTP origin")
