@@ -214,3 +214,30 @@ struct SurfAceFleetBlob: Codable, Equatable, Sendable {
         try fields.encodeIfPresent(name, forKey: .name)
     }
 }
+
+enum SurfAceFeatureFlags {
+    static let browserControlEnvKey = "SURF_ACE_FEATURE_BROWSER_CONTROL"
+    static let browserControlDefaultsKey = "surfAceFeatureBrowserControl"
+    static let browserControlActions: [String] = [
+        "browser.snapshot",
+        "browser.click",
+        "browser.type",
+        "browser.fill",
+        "browser.press",
+        "browser.scroll",
+        "browser.select",
+        "browser.back",
+        "browser.forward",
+        "browser.reload"
+    ]
+
+    static var browserControlEnabled: Bool {
+        if let raw = ProcessInfo.processInfo.environment[browserControlEnvKey] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmed == "1" || trimmed == "true" {
+                return true
+            }
+        }
+        return UserDefaults.standard.bool(forKey: browserControlDefaultsKey)
+    }
+}

@@ -150,7 +150,17 @@
               "native.status",
               "target.register",
               "target.apply",
-              "annotations.remove"
+              "annotations.remove",
+              "browser.snapshot",
+              "browser.click",
+              "browser.type",
+              "browser.fill",
+              "browser.press",
+              "browser.scroll",
+              "browser.select",
+              "browser.back",
+              "browser.forward",
+              "browser.reload"
             ]
           }
         },
@@ -2101,6 +2111,996 @@
       ],
       "additionalProperties": false
     },
+    "BrowserExpect": {
+      "type": "object",
+      "properties": {
+        "browserEpoch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "browserEpoch",
+        "entryId",
+        "documentId"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserRef": {
+      "type": "string",
+      "pattern": "^@e[1-9][0-9]*$"
+    },
+    "BrowserRefTarget": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/BrowserRef"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserPointTarget": {
+      "type": "object",
+      "properties": {
+        "point": {
+          "$ref": "#/$defs/Point"
+        }
+      },
+      "required": [
+        "point"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserView": {
+      "type": "object",
+      "properties": {
+        "browserEpoch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "loading": {
+          "type": "boolean"
+        },
+        "drawingMode": {
+          "type": "boolean"
+        },
+        "viewport": {
+          "$ref": "#/$defs/Viewport"
+        }
+      },
+      "required": [
+        "browserEpoch",
+        "entryId",
+        "contentRevision",
+        "documentId",
+        "url",
+        "title",
+        "loading",
+        "drawingMode",
+        "viewport"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserFrame": {
+      "type": "object",
+      "properties": {
+        "frame": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owner": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/BrowserRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "rect": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "frame",
+        "parent",
+        "owner",
+        "url",
+        "origin",
+        "rect",
+        "available"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserNode": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/BrowserRef"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "frame": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rect": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inViewport": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "level": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "states": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "focused",
+              "focusable",
+              "editable",
+              "disabled",
+              "readonly",
+              "required",
+              "invalid",
+              "checked",
+              "mixed",
+              "pressed",
+              "selected",
+              "expanded",
+              "collapsed",
+              "multiselectable",
+              "busy"
+            ]
+          }
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "selected": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "selected"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BrowserNode"
+          }
+        }
+      },
+      "required": [
+        "ref",
+        "role",
+        "name",
+        "frame",
+        "rect",
+        "inViewport",
+        "states"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserHit": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/BrowserRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "matched": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ref",
+        "matched"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserResult": {
+      "type": "object",
+      "properties": {
+        "view": {
+          "$ref": "#/$defs/BrowserView"
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BrowserFrame"
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BrowserNode"
+          }
+        },
+        "hit": {
+          "$ref": "#/$defs/BrowserHit"
+        },
+        "focused": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/BrowserHit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dispatched": {
+          "type": "object",
+          "properties": {
+            "point": {
+              "$ref": "#/$defs/Point"
+            },
+            "delta": {
+              "$ref": "#/$defs/Point"
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "blockedBy": {
+          "enum": [
+            "dialog",
+            "unresponsive"
+          ]
+        },
+        "dialog": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "alert",
+                "confirm",
+                "prompt",
+                "beforeunload"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "view"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserSnapshot": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.snapshot"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "interactive": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "interactive"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserClick": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.click"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BrowserRefTarget"
+                },
+                {
+                  "$ref": "#/$defs/BrowserPointTarget"
+                }
+              ]
+            }
+          },
+          "required": [
+            "expect",
+            "target"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserType": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.type"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BrowserRefTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "expect",
+            "target",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserFill": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.fill"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            },
+            "target": {
+              "$ref": "#/$defs/BrowserRefTarget"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "expect",
+            "target",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserPress": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.press"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BrowserRefTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "expect",
+            "target",
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserScroll": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.scroll"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BrowserRefTarget"
+                },
+                {
+                  "$ref": "#/$defs/BrowserPointTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mode": {
+              "enum": [
+                "by",
+                "into_view"
+              ]
+            },
+            "delta": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/Point"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "expect",
+            "target",
+            "mode",
+            "delta"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserSelect": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.select"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            },
+            "target": {
+              "$ref": "#/$defs/BrowserRefTarget"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "expect",
+            "target",
+            "values"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserBack": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.back"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            }
+          },
+          "required": [
+            "expect"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserForward": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.forward"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            }
+          },
+          "required": [
+            "expect"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
+    "InvokeBrowserReload": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "invoke"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "controllerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "const": "browser.reload"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/BrowserExpect"
+            }
+          },
+          "required": [
+            "expect"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "target",
+        "controllerId",
+        "requestId",
+        "action",
+        "args"
+      ],
+      "additionalProperties": false
+    },
     "Invoke": {
       "oneOf": [
         {
@@ -2156,6 +3156,36 @@
         },
         {
           "$ref": "#/$defs/InvokeAnnotationsRemove"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserSnapshot"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserClick"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserType"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserFill"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserPress"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserScroll"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserSelect"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserBack"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserForward"
+        },
+        {
+          "$ref": "#/$defs/InvokeBrowserReload"
         }
       ]
     },
@@ -2309,6 +3339,7 @@
       "enum": [
         "pending",
         "committed",
+        "dispatched",
         "loading",
         "loaded",
         "displayed",
@@ -2606,6 +3637,9 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "browser": {
+          "$ref": "#/$defs/BrowserResult"
         }
       },
       "required": [

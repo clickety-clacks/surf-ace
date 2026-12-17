@@ -1,6 +1,34 @@
+import type { Capabilities } from "./outbound-types.js";
 export type * from "./outbound-types.js";
 export { ANNOTATION_MAX_IMAGE_BYTES, ANNOTATION_MAX_RECORD_BYTES } from "./annotation.js";
+export { BROWSER_KEYS, type BrowserKeySpec } from "./browser-keys.js";
 export { canonicalJson, type CanonicalJson } from "./canonical-json.js";
+
+export const BROWSER_CONTROL_FEATURE_FLAG = "SURF_ACE_FEATURE_BROWSER_CONTROL";
+
+export const BROWSER_CONTROL_ACTIONS = [
+  "browser.snapshot",
+  "browser.click",
+  "browser.type",
+  "browser.fill",
+  "browser.press",
+  "browser.scroll",
+  "browser.select",
+  "browser.back",
+  "browser.forward",
+  "browser.reload",
+] as const satisfies readonly Capabilities["actions"][number][];
+
+function defaultEnv(): Record<string, string | undefined> {
+  return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+}
+
+export function isBrowserControlEnabled(env: Record<string, string | undefined> = defaultEnv()): boolean {
+  const raw = env[BROWSER_CONTROL_FEATURE_FLAG];
+  if (typeof raw !== "string") return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === "1" || normalized === "true";
+}
 
 /** A complete binary WebSocket message carries one transfer part. */
 export type TransferPart = {

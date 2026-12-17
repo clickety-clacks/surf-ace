@@ -18,7 +18,8 @@
       "import": "./dist/outbound.js",
       "types": "./dist/outbound.d.ts"
     },
-    "./outbound.schema.json": "./outbound.schema.json"
+    "./outbound.schema.json": "./outbound.schema.json",
+    "./browser-keys.json": "./browser-keys.json"
   },
   "devDependencies": {
     "tsx": "^4.20.5",
