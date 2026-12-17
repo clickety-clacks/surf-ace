@@ -123,6 +123,11 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
+          # Keep the macOS runner workArea stable across relaunches so Dock
+          # recent-app resizing does not change clamped capture height.
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock show-recents -bool false
+          killall Dock || true
           brew install postgresql@16
           echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
       - name: Prepare isolated Linux display and PostgreSQL tooling
