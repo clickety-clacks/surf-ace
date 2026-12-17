@@ -77,6 +77,12 @@ class Fleet:
         self.binary_observations = []
         self.capture_fault = None
         self.interrupted_closes = None
+        self.browser_epoch = "epoch-1"
+        self.browser_document = "epoch-1:1"
+        self.browser_entry = "entry-1"
+        self.browser_capture_view = False
+        self.browser_mode = "normal"
+        self.browser_actions = []
 
     def target(self):
         generation = 1 if self.owner == "first" else 2
@@ -135,6 +141,8 @@ class Fleet:
                     assert original == message["target"], message
                 else:
                     fields = {"state": "not_committed"}
+                    if self.browser_mode in {"restarted", "replay"}:
+                        fields["details"] = {"browserEpoch": self.browser_epoch}
                 await result(**fields)
                 if "png" in fields:
                     if self.capture_fault in {"wrong-entry", "pending-image", "missing-revision"}:
@@ -213,16 +221,21 @@ class Fleet:
                               topologyRevision=5, contentRevision=max(len(self.history), 1),
                               layout=self.layout(target), viewport=VIEW)
             elif action == "capture":
-                assert args == {"entryId": entry, "includeDrawings": True}
+                assert args["entryId"] == entry and isinstance(args["includeDrawings"], bool)
                 data = PNG[:24] if self.capture_fault == "truncated" else PNG
                 fields.update(state="pending" if self.capture_fault == "pending-image" else "displayed",
                               entryId="different-entry" if self.capture_fault == "wrong-entry" else entry,
                               width=2 if self.capture_fault == "geometry" else 1, height=1,
                               presentationRevision=7, viewport=VIEW, png=descriptor(data, "image/png"))
+                if self.browser_capture_view:
+                    fields["browser"] = {"view": self.browser_view()}
                 if self.capture_fault == "missing-revision":
                     fields.pop("presentationRevision")
                 self.saved[key] = (target, fields)
                 await result(state="pending")
+                continue
+            elif action.startswith("browser."):
+                await self.browser(socket, target, key, action, args, result)
                 continue
             elif action in {"open", "close", "split", "rename", "resize", "clear", "history.move"}:
                 for field, revision in {
@@ -263,6 +276,93 @@ class Fleet:
                 raise AssertionError(message)
             self.saved[key] = (target, fields)
             await result(**fields)
+
+    def browser_view(self, *, epoch=None, entry=None, document=None):
+        return {
+            "browserEpoch": epoch or self.browser_epoch,
+            "entryId": entry or self.browser_entry,
+            "contentRevision": max(len(self.history), 1),
+            "documentId": document or self.browser_document,
+            "url": "https://example.com/account",
+            "title": "Account",
+            "loading": False,
+            "drawingMode": False,
+            "viewport": {
+                "x": 0, "y": 0, "width": 960, "height": 720, "scale": 2,
+                "scrollOffset": {"x": 0, "y": 0},
+            },
+        }
+
+    async def browser(self, socket, target, key, action, args, result):
+        self.browser_actions.append((action, args))
+        if action == "browser.snapshot":
+            assert isinstance(args.get("interactive"), bool)
+            view = self.browser_view()
+            frames = [
+                {"frame": "f1", "parent": None, "owner": None, "url": view["url"],
+                 "origin": "https://example.com", "rect": {"x": 0, "y": 0, "width": 960, "height": 720},
+                 "available": True},
+                {"frame": "f2", "parent": "f1", "owner": "@e8", "url": "https://captcha.example",
+                 "origin": "https://captcha.example", "rect": {"x": 10, "y": 400, "width": 300, "height": 80},
+                 "available": True},
+            ]
+            nodes = [
+                {"ref": "@e1", "role": "heading", "name": "Sign in", "frame": "f1",
+                 "rect": {"x": 0, "y": 0, "width": 200, "height": 32}, "inViewport": True,
+                 "level": 1, "states": []},
+                {"ref": "@e4", "role": "textbox", "name": "Email", "frame": "f1",
+                 "rect": {"x": 0, "y": 40, "width": 240, "height": 30}, "inViewport": True,
+                 "value": "", "states": ["focused", "required"]},
+                {"ref": "@e7", "role": "button", "name": "Sign in", "frame": "f1",
+                 "rect": {"x": 0, "y": 80, "width": 120, "height": 36}, "inViewport": True,
+                 "states": []},
+                {"ref": "@e8", "role": "iframe", "name": "Captcha", "frame": "f1",
+                 "rect": {"x": 10, "y": 400, "width": 300, "height": 80}, "inViewport": True,
+                 "states": [], "children": [
+                     {"ref": "@e9", "role": "checkbox", "name": "I'm not a robot", "frame": "f2",
+                      "rect": {"x": 20, "y": 420, "width": 24, "height": 24}, "inViewport": True,
+                      "states": ["checked"]},
+                 ]},
+            ]
+            fields = {"state": "committed", "browser": {"view": view, "frames": frames, "nodes": nodes}}
+            self.saved[key] = (target, fields)
+            await result(**fields)
+            return
+
+        if self.browser_mode == "drop_before_save":
+            await socket.close()
+            return
+        if self.browser_mode == "stale_view":
+            newer = self.browser_view(document="epoch-1:99")
+            fields = {"state": "failed", "code": "stale_view", "message": "Page changed", "details": {"view": newer}}
+            self.saved[key] = (target, fields)
+            await result(**fields)
+            return
+        if self.browser_mode == "pending_dialog":
+            view = self.browser_view()
+            next_view = self.browser_view(document="epoch-1:2")
+            self.browser_document = "epoch-1:2"
+            pending = {
+                "state": "pending",
+                "browser": {
+                    "view": view,
+                    "blockedBy": "dialog",
+                    "dialog": {"kind": "alert", "message": "Confirm"},
+                },
+            }
+            self.saved[key] = (target, {"state": "dispatched", "browser": {"view": next_view}})
+            await result(**pending)
+            return
+
+        view = self.browser_view()
+        browser_result = {"view": view}
+        if action == "browser.click":
+            browser_result["hit"] = {"ref": args["target"].get("ref"), "role": "button", "name": "Sign in", "matched": True}
+        elif action == "browser.select":
+            browser_result["selected"] = list(args["values"])
+        fields = {"state": "dispatched", "browser": browser_result}
+        self.saved[key] = (target, fields)
+        await result(**fields)
 
     async def annotation(self, socket, request, reply):
         consumer = request["consumerId"]
@@ -332,9 +432,13 @@ async def exercise(binary, root):
         url_b = f"ws://127.0.0.1:{server_b.sockets[0].getsockname()[1]}/ws"
         state = root / "agent-a"
 
-        async def start(*args, home=state, url=url_a, cwd=root):
+        async def start(*args, home=state, url=url_a, cwd=root, env=None):
+            process_env = os.environ.copy()
+            process_env.pop("SURF_ACE_FEATURE_BROWSER_CONTROL", None)
+            if env:
+                process_env.update(env)
             return await asyncio.create_subprocess_exec(
-                binary, "--state-root", str(home), "--service", url, *args, cwd=cwd,
+                binary, "--state-root", str(home), "--service", url, *args, cwd=cwd, env=process_env,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
 
@@ -563,9 +667,176 @@ async def exercise(binary, root):
     print("CLI wire exercise passed")
 
 
+async def exercise_browser(binary, root):
+    fleet = Fleet("BROWSER")
+    async with serve(fleet.handle, "127.0.0.1", 0, max_size=None) as server:
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/ws"
+        state = root / "browser-agent"
+        flag_on = {"SURF_ACE_FEATURE_BROWSER_CONTROL": "1"}
+
+        async def call(*args, code=0, home=state, env=None):
+            process_env = os.environ.copy()
+            process_env.pop("SURF_ACE_FEATURE_BROWSER_CONTROL", None)
+            if env:
+                process_env.update(env)
+            child = await asyncio.create_subprocess_exec(
+                binary, "--state-root", str(home), "--service", url, *args, cwd=root, env=process_env,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            output, stderr = await child.communicate()
+            assert child.returncode == code, (args, output, stderr)
+            value = json.loads(output)
+            print("browser:", " ".join(args), value.get("code", value.get("state", value.get("type", value.get("command")))))
+            return value
+
+        # Flag OFF: browser commands refused, help/schema omit them, capture writes no view.
+        help_off = await call("--help")
+        names_off = {entry["name"] for entry in help_off["result"]["commands"]}
+        assert "snapshot" not in names_off and "click" not in names_off
+        assert (await call("schema", "snapshot", code=1))["code"] == "usage"
+        for cmd in (
+            ("snapshot", "1"), ("click", "1", "@e7"), ("type", "1", "hi"),
+            ("fill", "1", "@e4", "a@b.c"), ("press", "1", "Enter"),
+            ("scroll", "1", "down"), ("select", "1", "@e9", "Canada"),
+            ("back", "1"), ("forward", "1"), ("reload", "1"),
+        ):
+            assert (await call(*cmd, code=1))["code"] == "usage"
+        assert (await call("show", "1", "https://example.com/"))["state"] == "pending"
+        fleet.browser_capture_view = True
+        cap_off = await call("capture", "1", "--out", "cap-off.png")
+        assert (await call("status", cap_off["requestId"]))["state"] == "displayed"
+        assert not (state / "views").exists() or list((state / "views").iterdir()) == []
+
+        # Flag ON: help/schema expose browser commands.
+        help_on = await call("--help", env=flag_on)
+        names_on = {entry["name"] for entry in help_on["result"]["commands"]}
+        assert {"snapshot", "click", "type", "fill", "press", "scroll", "select", "back", "forward", "reload"} <= names_on
+        snap_schema = await call("schema", "snapshot", env=flag_on)
+        assert "browser" in snap_schema["result"]["command"]["resultSchema"]["properties"]
+        assert "outline" in snap_schema["result"]["command"]["resultSchema"]["properties"]
+
+        # no_view local error envelope before snapshot (no invoke sent).
+        before_count = len(fleet.browser_actions)
+        no_view = await call("click", "1", "@e7", code=1, env=flag_on)
+        assert no_view["type"] == "error" and no_view["code"] == "no_view"
+        assert len(fleet.browser_actions) == before_count
+
+        # snapshot with outline and saved view.
+        snap = await call("snapshot", "1", env=flag_on)
+        assert snap["state"] == "committed"
+        assert snap["outline"] == "\n".join([
+            '- heading "Sign in" [@e1] level=1',
+            '- textbox "Email" [@e4] value="" (focused, required)',
+            '- button "Sign in" [@e7]',
+            '- iframe "Captcha" [@e8] frame=f2 https://captcha.example',
+            '  - checkbox "I\'m not a robot" [@e9] (checked)',
+        ])
+        snap_i = await call("snapshot", "1", "--interactive", env=flag_on)
+        assert snap_i["state"] == "committed"
+        assert fleet.browser_actions[-1] == ("browser.snapshot", {"interactive": True})
+
+        expected_expect = {
+            "browserEpoch": "epoch-1",
+            "entryId": "entry-1",
+            "documentId": "epoch-1:1",
+        }
+
+        # click ref (with @e7 and e7 normalization) and click coordinates.
+        assert (await call("click", "1", "@e7", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.click", {"expect": expected_expect, "target": {"ref": "@e7"}})
+        assert (await call("click", "1", "e7", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.click", {"expect": expected_expect, "target": {"ref": "@e7"}})
+        assert (await call("click", "1", "420,310.5", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.click", {"expect": expected_expect, "target": {"point": {"x": 420.0, "y": 310.5}}})
+
+        # fill, type (with ref, without ref, and text looking like a ref), press (valid & invalid).
+        assert (await call("fill", "1", "@e4", "ada@example.com", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.fill", {"expect": expected_expect, "target": {"ref": "@e4"}, "text": "ada@example.com"})
+        assert (await call("type", "1", "@e4", "hello", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.type", {"expect": expected_expect, "target": {"ref": "@e4"}, "text": "hello"})
+        assert (await call("type", "1", "e1", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.type", {"expect": expected_expect, "target": None, "text": "e1"})
+        assert (await call("press", "1", "Enter", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.press", {"expect": expected_expect, "target": None, "key": "Enter"})
+        assert (await call("press", "1", "Shift+Tab", "e4", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.press", {"expect": expected_expect, "target": {"ref": "@e4"}, "key": "Shift+Tab"})
+        assert (await call("press", "1", "é", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.press", {"expect": expected_expect, "target": None, "key": "é"})
+        assert (await call("press", "1", "Ctrl+a", code=1, env=flag_on))["code"] == "invalid_key"
+
+        # scroll (default 80% height/width, explicit points with ref/--at, and --into-view).
+        assert (await call("scroll", "1", "down", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.scroll", {"expect": expected_expect, "target": None, "mode": "by", "delta": {"x": 0.0, "y": 576.0}})
+        assert (await call("scroll", "1", "left", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.scroll", {"expect": expected_expect, "target": None, "mode": "by", "delta": {"x": -768.0, "y": 0.0}})
+        assert (await call("scroll", "1", "up", "120", "@e4", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.scroll", {"expect": expected_expect, "target": {"ref": "@e4"}, "mode": "by", "delta": {"x": 0.0, "y": -120.0}})
+        assert (await call("scroll", "1", "right", "80", "--at", "100,200", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.scroll", {"expect": expected_expect, "target": {"point": {"x": 100.0, "y": 200.0}}, "mode": "by", "delta": {"x": 80.0, "y": 0.0}})
+        assert (await call("scroll", "1", "@e7", "--into-view", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.scroll", {"expect": expected_expect, "target": {"ref": "@e7"}, "mode": "into_view", "delta": None})
+
+        # select, back, forward, reload.
+        assert (await call("select", "1", "@e9", "Canada", "Mexico", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.select", {"expect": expected_expect, "target": {"ref": "@e9"}, "values": ["Canada", "Mexico"]})
+        for nav, action_name in (("back", "browser.back"), ("forward", "browser.forward"), ("reload", "browser.reload")):
+            assert (await call(nav, "1", env=flag_on))["state"] == "dispatched"
+            assert fleet.browser_actions[-1] == (action_name, {"expect": expected_expect})
+
+        # stale_view must NOT advance saved view.
+        fleet.browser_mode = "stale_view"
+        stale = await call("click", "1", "@e7", code=1, env=flag_on)
+        assert stale["state"] == "failed" and stale["code"] == "stale_view"
+        fleet.browser_mode = "normal"
+        assert (await call("click", "1", "@e7", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1][1]["expect"] == expected_expect
+
+        # capture with browser.view enables coordinate click without prior snapshot.
+        cap_state = root / "capture-only-agent"
+        cap_req = await call("capture", "1", "--out", "cap-on.png", home=cap_state, env=flag_on)
+        assert (await call("status", cap_req["requestId"], home=cap_state, env=flag_on))["state"] == "displayed"
+        assert (await call("click", "1", "420,310", home=cap_state, env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1] == ("browser.click", {"expect": expected_expect, "target": {"point": {"x": 420.0, "y": 310.0}}})
+
+        # pending dialog + status -> dispatched (updates saved view to epoch-1:2).
+        fleet.browser_mode = "pending_dialog"
+        pend = await call("click", "1", "@e7", env=flag_on)
+        assert pend["state"] == "pending" and pend["browser"]["blockedBy"] == "dialog"
+        fleet.browser_mode = "normal"
+        done = await call("status", pend["requestId"], env=flag_on)
+        assert done["state"] == "dispatched" and done["browser"]["view"]["documentId"] == "epoch-1:2"
+        assert (await call("click", "1", "@e7", env=flag_on))["state"] == "dispatched"
+        assert fleet.browser_actions[-1][1]["expect"]["documentId"] == "epoch-1:2"
+
+        # status -> not_committed with different browserEpoch => unknown/display_restarted, retry refuses replay.
+        fleet.browser_mode = "drop_before_save"
+        lost = await call("click", "1", "@e7", code=1, env=flag_on)
+        assert lost["state"] == "unknown"
+        fleet.browser_epoch = "epoch-2"
+        fleet.browser_mode = "restarted"
+        restarted = await call("status", lost["requestId"], code=1, env=flag_on)
+        assert restarted["state"] == "unknown" and restarted["code"] == "display_restarted"
+        invokes_before = len(fleet.browser_actions)
+        no_replay = await call("retry", lost["requestId"], code=1, env=flag_on)
+        assert no_replay["state"] == "unknown" and no_replay["code"] == "display_restarted"
+        assert len(fleet.browser_actions) == invokes_before
+
+        # retry replays on matching browserEpoch.
+        fleet.browser_epoch = "epoch-1"
+        fleet.browser_mode = "replay"
+        not_comm = await call("status", lost["requestId"], code=1, env=flag_on)
+        assert not_comm["state"] == "not_committed"
+        fleet.browser_mode = "normal"
+        replayed = await call("retry", lost["requestId"], env=flag_on)
+        assert replayed["state"] == "dispatched" and replayed["requestId"] == lost["requestId"]
+        assert len(fleet.browser_actions) == invokes_before + 1
+    print("CLI browser control exercise passed")
+
+
 async def main():
     with tempfile.TemporaryDirectory() as work:
         await asyncio.wait_for(exercise(str(Path(sys.argv[1]).resolve()), Path(work)), timeout=30)
+        await asyncio.wait_for(exercise_browser(str(Path(sys.argv[1]).resolve()), Path(work)), timeout=30)
 
 
 if __name__ == "__main__":

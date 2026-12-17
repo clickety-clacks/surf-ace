@@ -21,11 +21,9 @@ use uuid::Uuid;
 
 const SERVICE_TYPE: &str = "_surf-ace-fleet._tcp.local.";
 pub const PART_SIZE: usize = 64 * 1024;
-#[allow(dead_code)]
 pub const BROWSER_CONTROL_FEATURE_FLAG: &str = "SURF_ACE_FEATURE_BROWSER_CONTROL";
 pub type Result<T> = std::result::Result<T, Value>;
 
-#[allow(dead_code)]
 pub fn browser_control_enabled() -> bool {
     match env::var(BROWSER_CONTROL_FEATURE_FLAG) {
         Ok(value) => {

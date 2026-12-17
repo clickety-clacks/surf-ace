@@ -1,4 +1,4 @@
-use crate::wire::{failure, Result};
+use crate::wire::{browser_control_enabled, failure, Result};
 use serde_json::{json, Value};
 
 const COMMANDS: &[(&str, &str, &str)] = &[
@@ -30,11 +30,30 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("annotations remove", "annotations remove ADDRESS FRAME_ID STROKE_ID...", "Remove local overlay strokes"),
 ];
 
+const BROWSER_COMMANDS: &[(&str, &str, &str)] = &[
+    ("snapshot", "snapshot ADDRESS [--interactive]", "Inspect the pane's current web page and return element refs"),
+    ("click", "click ADDRESS (@REF | X,Y)", "Click an element by ref or viewport point"),
+    ("type", "type ADDRESS [@REF] TEXT", "Type text key by key into a ref or the focused element"),
+    ("fill", "fill ADDRESS @REF TEXT", "Replace an editable element's value"),
+    ("press", "press ADDRESS KEY [@REF]", "Press a key or modifier combination"),
+    ("scroll", "scroll ADDRESS (up|down|left|right [POINTS] [@REF | --at X,Y] | @REF --into-view)", "Scroll the page, an element's scroller, or bring a ref into view"),
+    ("select", "select ADDRESS @REF VALUE...", "Select option values or labels in a <select> element"),
+    ("back", "back ADDRESS", "Navigate back in the page's session history"),
+    ("forward", "forward ADDRESS", "Navigate forward in the page's session history"),
+    ("reload", "reload ADDRESS", "Reload the current page"),
+];
+
 pub fn document(words: &[String]) -> Result<Value> {
     let kind = words.first().map(String::as_str).unwrap_or("help");
     let target = words.get(1..).unwrap_or(&[]).join(" ");
+    let extra = if browser_control_enabled() {
+        BROWSER_COMMANDS
+    } else {
+        &[]
+    };
     let mut commands = COMMANDS
         .iter()
+        .chain(extra.iter())
         .filter(|(name, _, _)| {
             target.is_empty()
                 || target == *name
@@ -64,10 +83,53 @@ pub fn document(words: &[String]) -> Result<Value> {
             description["inputSchema"] = json!({
                 "type":"array","items":{"type":"string"},"description":description["usage"],
             });
-            description["resultSchema"] = json!({
-                "type":"object","required":["v","type"],
-                "properties":{"v":{"const":1},"type":{"type":"string"}},
-            });
+            let is_snapshot = description["name"] == "snapshot";
+            description["resultSchema"] = if is_snapshot {
+                json!({
+                    "type": "object",
+                    "required": ["v", "type", "state", "browser"],
+                    "properties": {
+                        "v": {"const": 1},
+                        "type": {"const": "result"},
+                        "state": {"type": "string"},
+                        "controllerId": {"type": "string"},
+                        "requestId": {"type": "string"},
+                        "outline": {"type": "string"},
+                        "browser": {
+                            "type": "object",
+                            "required": ["view", "frames", "nodes"],
+                            "properties": {
+                                "view": {
+                                    "type": "object",
+                                    "required": [
+                                        "browserEpoch", "entryId", "contentRevision", "documentId",
+                                        "url", "title", "loading", "drawingMode", "viewport"
+                                    ]
+                                },
+                                "frames": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["frame", "parent", "owner", "url", "origin", "rect", "available"]
+                                    }
+                                },
+                                "nodes": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["ref", "role", "name", "frame", "rect", "inViewport", "states"]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+            } else {
+                json!({
+                    "type":"object","required":["v","type"],
+                    "properties":{"v":{"const":1},"type":{"type":"string"}},
+                })
+            };
         }
         return Ok(
             json!({"ok":true,"command":kind,"result":{"global":global,"command":description}}),
