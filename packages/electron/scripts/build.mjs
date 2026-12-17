@@ -47,7 +47,7 @@ for (const file of ["Rajdhani-Regular.ttf", "Rajdhani-Bold.ttf", "OFL-Rajdhani.t
   await cp(join(source, "renderer", "fonts", file), join(resources, "fonts", file));
 }
 
-const retainedTests = ["markdown-rendering.test.ts", "window-placement.test.ts"];
+const retainedTests = ["markdown-rendering.test.ts", "window-placement.test.ts", "browser-control.test.ts"];
 const tests = [];
 for (const file of retainedTests) {
   const path = join(root, "test", file);

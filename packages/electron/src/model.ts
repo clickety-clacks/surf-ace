@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Layout, PaneKey, SavedAssignment, Target, Viewport, WindowAssignment, PaneAssignment } from "@surf-ace/protocol/outbound";
+import type { BrowserView, Layout, PaneKey, SavedAssignment, Target, Viewport, WindowAssignment, PaneAssignment } from "@surf-ace/protocol/outbound";
 import type { BlobInfo } from "./transfers.js";
 import type { NativeTarget } from "./appliance-host.js";
 import { emptyAnnotationOutbox, finalizeWindow, reparentUnsubmittedAnnotations, type AnnotationOutboxState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
@@ -59,6 +59,7 @@ export type CaptureReservation = {
   windowBounds: { x: number; y: number; width: number; height: number };
   viewport: Viewport;
   drawingId?: string;
+  documentId?: string;
 };
 export type Receipt = {
   controllerId: string;
@@ -75,7 +76,15 @@ export type Receipt = {
   captureReservation?: CaptureReservation;
   nativeIntent?: import("./appliance-host.js").NativeIntent;
   nativeClose?: import("./fleet.js").Command;
-  capture?: { asset: string; width: number; height: number; viewport: Viewport; blob: BlobInfo; composition?: import("@surf-ace/protocol/outbound").Composition };
+  capture?: {
+    asset: string;
+    width: number;
+    height: number;
+    viewport: Viewport;
+    blob: BlobInfo;
+    composition?: import("@surf-ace/protocol/outbound").Composition;
+    browser?: { view: BrowserView };
+  };
   fields?: Record<string, unknown>;
   code?: string;
   stage?: "save" | "launch" | "load" | "paint" | "capture";

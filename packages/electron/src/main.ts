@@ -1,4 +1,4 @@
-import { app, dialog, Menu, powerMonitor, protocol } from "electron";
+import { app, dialog, Menu, powerMonitor, protocol, type WebContents } from "electron";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { appendFile, readFile, unlink } from "node:fs/promises";
@@ -10,12 +10,35 @@ import {
   panes, resolve, sameTarget, split, windowViewId,
 } from "./model.js";
 import type { BlobDescriptor } from "./transfers.js";
-import type { Capabilities, NativeSpec, RestoreReason } from "@surf-ace/protocol/outbound";
+import {
+  isBrowserControlEnabled,
+  type BrowserExpect,
+  type BrowserPointTarget,
+  type BrowserRefTarget,
+  type Capabilities,
+  type NativeSpec,
+  type Point,
+  type RestoreReason,
+} from "@surf-ace/protocol/outbound";
 import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeTarget } from "./appliance-host.js";
 import { NativeDetachRefused } from "./appliance/index.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
-import { type LocalEdit, Views } from "./views.js";
+import { isWebViewEntry, type LocalEdit, Views } from "./views.js";
+import {
+  BrowserActionError,
+  BrowserLedger,
+  BrowserRefSpaceManager,
+  PaneCdpAdapter,
+  PerPaneBrowserQueue,
+  isBrowserAction,
+  paneAssignmentKeyOf,
+  parsePressKey,
+  resolveAvailableActions,
+  type BrowserBlockedState,
+  type BrowserPaneRuntime,
+  type ViewProvider,
+} from "./browser-control.js";
 
 declare const SURF_ACE_COMMIT: string;
 const profile = app.commandLine.getSwitchValue("user-data-dir");
@@ -38,6 +61,10 @@ let annotations: AnnotationDelivery;
 let appliance: ReturnType<typeof configuredAppliance>;
 const inFlight = new Map<string, { target: Target; fingerprint: string }>();
 const windowQueues = new Map<string, Promise<void>>();
+const browserLedger = new BrowserLedger();
+const browserRefSpaces = new BrowserRefSpaceManager();
+const browserRuntimes = new Map<string, BrowserPaneRuntime>();
+const adapterByWebContents = new WeakMap<WebContents, { paneRef: string; adapter: PaneCdpAdapter }>();
 
 type Fields = Record<string, unknown>;
 
@@ -218,9 +245,111 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
 }
 
 function refresh() {
+  pruneBrowserState(store.state);
   views.redraw();
   fleet.changed();
   annotations.wake();
+}
+
+function paneAssignmentKeyForPaneRef(state: State, paneRef: string): string | undefined {
+  if (!state.binding) return undefined;
+  for (const win of state.names) {
+    const pane = win.panes.find((candidate) => candidate.ref === paneRef);
+    if (pane) {
+      return paneAssignmentKeyOf({
+        fleetId: state.binding.fleetId,
+        installationId: state.binding.installationId,
+        windowId: win.windowId,
+        windowGeneration: win.windowGeneration,
+        paneId: pane.paneId,
+        paneGeneration: pane.paneGeneration,
+      });
+    }
+  }
+  return undefined;
+}
+
+function pruneBrowserState(state: State) {
+  if (!isBrowserControlEnabled()) return;
+  const activePaneMap = new Map<string, Pane>();
+  for (const window of state.windows) {
+    for (const pane of panes(window.tree)) activePaneMap.set(pane.ref, pane);
+  }
+  const liveAssignments = new Set<string>();
+  if (state.binding) {
+    for (const win of state.names) {
+      for (const paneName of win.panes) {
+        const livePane = activePaneMap.get(paneName.ref);
+        if (!livePane) continue;
+        const assignmentKey = paneAssignmentKeyOf({
+          fleetId: state.binding.fleetId,
+          installationId: state.binding.installationId,
+          windowId: win.windowId,
+          windowGeneration: win.windowGeneration,
+          paneId: paneName.paneId,
+          paneGeneration: paneName.paneGeneration,
+        });
+        liveAssignments.add(assignmentKey);
+        browserRefSpaces.discardOtherEntries(assignmentKey, current(livePane)?.entryId);
+      }
+    }
+  }
+  browserLedger.pruneAssignments(liveAssignments);
+  browserRefSpaces.pruneAssignments(liveAssignments);
+  for (const [paneRef, runtime] of browserRuntimes) {
+    if (!activePaneMap.has(paneRef)) {
+      runtime.adapter?.discard();
+      runtime.queue.dispose();
+      browserRuntimes.delete(paneRef);
+    }
+  }
+}
+
+function getBrowserRuntime(paneRef: string): BrowserPaneRuntime {
+  let runtime = browserRuntimes.get(paneRef);
+  if (!runtime) {
+    runtime = { queue: new PerPaneBrowserQueue() };
+    browserRuntimes.set(paneRef, runtime);
+  }
+  return runtime;
+}
+
+function getOrCreateCdpAdapter(paneRef: string, contents: WebContents, initialUnresponsive: boolean): PaneCdpAdapter {
+  const runtime = getBrowserRuntime(paneRef);
+  if (runtime.adapter && !runtime.adapter.isDiscarded && runtime.webContents === contents) {
+    runtime.adapter.setUnresponsive(initialUnresponsive);
+    return runtime.adapter;
+  }
+  if (runtime.adapter) runtime.adapter.discard();
+  const adapter = new PaneCdpAdapter(
+    contents,
+    {
+      onBlockedChange: (blocked?: BrowserBlockedState) => {
+        runtime.queue.setBlocked(blocked);
+      },
+      onFrameDocumentReplaced: (frameId: string, newLoaderId?: string) => {
+        const assignmentKey = paneAssignmentKeyForPaneRef(store.state, paneRef);
+        if (!assignmentKey) return;
+        const liveWindow = store.state.windows.find((w) => panes(w.tree).some((p) => p.ref === paneRef));
+        const livePane = liveWindow && panes(liveWindow.tree).find((p) => p.ref === paneRef);
+        const entryId = livePane && current(livePane)?.entryId;
+        if (!entryId) return;
+        browserRefSpaces.get(assignmentKey, entryId)?.replaceFrameDocument(frameId, newLoaderId);
+      },
+      onDiscarded: () => {
+        if (runtime.adapter === adapter) {
+          runtime.adapter = undefined;
+          runtime.webContents = undefined;
+        }
+      },
+    },
+    initialUnresponsive,
+  );
+  runtime.adapter = adapter;
+  runtime.webContents = contents;
+  adapterByWebContents.set(contents, { paneRef, adapter });
+  runtime.queue.setBlocked(adapter.blockedState);
+  return adapter;
 }
 
 function finishClosedWork(state: State) {
@@ -391,9 +520,9 @@ function wireReceipt(message: Command, receipt: Receipt, media: MediaLane, reque
     const fallback = matching ? "pending" : "unavailable";
     return { ...result, ...fields, nativeHost: observed?.nativeHost ?? fallback, overlayRegions: observed?.overlayRegions ?? fallback };
   }
-  const { width, height, viewport, composition } = capture;
+  const { width, height, viewport, composition, browser } = capture;
   const png = media.offer(store.assetPath(capture.asset), capture.blob);
-  return { ...result, ...fields, png, width, height, viewport, composition };
+  return { ...result, ...fields, png, width, height, viewport, composition, ...(browser ? { browser } : {}) };
 }
 
 function contentFields(pane: Pane) {
@@ -436,6 +565,10 @@ async function command(message: Command, media: MediaLane) {
     if (reply.state === "pending") resumeNativeClose(key, existing);
     return reply;
   }
+  if (isBrowserControlEnabled()) {
+    const ledgerHit = browserLedger.lookup(key, message.target, signature);
+    if (ledgerHit) return ledgerHit.conflict ? conflict(message) : ledgerHit.result;
+  }
   const pending = () => {
     const active = inFlight.get(key);
     if (!active) return;
@@ -448,12 +581,24 @@ async function command(message: Command, media: MediaLane) {
   if (message.type === "status") {
     return store.order(() => {
       const receipt = store.state.receipts[key];
-      return receipt ? wireReceipt(message, receipt, media) : pending() ?? resultFor(message, "not_committed");
+      if (receipt) return wireReceipt(message, receipt, media);
+      if (isBrowserControlEnabled()) {
+        const ledgerHit = browserLedger.lookup(key, message.target);
+        if (ledgerHit) return ledgerHit.conflict ? conflict(message) : ledgerHit.result;
+      }
+      const activePending = pending();
+      if (activePending) return activePending;
+      return isBrowserControlEnabled()
+        ? resultFor(message, "not_committed", { details: { browserEpoch: views.browserEpoch } })
+        : resultFor(message, "not_committed");
     });
   }
 
   if (!availableActions().some((action) => action === message.action)) {
     return resultFor(message, "failed", { code: "unsupported_action", message: "This display does not support the requested action" });
+  }
+  if (isBrowserControlEnabled() && isBrowserAction(message.action)) {
+    return invokeBrowserCommand(message, key, signature!);
   }
   if (["inspect", "history", "read"].includes(message.action)) return inspect(message);
   if (message.action === "native.list" || message.action === "native.status") return readNative(message);
@@ -522,7 +667,478 @@ function resumeNativeClose(key: string, receipt: Receipt) {
 }
 
 function availableActions(): Capabilities["actions"] {
-  return appliance.bridge ? [...actions, "native.list", "native.launch", "native.status", "target.register", "target.apply"] : actions;
+  return resolveAvailableActions(actions, Boolean(appliance.bridge));
+}
+
+function parseBrowserExpect(value: unknown): BrowserExpect | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const obj = value as Record<string, unknown>;
+  if (
+    typeof obj.browserEpoch !== "string" || !obj.browserEpoch ||
+    typeof obj.entryId !== "string" || !obj.entryId ||
+    typeof obj.documentId !== "string" || !obj.documentId
+  ) return undefined;
+  return { browserEpoch: obj.browserEpoch, entryId: obj.entryId, documentId: obj.documentId };
+}
+
+function parseRefTarget(value: unknown): BrowserRefTarget | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.ref !== "string" || !obj.ref) return undefined;
+  return { ref: obj.ref };
+}
+
+function parsePointTarget(value: unknown): BrowserPointTarget | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const obj = value as Record<string, unknown>;
+  const pt = obj.point as Record<string, unknown> | undefined;
+  if (!pt || typeof pt !== "object" || typeof pt.x !== "number" || typeof pt.y !== "number") return undefined;
+  return { point: { x: pt.x, y: pt.y } };
+}
+
+function parsePoint(value: unknown): Point | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const pt = value as Record<string, unknown>;
+  if (typeof pt.x !== "number" || typeof pt.y !== "number") return undefined;
+  return { x: pt.x, y: pt.y };
+}
+
+function browserErrorReply(message: Command, error: unknown, fallbackView?: unknown) {
+  if (error instanceof BrowserActionError) {
+    return resultFor(message, "failed", {
+      code: error.code,
+      message: error.message,
+      ...(error.details ? { details: error.details } : {}),
+    });
+  }
+  return resultFor(message, "failed", {
+    code: "browser_unavailable",
+    message: error instanceof Error ? error.message : String(error),
+    ...(fallbackView ? { details: { view: fallbackView } } : {}),
+  });
+}
+
+function makeViewProvider(target: Target): ViewProvider {
+  return {
+    currentView: () => {
+      const found = resolve(store.state, target);
+      if (!found) return undefined;
+      const entry = current(found.pane);
+      if (!entry || !isWebViewEntry(entry)) return undefined;
+      return views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
+    },
+    currentDocumentId: () => {
+      const found = resolve(store.state, target);
+      if (!found) return undefined;
+      const entry = current(found.pane);
+      if (!entry || !isWebViewEntry(entry)) return undefined;
+      return views.webContentsFor(found.pane.ref, entry.entryId)?.documentId;
+    },
+    updateScrollOffset: (offset: Point) => {
+      const found = resolve(store.state, target);
+      if (!found) return;
+      const entry = current(found.pane);
+      if (!entry) return;
+      views.updateScrollOffset(found.pane.ref, entry.entryId, offset);
+    },
+  };
+}
+
+function currentBlockedState(paneRef: string, entryId: string): BrowserBlockedState | undefined {
+  const runtime = browserRuntimes.get(paneRef);
+  const info = views.webContentsFor(paneRef, entryId);
+  if (info?.unresponsive && runtime && !runtime.queue.blockedState) {
+    runtime.queue.setBlocked({ blockedBy: "unresponsive" });
+  }
+  if (runtime?.queue.blockedState) return runtime.queue.blockedState;
+  if (info?.unresponsive) return { blockedBy: "unresponsive" };
+  return undefined;
+}
+
+async function invokeBrowserCommand(message: Command, key: string, signature: string): Promise<Record<string, unknown>> {
+  const windowRef = resolve(store.state, message.target)?.window.ref ?? message.target.windowId;
+  const paneAssignmentKey = paneAssignmentKeyOf(message.target);
+
+  if (message.action === "browser.snapshot") {
+    const interactive = message.args.interactive === true;
+    const seam = await windowEdit(windowRef, async () => {
+      const found = resolve(store.state, message.target);
+      if (!found) {
+        return { error: resultFor(message, "failed", { code: "stale_target", message: "The resolved assignment is no longer live" }) };
+      }
+      const entry = current(found.pane);
+      if (!entry || !isWebViewEntry(entry)) {
+        return {
+          error: resultFor(message, "failed", {
+            code: "unsupported_content",
+            message: "Browser control requires a web-view content entry",
+            details: { kind: entry?.kind ?? "empty" },
+          }),
+        };
+      }
+      let view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
+      if (!view) {
+        await views.present();
+        view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
+      }
+      if (!view) {
+        return {
+          error: resultFor(message, "failed", {
+            code: "browser_unavailable",
+            message: "The pane browser process is unavailable",
+          }),
+        };
+      }
+      const blocked = currentBlockedState(found.pane.ref, entry.entryId);
+      if (blocked) {
+        return {
+          error: resultFor(message, "failed", {
+            code: "page_blocked",
+            message: blocked.blockedBy === "dialog" ? "The page is blocked by a JavaScript dialog" : "The page renderer is unresponsive",
+            details: {
+              blockedBy: blocked.blockedBy,
+              ...(blocked.dialog ? { dialog: blocked.dialog } : {}),
+              view,
+            },
+          }),
+        };
+      }
+      return {
+        paneRef: found.pane.ref,
+        entryId: entry.entryId,
+        documentId: view.documentId,
+      };
+    });
+
+    if ("error" in seam && seam.error) return seam.error;
+
+    const runtime = getBrowserRuntime(seam.paneRef);
+    const viewProvider = makeViewProvider(message.target);
+
+    return runtime.queue.enqueueSnapshot({
+      onBlockedReply: (blocked) => {
+        const view = viewProvider.currentView();
+        return resultFor(message, "failed", {
+          code: "page_blocked",
+          message: blocked.blockedBy === "dialog" ? "The page is blocked by a JavaScript dialog" : "The page renderer is unresponsive",
+          details: {
+            blockedBy: blocked.blockedBy,
+            ...(blocked.dialog ? { dialog: blocked.dialog } : {}),
+            ...(view ? { view } : {}),
+          },
+        });
+      },
+      run: async () => {
+        const found = resolve(store.state, message.target);
+        if (!found) {
+          return resultFor(message, "failed", { code: "stale_target", message: "The resolved assignment is no longer live" });
+        }
+        const entry = current(found.pane);
+        if (!entry || !isWebViewEntry(entry)) {
+          return resultFor(message, "failed", {
+            code: "unsupported_content",
+            message: "Browser control requires a web-view content entry",
+            details: { kind: entry?.kind ?? "empty" },
+          });
+        }
+        const wcInfo = views.webContentsFor(found.pane.ref, entry.entryId);
+        const view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
+        if (!wcInfo || !view) {
+          return resultFor(message, "failed", { code: "browser_unavailable", message: "The pane browser process is unavailable" });
+        }
+        if (entry.entryId !== seam.entryId || view.documentId !== seam.documentId) {
+          return resultFor(message, "failed", {
+            code: "stale_view",
+            message: "The page view changed before snapshot collection",
+            details: { view },
+          });
+        }
+        const adapter = getOrCreateCdpAdapter(found.pane.ref, wcInfo.contents, wcInfo.unresponsive);
+        const refSpace = browserRefSpaces.getOrCreate(paneAssignmentKey, entry.entryId);
+        try {
+          const browser = await adapter.snapshot(refSpace, interactive, viewProvider, seam.entryId, seam.documentId);
+          return {
+            controllerId: message.controllerId,
+            requestId: message.requestId,
+            state: "committed",
+            browser,
+          };
+        } catch (error) {
+          return browserErrorReply(message, error, viewProvider.currentView());
+        }
+      },
+    });
+  }
+
+  // Browser acts: check display-side state ONLY on windowEdit, insert pending ledger entry synchronously,
+  // enqueue onto per-pane browser queue, and release windowEdit immediately without awaiting CDP/renderer!
+  const seamResult = await windowEdit(windowRef, async (): Promise<
+    { immediate: Record<string, unknown> } | { responsePromise: Promise<Record<string, unknown>> }
+  > => {
+    const existingLedger = browserLedger.lookup(key, message.target, signature);
+    if (existingLedger) {
+      return { immediate: existingLedger.conflict ? conflict(message) : existingLedger.result };
+    }
+
+    const found = resolve(store.state, message.target);
+    if (!found) {
+      return { immediate: resultFor(message, "failed", { code: "stale_target", message: "The resolved assignment is no longer live" }) };
+    }
+
+    const recordImmediateFailure = (failed: Record<string, unknown>) => {
+      browserLedger.set(key, {
+        target: message.target,
+        paneAssignmentKey,
+        fingerprint: signature,
+        result: failed,
+      });
+      return { immediate: failed };
+    };
+
+    const entry = current(found.pane);
+    if (!entry || !isWebViewEntry(entry)) {
+      return recordImmediateFailure(resultFor(message, "failed", {
+        code: "unsupported_content",
+        message: "Browser control requires a web-view content entry",
+        details: { kind: entry?.kind ?? "empty" },
+      }));
+    }
+
+    let view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
+    if (!view) {
+      await views.present();
+      view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
+    }
+    if (!view) {
+      return recordImmediateFailure(resultFor(message, "failed", {
+        code: "browser_unavailable",
+        message: "The pane browser process is unavailable",
+      }));
+    }
+
+    if (view.drawingMode) {
+      return recordImmediateFailure(resultFor(message, "failed", {
+        code: "drawing_mode",
+        message: "Browser acts are refused while the pane is in drawing mode",
+        details: { view },
+      }));
+    }
+
+    const expect = parseBrowserExpect(message.args.expect);
+    if (!expect) {
+      return recordImmediateFailure(resultFor(message, "failed", {
+        code: "invalid_arguments",
+        message: "Browser acts require an expect object with browserEpoch, entryId, and documentId",
+      }));
+    }
+
+    if (
+      expect.browserEpoch !== view.browserEpoch ||
+      expect.entryId !== view.entryId ||
+      expect.documentId !== view.documentId
+    ) {
+      return recordImmediateFailure(resultFor(message, "failed", {
+        code: "stale_view",
+        message: "The page view has changed since the last observation",
+        details: { view },
+      }));
+    }
+
+    // Validate static action arguments before accepting onto the per-pane queue.
+    if (message.action === "browser.press") {
+      try {
+        parsePressKey(String(message.args.key ?? ""));
+      } catch (error) {
+        return recordImmediateFailure(browserErrorReply(message, error));
+      }
+    }
+
+    const runtime = getBrowserRuntime(found.pane.ref);
+    const blocked = currentBlockedState(found.pane.ref, entry.entryId);
+    const pendingResult: Record<string, unknown> = {
+      controllerId: message.controllerId,
+      requestId: message.requestId,
+      state: "pending",
+      browser: blocked
+        ? { view, blockedBy: blocked.blockedBy, ...(blocked.dialog ? { dialog: blocked.dialog } : {}) }
+        : { view },
+    };
+
+    browserLedger.set(key, {
+      target: message.target,
+      paneAssignmentKey,
+      fingerprint: signature,
+      result: pendingResult,
+    });
+
+    const viewProvider = makeViewProvider(message.target);
+    const paneRef = found.pane.ref;
+
+    const responsePromise = runtime.queue.enqueueAct({
+      onBlockedReply: (activeBlock) => {
+        const latestView = viewProvider.currentView() ?? view;
+        const blockedReply: Record<string, unknown> = {
+          controllerId: message.controllerId,
+          requestId: message.requestId,
+          state: "pending",
+          browser: {
+            view: latestView,
+            blockedBy: activeBlock.blockedBy,
+            ...(activeBlock.dialog ? { dialog: activeBlock.dialog } : {}),
+          },
+        };
+        browserLedger.updateResult(key, blockedReply);
+        return blockedReply;
+      },
+      run: async () => {
+        const finish = (finalResult: Record<string, unknown>) => {
+          browserLedger.updateResult(key, finalResult);
+          return finalResult;
+        };
+
+        // Re-check display-side state when the act reaches the head of the per-pane queue (e.g. after unblock).
+        const live = resolve(store.state, message.target);
+        if (!live) {
+          return finish(resultFor(message, "failed", {
+            code: "stale_target",
+            message: "The resolved assignment is no longer live",
+          }));
+        }
+        const liveEntry = current(live.pane);
+        if (!liveEntry || !isWebViewEntry(liveEntry)) {
+          return finish(resultFor(message, "failed", {
+            code: "unsupported_content",
+            message: "Browser control requires a web-view content entry",
+            details: { kind: liveEntry?.kind ?? "empty" },
+          }));
+        }
+        const liveView = views.viewFor(live.pane.ref, liveEntry, live.pane.contentRevision);
+        const wcInfo = views.webContentsFor(live.pane.ref, liveEntry.entryId);
+        if (!liveView || !wcInfo) {
+          return finish(resultFor(message, "failed", {
+            code: "browser_unavailable",
+            message: "The pane browser process is unavailable",
+          }));
+        }
+        if (liveView.drawingMode) {
+          return finish(resultFor(message, "failed", {
+            code: "drawing_mode",
+            message: "Browser acts are refused while the pane is in drawing mode",
+            details: { view: liveView },
+          }));
+        }
+        if (
+          expect.browserEpoch !== liveView.browserEpoch ||
+          expect.entryId !== liveView.entryId ||
+          expect.documentId !== liveView.documentId
+        ) {
+          return finish(resultFor(message, "failed", {
+            code: "stale_view",
+            message: "The page view has changed since the last observation",
+            details: { view: liveView },
+          }));
+        }
+
+        const adapter = getOrCreateCdpAdapter(paneRef, wcInfo.contents, wcInfo.unresponsive);
+        const refSpace = browserRefSpaces.getOrCreate(paneAssignmentKey, liveEntry.entryId);
+
+        try {
+          let browserResult;
+          switch (message.action) {
+            case "browser.click": {
+              const target = parseRefTarget(message.args.target) ?? parsePointTarget(message.args.target);
+              if (!target) throw new BrowserActionError("invalid_arguments", "click requires a ref or point target");
+              browserResult = await adapter.click(refSpace, target, viewProvider, expect);
+              break;
+            }
+            case "browser.type": {
+              const target = message.args.target === null ? null : parseRefTarget(message.args.target);
+              if (target === undefined) {
+                throw new BrowserActionError("invalid_arguments", "type requires a ref target or null");
+              }
+              if (typeof message.args.text !== "string") {
+                throw new BrowserActionError("invalid_arguments", "type requires string text");
+              }
+              browserResult = await adapter.type(refSpace, target, message.args.text, viewProvider, expect);
+              break;
+            }
+            case "browser.fill": {
+              const target = parseRefTarget(message.args.target);
+              if (!target || typeof message.args.text !== "string") {
+                throw new BrowserActionError("invalid_arguments", "fill requires a ref target and string text");
+              }
+              browserResult = await adapter.fill(refSpace, target, message.args.text, viewProvider, expect);
+              break;
+            }
+            case "browser.press": {
+              const target = message.args.target === null ? null : parseRefTarget(message.args.target);
+              if (target === undefined) {
+                throw new BrowserActionError("invalid_arguments", "press requires a ref target or null");
+              }
+              if (typeof message.args.key !== "string") {
+                throw new BrowserActionError("invalid_key", "Key expression must be a string", { key: message.args.key });
+              }
+              browserResult = await adapter.press(refSpace, target, message.args.key, viewProvider, expect);
+              break;
+            }
+            case "browser.scroll": {
+              const mode = message.args.mode;
+              if (mode !== "by" && mode !== "into_view") {
+                throw new BrowserActionError("invalid_arguments", "scroll mode must be 'by' or 'into_view'");
+              }
+              const target =
+                message.args.target === null
+                  ? null
+                  : parseRefTarget(message.args.target) ?? parsePointTarget(message.args.target);
+              if (target === undefined) {
+                throw new BrowserActionError("invalid_arguments", "scroll target must be a ref, point, or null");
+              }
+              const delta = message.args.delta === null ? null : parsePoint(message.args.delta);
+              if (delta === undefined) {
+                throw new BrowserActionError("invalid_arguments", "scroll delta must be a point or null");
+              }
+              browserResult = await adapter.scroll(refSpace, target, mode, delta, viewProvider, expect);
+              break;
+            }
+            case "browser.select": {
+              const target = parseRefTarget(message.args.target);
+              const values = message.args.values;
+              if (!target || !Array.isArray(values) || !values.every((v) => typeof v === "string")) {
+                throw new BrowserActionError("invalid_arguments", "select requires a ref target and string values");
+              }
+              browserResult = await adapter.select(refSpace, target, values, viewProvider, expect);
+              break;
+            }
+            case "browser.back":
+              browserResult = await adapter.back(viewProvider, expect);
+              break;
+            case "browser.forward":
+              browserResult = await adapter.forward(viewProvider, expect);
+              break;
+            case "browser.reload":
+              browserResult = await adapter.reload(viewProvider, expect);
+              break;
+            default:
+              throw new BrowserActionError("unsupported_action", "Unsupported browser action");
+          }
+
+          return finish({
+            controllerId: message.controllerId,
+            requestId: message.requestId,
+            state: "dispatched",
+            browser: browserResult,
+          });
+        } catch (error) {
+          return finish(browserErrorReply(message, error, viewProvider.currentView()));
+        }
+      },
+    });
+
+    return { responsePromise };
+  });
+
+  if ("immediate" in seamResult) return seamResult.immediate;
+  return seamResult.responsePromise;
 }
 
 async function readNative(message: Command) {
@@ -871,6 +1487,7 @@ async function finishCapture(key: string, receipt: Receipt, restored = false) {
       capture: {
         asset, width: image.width, height: image.height, viewport: image.viewport, composition: image.composition,
         blob: { mediaType: "image/png", byteLength: String(image.bytes.length), sha256: createHash("sha256").update(image.bytes).digest("hex") },
+        ...(image.browserView ? { browser: { view: image.browserView } } : {}),
       },
     };
   } catch (error) {
@@ -974,6 +1591,35 @@ async function start() {
     }).catch((error) => views.setError("Could not save viewer receipt · " + String(error)));
   });
 
+  if (isBrowserControlEnabled()) {
+    views.setBrowserLifecycleHooks({
+      onDocumentNavigate: (contents, _paneRef, documentId) => {
+        adapterByWebContents.get(contents)?.adapter.onMainDocumentNavigated(documentId);
+      },
+      onUnresponsiveChange: (contents, paneRef, unresponsive) => {
+        const entry = adapterByWebContents.get(contents);
+        if (entry) {
+          entry.adapter.setUnresponsive(unresponsive);
+        } else {
+          const runtime = browserRuntimes.get(paneRef);
+          if (runtime) runtime.queue.setBlocked(unresponsive ? { blockedBy: "unresponsive" } : undefined);
+        }
+      },
+      onWebContentsDisposed: (contents, paneRef) => {
+        const entry = adapterByWebContents.get(contents);
+        if (entry) {
+          entry.adapter.discard();
+          adapterByWebContents.delete(contents);
+        }
+        const assignmentKey = paneAssignmentKeyForPaneRef(store.state, paneRef);
+        if (assignmentKey) {
+          browserRefSpaces.replaceDocumentsForPane(assignmentKey);
+        }
+        browserRuntimes.get(paneRef)?.queue.setBlocked(undefined);
+      },
+    });
+  }
+
   const menu = Menu.buildFromTemplate([
     { label: "Surf Ace", submenu: [
       { label: "New Window", accelerator: "CommandOrControl+N", click: () => {
@@ -992,7 +1638,10 @@ async function start() {
   }, { actions: availableActions(), contentKinds, annotations: ["append"], binaryParts: true }, {
     command, status: (status) => views.setStatus(status), present: () => views.present(),
     trustBadges: (presenting) => views.trustBadges(presenting),
-    annotations: (session) => annotations.setSession(session), onAssignment: () => annotations.wake(),
+    annotations: (session) => annotations.setSession(session), onAssignment: () => {
+      pruneBrowserState(store.state);
+      annotations.wake();
+    },
   }, moveTo && expectedFleet ? { url: new URL(moveTo).href, fleetId: expectedFleet } : undefined);
   await views.present();
   if (moveTo && !expectedFleet) views.setError("A deliberate fleet move requires the expected fleet ID");
