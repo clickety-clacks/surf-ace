@@ -457,3 +457,43 @@ original PNGs and reviewer observations. Record each unrun or failed
 exercise with its reason. When finished, stop the fixture using its
 recorded PID and clean up the disposable service, client and database
 state after saving the evidence.
+
+## Qualify browser control in panes
+
+Start the two-site browser-control fixture server so Chromium places child
+iframes in out-of-process frames and WebKit treats them as cross-origin. On
+loopback, the defaults serve `127.0.0.1` and `localhost` on ephemeral ports and
+print one `browserSitesReady` JSON line with `primaryOrigin` and `crossOrigin`.
+For remote iPad testing, supply reachable `--primary-bind`/`--primary-host` and
+`--cross-bind`/`--cross-host` values.
+
+```sh
+proof=$PWD/scripts/qualification/outbound
+run=$(mktemp -d)
+python3 "$proof/browser_fixtures.py" >"$run/browser-sites.jsonl" &
+browser_fixture_pid=$!
+```
+
+Run the 20-scenario qualification driver through the shipped `surf-ace` CLI
+with `SURF_ACE_FEATURE_BROWSER_CONTROL=1` (set automatically by the driver).
+Record `electron`, `ipad-simulator`, and `ipad-device` evidence into separate
+directories:
+
+```sh
+python3 "$proof/browser_drive.py" \
+  --platform electron \
+  --cli "$PWD/packages/cli/target/debug/surf-ace" \
+  --service "$test_service_url" \
+  --primary-site "$primary_origin" \
+  --cross-site "$cross_origin" \
+  --pdf "$run/reading.pdf" \
+  --evidence "$run/browser-electron" \
+  --scenarios all
+```
+
+Use `--scenarios 1,2,3` (or ranges such as `1-9`) to run a subset, `--review-screens`
+for interactive checkpoints (covering/unfocusing panes, drawing mode, dialog dismissal,
+display restart, renderer kill), or pass optional `--on-*-cmd` hooks for automated
+harnesses. The driver writes `results.json`, `transcript.jsonl`, and captured PNGs
+under the chosen `--evidence` directory. Stop `browser_fixtures.py` via its recorded
+PID when finished.
