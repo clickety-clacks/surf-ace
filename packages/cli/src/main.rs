@@ -396,22 +396,20 @@ fn recover(state: &State, hint: Option<&str>, id: Uuid, retry: bool) -> Result<V
                 .and_then(Value::as_str)
             {
                 if result["state"] == "not_committed" {
-                    if let Some(actual_epoch) = result
+                    let actual_epoch = result
                         .get("details")
                         .and_then(|details| details.get("browserEpoch"))
-                        .and_then(Value::as_str)
-                    {
-                        if actual_epoch != expected_epoch {
-                            return Ok(json!({
-                                "v": 1,
-                                "type": "result",
-                                "state": "unknown",
-                                "code": "display_restarted",
-                                "controllerId": request.controller_id,
-                                "requestId": request.id,
-                                "message": "The display restarted before this browser action could be confirmed",
-                            }));
-                        }
+                        .and_then(Value::as_str);
+                    if actual_epoch != Some(expected_epoch) {
+                        return Ok(json!({
+                            "v": 1,
+                            "type": "result",
+                            "state": "unknown",
+                            "code": "display_restarted",
+                            "controllerId": request.controller_id,
+                            "requestId": request.id,
+                            "message": "The display restarted before this browser action could be confirmed",
+                        }));
                     }
                 }
             }

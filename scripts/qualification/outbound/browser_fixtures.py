@@ -644,12 +644,19 @@ def render_dialog_page() -> bytes:
       </div>
       <p id="confirm-status" role="status">Row intact</p>
     </section>
+    <section>
+      <h2>Non-Dialog Action Test</h2>
+      <button id="ping-btn" type="button">Ping dialog page</button>
+      <p id="ping-status" role="status" aria-label="Ping idle">Ping idle</p>
+    </section>
   </main>
   <script>{event_reporter_script("dialog")}</script>
   <script>
   (function() {{
     const alertStatus = document.getElementById("alert-status");
     const confirmStatus = document.getElementById("confirm-status");
+    const pingStatus = document.getElementById("ping-status");
+    let pingCount = 0;
 
     document.getElementById("alert-btn").addEventListener("click", function(e) {{
       alert("Browser control alert");
@@ -677,6 +684,19 @@ def render_dialog_page() -> bytes:
         value: accepted ? "deleted" : "preserved"
       }});
     }});
+
+    document.getElementById("ping-btn").addEventListener("click", function(e) {{
+      pingCount += 1;
+      const label = "Ping count: " + pingCount;
+      pingStatus.textContent = label;
+      pingStatus.setAttribute("aria-label", label);
+      window.__fixtureReportEvent({{
+        type: "click",
+        target: "ping-btn",
+        isTrusted: Boolean(e.isTrusted),
+        value: label
+      }});
+    }});
   }})();
   </script>
 </body>
@@ -697,22 +717,27 @@ def render_protected_page() -> bytes:
 <body>
   <main>
     <h1>Framing Protected Page</h1>
-    <p id="context" role="status">Script loading</p>
+    <p id="context" role="status" aria-label="Script loading">Script loading</p>
     <section>
       <label for="protected-input">Protected input
         <input id="protected-input" type="text" placeholder="Type here">
       </label>
       <button id="protected-btn" type="button">Confirm protected action</button>
-      <p id="protected-status" role="status">Waiting for interaction</p>
+      <p id="protected-status" role="status" aria-label="Waiting for interaction">Waiting for interaction</p>
     </section>
   </main>
   <script>{event_reporter_script("protected")}</script>
   <script>
   (function() {{
-    document.getElementById("context").textContent =
-      window.top === window.self ? "Top-level page" : "Framed page";
+    const contextEl = document.getElementById("context");
+    const contextLabel = window.top === window.self ? "Top-level page" : "Framed page";
+    contextEl.textContent = contextLabel;
+    contextEl.setAttribute("aria-label", contextLabel);
     document.getElementById("protected-btn").addEventListener("click", function(e) {{
-      document.getElementById("protected-status").textContent = "Protected interaction confirmed";
+      const statusEl = document.getElementById("protected-status");
+      const statusLabel = "Protected interaction confirmed";
+      statusEl.textContent = statusLabel;
+      statusEl.setAttribute("aria-label", statusLabel);
       window.__fixtureReportEvent({{
         type: "click",
         target: "protected-btn",
