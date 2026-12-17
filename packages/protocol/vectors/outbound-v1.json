@@ -949,5 +949,541 @@
         "ref": "2"
       }
     }
+  ],
+  [
+    {
+      "v": 1,
+      "type": "hello",
+      "id": "browser-join1",
+      "role": "display",
+      "installationId": "I1",
+      "fleetId": "F",
+      "build": {
+        "version": "1.0.0",
+        "commit": "49ee2747fe1d7f6c75d33725ca43399207b2d723",
+        "platform": "macos"
+      },
+      "capabilities": {
+        "actions": [
+          "show",
+          "split",
+          "open",
+          "close",
+          "inspect",
+          "capture",
+          "resize",
+          "rename",
+          "history",
+          "history.move",
+          "clear",
+          "read",
+          "annotations.remove",
+          "browser.snapshot",
+          "browser.click",
+          "browser.type",
+          "browser.fill",
+          "browser.press",
+          "browser.scroll",
+          "browser.select",
+          "browser.back",
+          "browser.forward",
+          "browser.reload"
+        ],
+        "contentKinds": [
+          "url",
+          "html",
+          "pdf",
+          "image",
+          "markdown",
+          "terminal",
+          "video",
+          "canvas"
+        ],
+        "annotations": [
+          "append"
+        ],
+        "binaryParts": true
+      }
+    },
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "br-snap1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-snap1",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "browser.snapshot",
+      "args": {
+        "interactive": false
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-snap1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-snap1",
+      "state": "committed",
+      "browser": {
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "contentRevision": 8,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41",
+          "url": "https://example.com/account",
+          "title": "Account",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        },
+        "frames": [
+          {
+            "frame": "f1",
+            "parent": null,
+            "owner": null,
+            "url": "https://example.com/account",
+            "origin": "https://example.com",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 960,
+              "height": 720
+            },
+            "available": true
+          },
+          {
+            "frame": "f2",
+            "parent": "f1",
+            "owner": "@e3",
+            "url": "https://widget.example.org/embed",
+            "origin": "https://widget.example.org",
+            "rect": {
+              "x": 40,
+              "y": 160,
+              "width": 300,
+              "height": 120
+            },
+            "available": true
+          }
+        ],
+        "nodes": [
+          {
+            "ref": "@e1",
+            "role": "main",
+            "name": "",
+            "frame": "f1",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 960,
+              "height": 720
+            },
+            "inViewport": true,
+            "states": [],
+            "children": [
+              {
+                "ref": "@e2",
+                "role": "button",
+                "name": "Save",
+                "frame": "f1",
+                "rect": {
+                  "x": 40,
+                  "y": 80,
+                  "width": 96,
+                  "height": 36
+                },
+                "inViewport": true,
+                "states": [
+                  "focusable"
+                ]
+              },
+              {
+                "ref": "@e3",
+                "role": "iframe",
+                "name": "Verification",
+                "frame": "f1",
+                "rect": {
+                  "x": 40,
+                  "y": 160,
+                  "width": 300,
+                  "height": 120
+                },
+                "inViewport": true,
+                "states": [],
+                "children": [
+                  {
+                    "ref": "@e4",
+                    "role": "checkbox",
+                    "name": "Confirm",
+                    "frame": "f2",
+                    "rect": {
+                      "x": 60,
+                      "y": 200,
+                      "width": 20,
+                      "height": 20
+                    },
+                    "inViewport": true,
+                    "states": [
+                      "focusable"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "br-click1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click1",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "browser.click",
+      "args": {
+        "expect": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41"
+        },
+        "target": {
+          "ref": "@e2"
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-click1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click1",
+      "state": "dispatched",
+      "browser": {
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "contentRevision": 8,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41",
+          "url": "https://example.com/account",
+          "title": "Account",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        },
+        "hit": {
+          "ref": "@e2",
+          "role": "button",
+          "name": "Save",
+          "matched": true
+        },
+        "dispatched": {
+          "point": {
+            "x": 88,
+            "y": 98
+          }
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "invoke",
+      "id": "br-click2",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click2",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      },
+      "action": "browser.click",
+      "args": {
+        "expect": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41"
+        },
+        "target": {
+          "point": {
+            "x": 420,
+            "y": 310
+          }
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-click2",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click2",
+      "state": "pending",
+      "browser": {
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "contentRevision": 8,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41",
+          "url": "https://example.com/account",
+          "title": "Account",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        },
+        "blockedBy": "dialog",
+        "dialog": {
+          "kind": "alert",
+          "message": "Saved"
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "status",
+      "id": "br-status1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click2",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-status1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click2",
+      "state": "dispatched",
+      "browser": {
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "contentRevision": 8,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41",
+          "url": "https://example.com/account",
+          "title": "Account",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        },
+        "hit": {
+          "ref": null,
+          "matched": true
+        },
+        "dispatched": {
+          "point": {
+            "x": 420,
+            "y": 310
+          }
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-stale-view",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-stale-view",
+      "state": "failed",
+      "code": "stale_view",
+      "message": "The page view has changed since the last observation",
+      "details": {
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e9",
+          "contentRevision": 9,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:42",
+          "url": "https://example.com/settings",
+          "title": "Settings",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-stale-ref",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-stale-ref",
+      "state": "failed",
+      "code": "stale_ref",
+      "message": "The target element reference is no longer valid",
+      "details": {
+        "ref": "@e4",
+        "reason": "document_replaced",
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "contentRevision": 8,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41",
+          "url": "https://example.com/account",
+          "title": "Account",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-capture1",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-capture1",
+      "state": "committed",
+      "png": {
+        "transferId": "00000000-0000-4000-8000-000000000009",
+        "byteLength": "128",
+        "mediaType": "image/png",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "width": 1920,
+      "height": 1440,
+      "viewport": {
+        "x": 0,
+        "y": 0,
+        "width": 960,
+        "height": 720,
+        "scale": 2,
+        "scrollOffset": {
+          "x": 0,
+          "y": 0
+        }
+      },
+      "browser": {
+        "view": {
+          "browserEpoch": "3f1c0000-0000-4000-8000-000000000001",
+          "entryId": "e8",
+          "contentRevision": 8,
+          "documentId": "3f1c0000-0000-4000-8000-000000000001:41",
+          "url": "https://example.com/account",
+          "title": "Account",
+          "loading": false,
+          "drawingMode": false,
+          "viewport": {
+            "x": 0,
+            "y": 0,
+            "width": 960,
+            "height": 720,
+            "scale": 2,
+            "scrollOffset": {
+              "x": 0,
+              "y": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "status",
+      "id": "br-status-restarted",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click1",
+      "target": {
+        "fleetId": "F",
+        "installationId": "I1",
+        "windowId": "w13",
+        "windowGeneration": 13,
+        "paneId": "p14",
+        "paneGeneration": 14
+      }
+    },
+    {
+      "v": 1,
+      "type": "result",
+      "id": "br-status-restarted",
+      "controllerId": "ctl-a",
+      "requestId": "rq-br-click1",
+      "state": "not_committed",
+      "details": {
+        "browserEpoch": "9a2d0000-0000-4000-8000-000000000002"
+      }
+    }
   ]
 ]

@@ -50,11 +50,13 @@ assignments on journal records already attributed or sent. For
 never-submitted records belonging to distinct recovered work, bind
 their source to the repaired ref before their first append.
 
-The existing TypeScript package exposes the generated definitions and the
-binary codec at `@surf-ace/protocol/outbound`. After editing the schema run
+The existing TypeScript package exposes the generated definitions, the shared
+key table ([browser-keys.json](browser-keys.json)) and the binary codec at
+`@surf-ace/protocol/outbound`. After editing the schema run
 `node packages/protocol/scripts/generate-outbound-types.mjs`. The product
-vectors allow Rust and Swift to verify against the same schema and
-[interleaved frame sequence](vectors/outbound-binary-v1.json).
+vectors in [outbound-v1.json](vectors/outbound-v1.json) (including
+browser-control exchanges) allow Rust and Swift to verify against the same
+schema and [interleaved frame sequence](vectors/outbound-binary-v1.json).
 
 One complete binary WebSocket message is 16 raw UUID octets, an eight-byte
 big-endian unsigned offset, and the payload. The codec uses `bigint` for

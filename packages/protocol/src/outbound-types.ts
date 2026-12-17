@@ -9,7 +9,7 @@ export type Build = {
 export type ContentKind = "url" | "html" | "pdf" | "image" | "markdown" | "terminal" | "video" | "canvas";
 
 export type Capabilities = {
-  actions: Array<"show" | "split" | "open" | "close" | "inspect" | "capture" | "resize" | "rename" | "history" | "history.move" | "clear" | "read" | "native.list" | "native.launch" | "native.status" | "target.register" | "target.apply" | "annotations.remove">;
+  actions: Array<"show" | "split" | "open" | "close" | "inspect" | "capture" | "resize" | "rename" | "history" | "history.move" | "clear" | "read" | "native.list" | "native.launch" | "native.status" | "target.register" | "target.apply" | "annotations.remove" | "browser.snapshot" | "browser.click" | "browser.type" | "browser.fill" | "browser.press" | "browser.scroll" | "browser.select" | "browser.back" | "browser.forward" | "browser.reload">;
   contentKinds: Array<ContentKind>;
   annotations: Array<"append" | "consume">;
   binaryParts: true;
@@ -466,7 +466,232 @@ export type InvokeAnnotationsRemove = {
   };
 };
 
-export type Invoke = InvokeShow | InvokeOpen | InvokeSplit | InvokeClose | InvokeInspect | InvokeCapture | InvokeResize | InvokeRename | InvokeHistory | InvokeHistoryMove | InvokeClear | InvokeRead | InvokeNativeList | InvokeNativeLaunch | InvokeNativeStatus | InvokeTargetRegister | InvokeTargetApply | InvokeAnnotationsRemove;
+export type BrowserExpect = {
+  browserEpoch: string;
+  entryId: string;
+  documentId: string;
+};
+
+export type BrowserRef = string;
+
+export type BrowserRefTarget = {
+  ref: BrowserRef;
+};
+
+export type BrowserPointTarget = {
+  point: Point;
+};
+
+export type BrowserView = {
+  browserEpoch: string;
+  entryId: string;
+  contentRevision: number;
+  documentId: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  drawingMode: boolean;
+  viewport: Viewport;
+};
+
+export type BrowserFrame = {
+  frame: string;
+  parent: string | null;
+  owner: BrowserRef | null;
+  url: string;
+  origin: string;
+  rect: Rect | null;
+  available: boolean;
+  reason?: string;
+};
+
+export type BrowserNode = {
+  ref: BrowserRef;
+  role: string;
+  name: string;
+  frame: string;
+  rect: Rect | null;
+  inViewport: boolean;
+  value?: string;
+  description?: string;
+  level?: number;
+  states: Array<"focused" | "focusable" | "editable" | "disabled" | "readonly" | "required" | "invalid" | "checked" | "mixed" | "pressed" | "selected" | "expanded" | "collapsed" | "multiselectable" | "busy">;
+  options?: Array<{
+    value: string;
+    label: string;
+    selected: boolean;
+  }>;
+  children?: Array<BrowserNode>;
+};
+
+export type BrowserHit = {
+  ref: BrowserRef | null;
+  role?: string;
+  name?: string;
+  matched: boolean;
+};
+
+export type BrowserResult = {
+  view: BrowserView;
+  frames?: Array<BrowserFrame>;
+  nodes?: Array<BrowserNode>;
+  hit?: BrowserHit;
+  focused?: BrowserHit | null;
+  selected?: Array<string>;
+  dispatched?: {
+    point?: Point;
+    delta?: Point;
+  };
+  blockedBy?: "dialog" | "unresponsive";
+  dialog?: {
+    kind: "alert" | "confirm" | "prompt" | "beforeunload";
+    message: string;
+  };
+};
+
+export type InvokeBrowserSnapshot = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.snapshot";
+  args: {
+    interactive: boolean;
+  };
+};
+
+export type InvokeBrowserClick = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.click";
+  args: {
+    expect: BrowserExpect;
+    target: BrowserRefTarget | BrowserPointTarget;
+  };
+};
+
+export type InvokeBrowserType = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.type";
+  args: {
+    expect: BrowserExpect;
+    target: BrowserRefTarget | null;
+    text: string;
+  };
+};
+
+export type InvokeBrowserFill = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.fill";
+  args: {
+    expect: BrowserExpect;
+    target: BrowserRefTarget;
+    text: string;
+  };
+};
+
+export type InvokeBrowserPress = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.press";
+  args: {
+    expect: BrowserExpect;
+    target: BrowserRefTarget | null;
+    key: string;
+  };
+};
+
+export type InvokeBrowserScroll = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.scroll";
+  args: {
+    expect: BrowserExpect;
+    target: BrowserRefTarget | BrowserPointTarget | null;
+    mode: "by" | "into_view";
+    delta: Point | null;
+  };
+};
+
+export type InvokeBrowserSelect = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.select";
+  args: {
+    expect: BrowserExpect;
+    target: BrowserRefTarget;
+    values: Array<string>;
+  };
+};
+
+export type InvokeBrowserBack = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.back";
+  args: {
+    expect: BrowserExpect;
+  };
+};
+
+export type InvokeBrowserForward = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.forward";
+  args: {
+    expect: BrowserExpect;
+  };
+};
+
+export type InvokeBrowserReload = {
+  v: 1;
+  type: "invoke";
+  id: string;
+  target: Target;
+  controllerId: string;
+  requestId: string;
+  action: "browser.reload";
+  args: {
+    expect: BrowserExpect;
+  };
+};
+
+export type Invoke = InvokeShow | InvokeOpen | InvokeSplit | InvokeClose | InvokeInspect | InvokeCapture | InvokeResize | InvokeRename | InvokeHistory | InvokeHistoryMove | InvokeClear | InvokeRead | InvokeNativeList | InvokeNativeLaunch | InvokeNativeStatus | InvokeTargetRegister | InvokeTargetApply | InvokeAnnotationsRemove | InvokeBrowserSnapshot | InvokeBrowserClick | InvokeBrowserType | InvokeBrowserFill | InvokeBrowserPress | InvokeBrowserScroll | InvokeBrowserSelect | InvokeBrowserBack | InvokeBrowserForward | InvokeBrowserReload;
 
 export type Status = {
   v: 1;
@@ -486,7 +711,7 @@ export type ErrorReply = {
   details?: Record<string, unknown>;
 };
 
-export type ResultState = "pending" | "committed" | "loading" | "loaded" | "displayed" | "failed" | "superseded" | "not_committed";
+export type ResultState = "pending" | "committed" | "dispatched" | "loading" | "loaded" | "displayed" | "failed" | "superseded" | "not_committed";
 
 export type WindowRef = {
   ref: string;
@@ -550,6 +775,7 @@ export type Result = {
   accessoryCount?: number;
   frameId?: string;
   removedStrokeIds?: Array<string>;
+  browser?: BrowserResult;
 };
 
 export type TransferReady = {
