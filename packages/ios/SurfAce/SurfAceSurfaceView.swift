@@ -2431,6 +2431,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
                 guard let self else { return }
                 self.runtime.reportBrowserFormReplayUnavailable(surfaceId: self.surfaceId, paneId: self.paneId)
             }
+            hostView.onBrowserControlFramesInvalidated = { [weak self] _, tokens in
+                guard let self else { return }
+                self.runtime.handleBrowserControlFramesInvalidated(tokens: tokens)
+            }
             hostView.onPencilContact = { [weak self] in
                 guard let self else { return }
                 self.runtime.handlePencilContact(surfaceId: self.surfaceId, paneId: self.paneId)
@@ -2804,6 +2808,9 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     var onBrowserVisit: ((String, @escaping @MainActor (Bool) -> Void) -> Bool)?
     var onBrowserVisitCommitted: ((String, URL, Bool, @escaping @MainActor () -> Bool) -> Void)?
     var onBrowserFormReplayUnavailable: (() -> Void)?
+    var onBrowserControlFramesInvalidated: ((WKWebView, [String]) -> Void)?
+
+    let browserControlRegistry = SurfAceBrowserWebViewRegistry()
 
     private struct TrackedStroke {
         let strokeId: String
@@ -3193,6 +3200,68 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         webView.goForward()
     }
 
+    var isBrowserControlAvailable: Bool {
+        !webView.isHidden && browserResponseUnavailable.isHidden && !pdfPresentationFailed && !transferringBrowserContext
+    }
+
+    var activeBrowserWebView: WKWebView? {
+        isBrowserControlAvailable ? webView : nil
+    }
+
+    var currentBrowserDocumentId: String? {
+        guard isBrowserControlAvailable else { return nil }
+        return browserControlRegistry.mainFrameToken(for: webView)
+    }
+
+    var currentBrowserPresentationScale: CGFloat {
+        webPresentationScale
+    }
+
+    var currentBrowserCanGoBack: Bool {
+        !webView.isHidden && webView.canGoBack
+    }
+
+    var currentBrowserCanGoForward: Bool {
+        !webView.isHidden && webView.canGoForward
+    }
+
+    var currentBrowserURL: String {
+        webView.url?.absoluteString ?? currentEntry?.url ?? ""
+    }
+
+    var currentBrowserTitle: String {
+        webView.title ?? currentEntry?.title ?? ""
+    }
+
+    var currentBrowserIsLoading: Bool {
+        webView.isLoading || pendingHTMLRenderActive
+    }
+
+    var currentBrowserScrollOffset: CGPoint? {
+        guard !webView.isHidden else { return nil }
+        let scrollView = webView.scrollView
+        let scale = max(scrollView.zoomScale, 0.01) * max(webView.pageZoom, 0.01)
+        return CGPoint(
+            x: max(0, scrollView.contentOffset.x) / scale,
+            y: max(0, scrollView.contentOffset.y) / scale
+        )
+    }
+
+    func scrollBrowserPage(byViewportDelta delta: CGPoint) {
+        guard !webView.isHidden else { return }
+        let scrollView = webView.scrollView
+        let presentationScale = max(webPresentationScale, 0.01)
+        let scaledDX = delta.x / presentationScale
+        let scaledDY = delta.y / presentationScale
+        let minX = -scrollView.adjustedContentInset.left
+        let minY = -scrollView.adjustedContentInset.top
+        let maxX = max(minX, scrollView.contentSize.width - scrollView.bounds.width + scrollView.adjustedContentInset.right)
+        let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        let nextX = min(max(scrollView.contentOffset.x + scaledDX, minX), maxX)
+        let nextY = min(max(scrollView.contentOffset.y + scaledDY, minY), maxY)
+        scrollView.setContentOffset(CGPoint(x: nextX, y: nextY), animated: false)
+    }
+
     func setBrowserNavigationStateChangeHandler(_ handler: ((_ canGoBack: Bool, _ canGoForward: Bool) -> Void)?) {
         onBrowserNavigationStateChanged = handler
         reportBrowserNavigationStateIfNeeded(force: true)
@@ -3438,6 +3507,15 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == SurfAceBrowserControl.messageHandlerName {
+            if SurfAceFeatureFlags.browserControlEnabled {
+                browserControlRegistry.handleScriptMessage(
+                    message,
+                    onFramesInvalidated: onBrowserControlFramesInvalidated
+                )
+            }
+            return
+        }
         guard message.webView === webView, !transferringBrowserContext,
               let body = message.body as? [String: Any] else { return }
         onInteractionBegan?()
@@ -3565,10 +3643,28 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: tapMessageName)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: navigationMessageName)
         controller.add(SurfAceWeakScriptMessageHandler(target: self), name: focusMessageName)
+        if SurfAceFeatureFlags.browserControlEnabled {
+            addBrowserControlScript(to: controller)
+            controller.add(
+                SurfAceWeakScriptMessageHandler(target: self),
+                contentWorld: SurfAceBrowserControl.contentWorld,
+                name: SurfAceBrowserControl.messageHandlerName
+            )
+        }
     }
 
     private func addBridgeScript(to controller: WKUserContentController) {
         controller.addUserScript(WKUserScript(source: bridgeScript(), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+
+    private func addBrowserControlScript(to controller: WKUserContentController) {
+        guard let source = SurfAceBrowserControl.scriptSource() else { return }
+        controller.addUserScript(WKUserScript(
+            source: source,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: SurfAceBrowserControl.contentWorld
+        ))
     }
 
     private func clearSessionStorageSeed(in webView: WKWebView) {
@@ -3577,6 +3673,9 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
         addBridgeScript(to: controller)
+        if SurfAceFeatureFlags.browserControlEnabled {
+            addBrowserControlScript(to: controller)
+        }
     }
 
     private func setupInteractionTracking() {
@@ -3798,6 +3897,12 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if SurfAceFeatureFlags.browserControlEnabled {
+            browserControlRegistry.invalidateAll(
+                for: webView,
+                onFramesInvalidated: onBrowserControlFramesInvalidated
+            )
+        }
         browserResponses = browserResponses.filter { $0.value.view !== webView }
         guard webView === self.webView, !webView.isHidden, !pdfPresentationFailed else { return }
         finishPendingBrowserNavigation(status: "failed", errorMessage: "Web content process stopped", url: webView.url?.absoluteString)

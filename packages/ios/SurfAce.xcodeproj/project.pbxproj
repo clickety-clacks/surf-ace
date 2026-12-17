@@ -94,6 +94,10 @@
 		489926F08B8F437F8B1DC658 /* SurfAceDirectEndpoint.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B92CEB203645C3A837E9DD /* SurfAceDirectEndpoint.swift */; };
 		E5CF003991B7000000000002 /* SurfAceCentralDiscoveryLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CF003991B7000000000001 /* SurfAceCentralDiscoveryLifecycle.swift */; };
 		E5CF003991B7000000000003 /* SurfAceCentralDiscoveryLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5CF003991B7000000000001 /* SurfAceCentralDiscoveryLifecycle.swift */; };
+		B8C010010000000000000003 /* SurfAceBrowserControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C010010000000000000001 /* SurfAceBrowserControl.swift */; };
+		B8C010010000000000000004 /* SurfAceBrowserControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C010010000000000000001 /* SurfAceBrowserControl.swift */; };
+		B8C010010000000000000005 /* browser-control.js in Resources */ = {isa = PBXBuildFile; fileRef = B8C010010000000000000002 /* browser-control.js */; };
+		B8C010010000000000000006 /* browser-control.js in Resources */ = {isa = PBXBuildFile; fileRef = B8C010010000000000000002 /* browser-control.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -160,6 +164,8 @@
 		C077CFFCDC85514B3DEB8C7B /* SurfAceFleetWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceFleetWire.swift; sourceTree = "<group>"; };
 		E820519013B69E9FF01A6FCE /* SurfAceOutboundAuthority.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceOutboundAuthority.swift; sourceTree = "<group>"; };
 		B72A690167C7A6E58A06D3CD /* SurfAceOutboundCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceOutboundCommands.swift; sourceTree = "<group>"; };
+		B8C010010000000000000001 /* SurfAceBrowserControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbound/SurfAceBrowserControl.swift; sourceTree = "<group>"; };
+		B8C010010000000000000002 /* browser-control.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Resources/browser-control.js; sourceTree = "<group>"; };
 		F2784DA9AA6EDF0F02BA9D4A /* SurfAceApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfAceApp.swift; sourceTree = "<group>"; };
 		EA2E76A17200000000000001 /* SurfAceCentralRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfAceCentralRegistration.swift; sourceTree = "<group>"; };
 		EA2E76A17200000000000004 /* SurfAceCentralRegistrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurfAceCentralRegistrationTests.swift; sourceTree = "<group>"; };
@@ -220,6 +226,8 @@
 				C077CFFCDC85514B3DEB8C7B /* SurfAceFleetWire.swift */,
 				E820519013B69E9FF01A6FCE /* SurfAceOutboundAuthority.swift */,
 				B72A690167C7A6E58A06D3CD /* SurfAceOutboundCommands.swift */,
+				B8C010010000000000000001 /* SurfAceBrowserControl.swift */,
+				B8C010010000000000000002 /* browser-control.js */,
 				4DB2FB59A2CE6B12EA9C8DFC /* SurfAceSurfaceView.swift */,
 				BF4AC0067B64067AB8353645 /* Fonts */,
 			);
@@ -466,6 +474,7 @@
 				322439B6C590133D8A53E250 /* OFL-Rajdhani.txt in Resources */,
 				A4FCB41CE20836A13C0BEEB9 /* Rajdhani-Bold.ttf in Resources */,
 				ABB31C3B4EA5BEFBECFC7AA5 /* Rajdhani-Regular.ttf in Resources */,
+				B8C010010000000000000005 /* browser-control.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -478,6 +487,7 @@
 				DE2D696D8BBC809006F83182 /* OFL-Rajdhani.txt in Resources */,
 				8C4B9869FAB26DF1952F78FE /* Rajdhani-Bold.ttf in Resources */,
 				635FAD5F64688C7E33FF32C1 /* Rajdhani-Regular.ttf in Resources */,
+				B8C010010000000000000006 /* browser-control.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -557,6 +567,7 @@
 				0246F134FCE0B73C191786D2 /* SurfAceFleetWire.swift in Sources */,
 				5448DA84D7CDCFCDD4258306 /* SurfAceOutboundAuthority.swift in Sources */,
 				F7A4B14477A96374D490F4A3 /* SurfAceOutboundCommands.swift in Sources */,
+				B8C010010000000000000004 /* SurfAceBrowserControl.swift in Sources */,
 				B1C21A3DBBA7214CE8444348 /* SurfAceSurfaceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -592,6 +603,7 @@
 				0DCF1097B9588D115879257B /* SurfAceFleetWire.swift in Sources */,
 				B19D0E98A111E8332EA7ED08 /* SurfAceOutboundAuthority.swift in Sources */,
 				B24735C5366219BFEB25B6BD /* SurfAceOutboundCommands.swift in Sources */,
+				B8C010010000000000000003 /* SurfAceBrowserControl.swift in Sources */,
 				78FE925CC623EE70BD36510C /* SurfAceSurfaceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
