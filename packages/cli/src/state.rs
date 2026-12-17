@@ -58,6 +58,8 @@ impl Request {
                 "expectedInventoryRevision":self.args["expectedInventoryRevision"],
                 "expectedTopologyRevision":self.args["expectedTopologyRevision"],
             });
+        } else if self.action.starts_with("browser.") {
+            summary["input"] = self.args.clone();
         }
         summary
     }
@@ -210,6 +212,31 @@ impl State {
         self.0
             .join("annotation-images")
             .join(format!("{digest}.png"))
+    }
+
+    fn view_path(&self, target: &Target) -> PathBuf {
+        let key = serde_json::to_vec(&(
+            &target.fleet_id,
+            &target.installation_id,
+            &target.window_id,
+            target.window_generation,
+            &target.pane_id,
+            target.pane_generation,
+        ))
+        .expect("target fields serialize");
+        self.0
+            .join("views")
+            .join(format!("{:x}.json", Sha256::digest(key)))
+    }
+
+    pub fn browser_view(&self, target: &Target) -> io::Result<Option<Value>> {
+        read_optional(&self.view_path(target))
+    }
+
+    pub fn save_browser_view(&self, target: &Target, view: &Value) -> io::Result<()> {
+        let _lock = self.binding_lock()?;
+        fs::create_dir_all(self.0.join("views"))?;
+        save_json(&self.view_path(target), view)
     }
 }
 

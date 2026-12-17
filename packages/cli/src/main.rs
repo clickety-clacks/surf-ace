@@ -7,9 +7,11 @@ mod wire;
 use command::{Action, Command, Options};
 use serde_json::{json, Value};
 use state::{Request, State};
-use std::{env, process::ExitCode};
+use std::{collections::HashMap, env, process::ExitCode};
 use uuid::Uuid;
-use wire::{expect_type, failure, local, protocol, Blob, Connection, Result};
+use wire::{
+    browser_control_enabled, expect_type, failure, local, protocol, Blob, Connection, Result,
+};
 
 fn directory(connection: &mut Connection) -> Result<Value> {
     let value = expect_type(connection.exchange(json!({"type":"list"}))?, "directory")?;
@@ -89,6 +91,139 @@ fn as_request_error(request: &Request, error: Value) -> Value {
     }
 }
 
+fn is_browser_act(action: &str) -> bool {
+    action.starts_with("browser.") && action != "browser.snapshot"
+}
+
+fn browser_expect(view: &Value) -> Result<Value> {
+    let field = |name: &str| {
+        view[name]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| protocol(format!("Saved browser view omitted {name}")))
+    };
+    Ok(json!({
+        "browserEpoch": field("browserEpoch")?,
+        "entryId": field("entryId")?,
+        "documentId": field("documentId")?,
+    }))
+}
+
+fn should_save_browser_view(action: &str, result: &Value) -> bool {
+    if !browser_control_enabled() {
+        return false;
+    }
+    match result["state"].as_str() {
+        Some("committed") => action == "browser.snapshot",
+        Some("displayed") => action == "capture",
+        Some("dispatched") => is_browser_act(action),
+        _ => false,
+    }
+}
+
+fn render_outline(browser: &Value) -> String {
+    let mut frame_by_owner: HashMap<&str, &Value> = HashMap::new();
+    if let Some(frames) = browser["frames"].as_array() {
+        for frame in frames {
+            if let Some(owner) = frame["owner"].as_str() {
+                frame_by_owner.insert(owner, frame);
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    if let Some(nodes) = browser["nodes"].as_array() {
+        for node in nodes {
+            render_node(node, 0, &frame_by_owner, &mut lines);
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_node(
+    node: &Value,
+    depth: usize,
+    frame_by_owner: &HashMap<&str, &Value>,
+    lines: &mut Vec<String>,
+) {
+    let mut line = String::new();
+    for _ in 0..depth {
+        line.push_str("  ");
+    }
+    line.push_str("- ");
+    line.push_str(node["role"].as_str().unwrap_or("unknown"));
+    if let Some(name) = node["name"].as_str().filter(|value| !value.is_empty()) {
+        if let Ok(quoted) = serde_json::to_string(name) {
+            line.push(' ');
+            line.push_str(&quoted);
+        }
+    }
+    let reference = node["ref"].as_str().filter(|value| !value.is_empty());
+    if let Some(reference) = reference {
+        line.push_str(" [");
+        line.push_str(reference);
+        line.push(']');
+    }
+    if let Some(level) = node["level"].as_u64() {
+        line.push_str(&format!(" level={level}"));
+    }
+    if let Some(value) = node["value"].as_str() {
+        if let Ok(quoted) = serde_json::to_string(value) {
+            line.push_str(" value=");
+            line.push_str(&quoted);
+        }
+    }
+    if let Some(frame) = reference.and_then(|owner| frame_by_owner.get(owner).copied()) {
+        if let Some(frame_id) = frame["frame"].as_str().filter(|value| !value.is_empty()) {
+            line.push_str(" frame=");
+            line.push_str(frame_id);
+        }
+        if let Some(url) = frame["url"].as_str().filter(|value| !value.is_empty()) {
+            line.push(' ');
+            line.push_str(url);
+        }
+    }
+    if let Some(states) = node["states"].as_array() {
+        let names = states
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if !names.is_empty() {
+            line.push_str(" (");
+            line.push_str(&names.join(", "));
+            line.push(')');
+        }
+    }
+    lines.push(line);
+    if let Some(children) = node["children"].as_array() {
+        for child in children {
+            render_node(child, depth + 1, frame_by_owner, lines);
+        }
+    }
+}
+
+fn finalize_browser_result(state: &State, request: &Request, mut result: Value) -> Result<Value> {
+    if should_save_browser_view(&request.action, &result) {
+        if let Some(view) = result
+            .get("browser")
+            .and_then(|browser| browser.get("view"))
+            .filter(|view| view.is_object())
+        {
+            state
+                .save_browser_view(&request.target, view)
+                .map_err(local)?;
+        }
+    }
+    if browser_control_enabled()
+        && request.action == "browser.snapshot"
+        && result["state"] == "committed"
+    {
+        if let Some(outline) = result.get("browser").map(render_outline) {
+            result["outline"] = json!(outline);
+        }
+    }
+    Ok(result)
+}
+
 fn dispatch(
     connection: &mut Connection,
     state: &State,
@@ -114,10 +249,12 @@ fn dispatch(
             if let Some(terminal) =
                 connection.upload(&exchange, request, &blob, &state.spool_path(request.id))?
             {
-                return finish_receipt(connection, request, terminal);
+                let result = finish_receipt(connection, request, terminal)?;
+                return finalize_browser_result(state, request, result);
             }
         }
-        receipt(connection, request, &exchange)
+        let result = receipt(connection, request, &exchange)?;
+        finalize_browser_result(state, request, result)
     })();
     outcome.map_err(|error| as_request_error(request, error))
 }
@@ -199,6 +336,18 @@ fn run_pane(
         args: json!({}),
         capture_path: action.capture.take(),
     };
+    if action.is_browser_act() {
+        let Some(view) = state.browser_view(&request.target).map_err(local)? else {
+            return Err(failure(
+                "no_view",
+                "No observed browser view for this pane; run snapshot or capture first",
+            ));
+        };
+        action.args["expect"] = browser_expect(&view)?;
+        if let Some(direction) = action.scroll_default.take() {
+            action.args["delta"] = direction.default_delta(&view)?;
+        }
+    }
     if action.needs_snapshot() {
         let snapshot = observe(connection, &request, "inspect", json!({}))?;
         action.set_snapshot(&request.target, &snapshot)?;
@@ -239,6 +388,34 @@ fn recover(state: &State, hint: Option<&str>, id: Uuid, retry: bool) -> Result<V
             &[&fleet.url, &request.service_url],
         )?;
         let result = dispatch(&mut connection, state, &request, true)?;
+        if browser_control_enabled() {
+            if let Some(expected_epoch) = request
+                .args
+                .get("expect")
+                .and_then(|expect| expect.get("browserEpoch"))
+                .and_then(Value::as_str)
+            {
+                if result["state"] == "not_committed" {
+                    if let Some(actual_epoch) = result
+                        .get("details")
+                        .and_then(|details| details.get("browserEpoch"))
+                        .and_then(Value::as_str)
+                    {
+                        if actual_epoch != expected_epoch {
+                            return Ok(json!({
+                                "v": 1,
+                                "type": "result",
+                                "state": "unknown",
+                                "code": "display_restarted",
+                                "controllerId": request.controller_id,
+                                "requestId": request.id,
+                                "message": "The display restarted before this browser action could be confirmed",
+                            }));
+                        }
+                    }
+                }
+            }
+        }
         if retry && result["state"] == "not_committed" {
             return dispatch(&mut connection, state, &request, false);
         }
