@@ -20,6 +20,9 @@ targets:
         excludes:
           - Info.plist
           - SurfAceSpatialIcon.png
+          - Resources/browser-control.js
+      - path: SurfAce/Resources/browser-control.js
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: co.clicketyclacks.SurfAce
@@ -55,6 +58,9 @@ targets:
         excludes:
           - Info.plist
           - SurfAceSpatialIcon.png
+          - Resources/browser-control.js
+      - path: SurfAce/Resources/browser-control.js
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: co.clicketyclacks.SurfAce.spatial

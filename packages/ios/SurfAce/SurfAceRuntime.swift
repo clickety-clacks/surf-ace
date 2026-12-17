@@ -437,6 +437,9 @@ final class SurfAceRuntime {
     @ObservationIgnored private var outboundLoadedReceipts: [SurfAceOutboundRequestKey: SurfAceOutboundReceipt] = [:]
     @ObservationIgnored private var outboundPresentationRevision: Int64 = 0
     @ObservationIgnored private var outboundObservedFrames: [String: (entryId: String, phase: String, revision: Int64, geometry: Int?, message: String?)] = [:]
+    #if !os(tvOS)
+    @ObservationIgnored private let outboundBrowserControl = SurfAceBrowserController()
+    #endif
     @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private var isolatedTestHostAtStart = false
@@ -5670,7 +5673,7 @@ final class SurfAceRuntime {
         }
     }
 
-    private func pane(surfaceId: String, paneId: Int) -> SurfAcePaneModel? {
+    func pane(surfaceId: String, paneId: Int) -> SurfAcePaneModel? {
         surfaceById[surfaceId]?.panesById[paneId]
     }
 
@@ -6395,7 +6398,7 @@ extension SurfAceRuntime {
         SurfAceOutboundOwnershipStore(file: outboundStorage.appendingPathComponent("local-ownership.json"))
     }
 
-    private var committedOutboundState: SurfAceLocklessAuthorityState? {
+    var committedOutboundState: SurfAceLocklessAuthorityState? {
         locklessAdapter?.committedRegistrationSnapshot()
     }
 
@@ -6414,12 +6417,21 @@ extension SurfAceRuntime {
         var content = ["pdf", "image", "markdown"]
         #if !os(tvOS)
         if UIApplication.shared.supportsMultipleScenes { actions.append("open") }
+        if SurfAceFeatureFlags.browserControlEnabled {
+            actions.append(contentsOf: SurfAceFeatureFlags.browserControlActions)
+        }
         content += ["url", "html", "video", "canvas"]
         #endif
         return ["actions": .array(actions.map(SurfAceLocklessJSON.string)),
                 "contentKinds": .array(content.map(SurfAceLocklessJSON.string)),
                 "annotations": .array([.string("append")]), "binaryParts": .bool(true)]
     }
+
+    #if !os(tvOS)
+    func handleBrowserControlFramesInvalidated(tokens: [String]) {
+        outboundBrowserControl.handleFramesInvalidated(tokens: tokens)
+    }
+    #endif
 
     private func restoreOutboundOwnership() async throws {
         let adapter = try ensureLocklessAdapter()
@@ -6510,6 +6522,11 @@ extension SurfAceRuntime {
             try state.outbound?.apply(reply, session: session)
         }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
+        #if !os(tvOS)
+        if SurfAceFeatureFlags.browserControlEnabled {
+            outboundBrowserControl.pruneInactivePanes(from: committedOutboundState)
+        }
+        #endif
         await updateOutboundPresentation()
     }
 
@@ -6676,6 +6693,66 @@ extension SurfAceRuntime {
             Task { await answerOutboundRead(request, id: id, status: message.type == "status", on: connection) }
             return
         }
+        #if !os(tvOS)
+        if SurfAceBrowserControl.isBrowserAction(request.action) {
+            guard SurfAceFeatureFlags.browserControlEnabled else {
+                let error = SurfAceFleetError("unsupported_action", "This Apple target does not support " + request.action)
+                Task { await answerOutbound(request, id: id, fields: Self.outboundFailure(error), on: connection) }
+                return
+            }
+            if request.action == "browser.snapshot" {
+                outboundBrowserControl.handleSnapshot(request: request, runtime: self) { [weak self] fields in
+                    await self?.answerOutbound(request, id: id, fields: fields, on: connection)
+                }
+                return
+            }
+            do {
+                if let saved = try outboundBrowserControl.existingLedgerResult(for: request) {
+                    Task { await answerOutbound(request, id: id, fields: saved, on: connection) }
+                    return
+                }
+            } catch {
+                Task { await answerOutbound(request, id: id, fields: SurfAceBrowserController.failureFields(error), on: connection) }
+                return
+            }
+            if let pending = outboundPending[request.key] {
+                let fields: SurfAceFleetFields = pending == request.canonical ? ["state": .string("pending")]
+                    : Self.outboundFailure(SurfAceFleetError("request_conflict", "This ID already names another operation"))
+                Task { await answerOutbound(request, id: id, fields: fields, on: connection) }
+                return
+            }
+            if let receipt = committedOutboundState?.outbound?.receipts[request.key] {
+                let fields: SurfAceFleetFields = receipt.request == request.canonical ? receipt.result
+                    : Self.outboundFailure(SurfAceFleetError("request_conflict", "This ID already names another operation"))
+                Task { await answerOutbound(request, id: id, fields: fields, on: connection) }
+                return
+            }
+            let window: [String]
+            if let state = committedOutboundState,
+               let (surface, _) = try? state.outbound?.locate(request.target, in: state.liveSurfaces) {
+                window = [surface.surfaceId]
+            } else {
+                window = [request.target.fleetId, request.target.installationId, request.target.windowId]
+            }
+            orderOutboundWindowEdit(window, reserve: true) { [self] in
+                outboundBrowserControl.admitActOnWindowSeam(request: request, runtime: self) { [weak self] fields in
+                    await self?.answerOutbound(request, id: id, fields: fields, on: connection)
+                }
+            }
+            return
+        }
+        if SurfAceFeatureFlags.browserControlEnabled {
+            do {
+                if let saved = try outboundBrowserControl.existingLedgerResult(for: request) {
+                    Task { await answerOutbound(request, id: id, fields: saved, on: connection) }
+                    return
+                }
+            } catch {
+                Task { await answerOutbound(request, id: id, fields: Self.outboundFailure(error), on: connection) }
+                return
+            }
+        }
+        #endif
         if let pending = outboundPending[request.key] {
             let fields: SurfAceFleetFields = pending == request.canonical ? ["state": .string("pending")]
                 : Self.outboundFailure(SurfAceFleetError("request_conflict", "This ID already names another operation"))
@@ -6767,6 +6844,11 @@ extension SurfAceRuntime {
                     }
                 }
                 try projectLocklessAuthorityState(updated)
+                #if !os(tvOS)
+                if request.action == "close", SurfAceFeatureFlags.browserControlEnabled {
+                    outboundBrowserControl.pruneInactivePanes(from: updated)
+                }
+                #endif
                 if request.action == "open" {
                     #if !os(tvOS)
                     SurfAceSceneActivation.requestNewWindow(source: "fleet")
@@ -6805,7 +6887,21 @@ extension SurfAceRuntime {
                     }
                     result = receipt.result
                 } else {
+                    #if !os(tvOS)
+                    if SurfAceFeatureFlags.browserControlEnabled,
+                       let browserResult = try outboundBrowserControl.statusResult(for: request) {
+                        result = browserResult
+                    } else if SurfAceFeatureFlags.browserControlEnabled {
+                        result = [
+                            "state": .string("not_committed"),
+                            "details": .object(["browserEpoch": .string(outboundBrowserControl.browserEpoch)])
+                        ]
+                    } else {
+                        result = ["state": .string("not_committed")]
+                    }
+                    #else
                     result = ["state": .string("not_committed")]
+                    #endif
                 }
             } else {
                 result = try SurfAceOutboundCommands.read(request, state: state)
@@ -6931,6 +7027,11 @@ extension SurfAceRuntime {
             throw SurfAceFleetError("render_failed", projection?.message ?? "The pane could not render its entry",
                                     details: result, stage: "load")
         }
+        #if !os(tvOS)
+        let preCaptureDocumentId = SurfAceFeatureFlags.browserControlEnabled
+            ? pane.retainedHostView?.currentBrowserDocumentId
+            : nil
+        #endif
         let snapshot: SurfAceSurfaceSnapshot?
         if request.arguments["includeDrawings"] == .bool(true) {
             snapshot = await bridge.fetchSnapshot()
@@ -6949,7 +7050,30 @@ extension SurfAceRuntime {
         result["height"] = .integer(Int64(image.height))
         let scale = Double(geometry.scale)
         let size = CGSize(width: Double(image.width) / scale, height: Double(image.height) / scale)
-        result["viewport"] = .object(Self.outboundViewport(snapshot.viewport, scale: scale, size: size))
+        let viewportFields = Self.outboundViewport(snapshot.viewport, scale: scale, size: size)
+        result["viewport"] = .object(viewportFields)
+        #if !os(tvOS)
+        if SurfAceFeatureFlags.browserControlEnabled,
+           let hostView = pane.retainedHostView,
+           SurfAceBrowserControl.entryKind(for: material).isWebView {
+            if let preCaptureDocumentId, hostView.currentBrowserDocumentId != preCaptureDocumentId {
+                throw SurfAceFleetError("capture_unavailable", "The requested pane changed while being captured")
+            }
+            if let browserField = await outboundBrowserControl.captureBrowserField(
+                material: material,
+                pane: pane,
+                hostView: hostView,
+                viewport: viewportFields
+            ) {
+                guard pane.currentEntry.contentId == material.history.visible.contentId,
+                      outboundPaneIsVisible(pane), pane.geometrySnapshot == geometry,
+                      preCaptureDocumentId == nil || hostView.currentBrowserDocumentId == preCaptureDocumentId else {
+                    throw SurfAceFleetError("capture_unavailable", "The requested pane changed while being captured")
+                }
+                result["browser"] = .object(browserField)
+            }
+        }
+        #endif
         result["state"] = .string("displayed")
         outboundPresentationRevision += 1
         result["presentationRevision"] = .integer(outboundPresentationRevision)
