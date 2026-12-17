@@ -6,8 +6,16 @@ import { restoreWindowPlacement } from "./window-placement.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import type { ProductAppliance, PresentationSnapshot } from "./appliance-host.js";
 import type { RendererFrame } from "./appliance/index.js";
-import type { Composition } from "@surf-ace/protocol/outbound";
+import { isBrowserControlEnabled, type BrowserView, type Composition } from "@surf-ace/protocol/outbound";
 import { browserContentScaleScript } from "./renderer/browser-content-scale.js";
+
+export const WEB_VIEW_CONTENT_KINDS = new Set<string>([
+  "url", "html", "markdown", "image", "video", "canvas", "terminal",
+]);
+
+export function isWebViewEntry(entry?: Entry): boolean {
+  return !!entry && WEB_VIEW_CONTENT_KINDS.has(entry.kind);
+}
 
 export type LocalEdit =
   { action: "open" | "closeWindow"; windowRef: string } |
@@ -90,6 +98,8 @@ type PaneView = {
   view: WebContentsView;
   entry?: Entry;
   epoch: number;
+  documentId: string;
+  unresponsive: boolean;
   ready: Promise<void>;
   phase: "loading" | "loaded" | "displayed" | "failed";
   message?: string;
@@ -134,7 +144,15 @@ type DrawingDraft = {
   closing: boolean;
 };
 
+export type BrowserLifecycleHooks = {
+  onDocumentNavigate?: (contents: WebContents, paneRef: string, documentId: string) => void;
+  onUnresponsiveChange?: (contents: WebContents, paneRef: string, unresponsive: boolean) => void;
+  onWebContentsDisposed?: (contents: WebContents, paneRef: string) => void;
+};
+
 export class Views {
+  readonly browserEpoch = randomUUID();
+  private documentCounter = 0;
   private frames = new Map<string, Frame>();
   private status = "Looking for fleet";
   private error = "";
@@ -144,6 +162,7 @@ export class Views {
   private presenting?: PresentingSession;
   private badgesConfirmed = false;
   private drawings = new Map<string, DrawingDraft>();
+  private browserHooks?: BrowserLifecycleHooks;
   quitting = false;
 
   constructor(
@@ -235,6 +254,14 @@ export class Views {
         break;
       }
     });
+  }
+
+  setBrowserLifecycleHooks(hooks: BrowserLifecycleHooks) {
+    this.browserHooks = hooks;
+  }
+
+  private nextDocumentId() {
+    return `${this.browserEpoch}:${++this.documentCounter}`;
   }
 
   focus() {
@@ -349,6 +376,7 @@ export class Views {
   private closeView(pane: PaneView) {
     pane.epoch++;
     this.invalidatePdf(pane);
+    this.browserHooks?.onWebContentsDisposed?.(pane.view.webContents, pane.ref);
     if (!pane.view.webContents.isDestroyed()) pane.view.webContents.close();
   }
 
@@ -573,13 +601,29 @@ export class Views {
     view.setBackgroundColor("#ffffff");
     frame.window.contentView.addChildView(view);
     const pane: PaneView = {
-      id, ref, view, epoch: 0, ready: Promise.resolve(), phase: "loading", observing: false, selection: "", scrollOffset: { x: 0, y: 0 },
+      id, ref, view, epoch: 0, documentId: this.nextDocumentId(), unresponsive: false,
+      ready: Promise.resolve(), phase: "loading", observing: false, selection: "", scrollOffset: { x: 0, y: 0 },
       pdfMarker: 0,
       scale: 1, scaleRevision: 0,
     };
     frame.panes.set(ref, pane);
     this.installInput(frame, view.webContents, pane);
     view.webContents.on("did-finish-load", () => this.scalePane(pane));
+    view.webContents.on("did-navigate", () => {
+      if (frame.panes.get(pane.ref) !== pane) return;
+      pane.documentId = this.nextDocumentId();
+      this.browserHooks?.onDocumentNavigate?.(view.webContents, pane.ref, pane.documentId);
+    });
+    view.webContents.on("unresponsive", () => {
+      if (frame.panes.get(pane.ref) !== pane) return;
+      pane.unresponsive = true;
+      this.browserHooks?.onUnresponsiveChange?.(view.webContents, pane.ref, true);
+    });
+    view.webContents.on("responsive", () => {
+      if (frame.panes.get(pane.ref) !== pane) return;
+      pane.unresponsive = false;
+      this.browserHooks?.onUnresponsiveChange?.(view.webContents, pane.ref, false);
+    });
     view.webContents.on("render-process-gone", () => {
       if (this.quitting || frame.panes.get(pane.ref) !== pane) return;
       frame.presentationRevision++;
@@ -662,10 +706,13 @@ export class Views {
     pane.rendererFrame = undefined;
     const epoch = ++pane.epoch;
     pane.entry = entry;
+    pane.documentId = this.nextDocumentId();
+    pane.unresponsive = false;
     pane.phase = "loading";
     pane.message = undefined;
     pane.selection = "";
     pane.scrollOffset = { x: 0, y: 0 };
+    this.browserHooks?.onDocumentNavigate?.(contents, pane.ref, pane.documentId);
     if (entry) this.observation({ paneRef: pane.ref, entryId: entry.entryId, phase: "loading", presentationRevision: frame.presentationRevision });
     let url = origin + "/empty.html";
     if (entry && "url" in entry) url = entry.url;
@@ -855,15 +902,92 @@ export class Views {
     return { selection: null, viewport: null };
   }
 
+  viewFor(paneRef: string, entry: Entry, contentRevision: number, drawingMode?: boolean): BrowserView | undefined {
+    for (const frame of this.frames.values()) {
+      const pane = frame.panes.get(paneRef);
+      if (!pane || (pane.entry?.entryId ?? null) !== entry.entryId) continue;
+      const contents = pane.view.webContents;
+      if (contents.isDestroyed()) return undefined;
+      const url = contents.getURL() || ("url" in entry ? entry.url : "");
+      return {
+        browserEpoch: this.browserEpoch,
+        entryId: entry.entryId,
+        contentRevision,
+        documentId: pane.documentId,
+        url,
+        title: contents.getTitle(),
+        loading: contents.isLoadingMainFrame(),
+        drawingMode: drawingMode ?? this.drawings.has(pane.id),
+        viewport: this.viewport(frame, pane),
+      };
+    }
+    return undefined;
+  }
+
+  webContentsFor(paneRef: string, entryId: string): {
+    contents: WebContents;
+    documentId: string;
+    unresponsive: boolean;
+    viewport: Viewport;
+  } | undefined {
+    for (const frame of this.frames.values()) {
+      const pane = frame.panes.get(paneRef);
+      if (!pane || (pane.entry?.entryId ?? null) !== entryId) continue;
+      const contents = pane.view.webContents;
+      if (contents.isDestroyed()) return undefined;
+      return {
+        contents,
+        documentId: pane.documentId,
+        unresponsive: pane.unresponsive,
+        viewport: this.viewport(frame, pane),
+      };
+    }
+    return undefined;
+  }
+
+  updateScrollOffset(paneRef: string, entryId: string, scrollOffset: { x: number; y: number }) {
+    for (const frame of this.frames.values()) {
+      const pane = frame.panes.get(paneRef);
+      if (pane && (pane.entry?.entryId ?? null) === entryId) {
+        pane.scrollOffset = { x: scrollOffset.x, y: scrollOffset.y };
+        return;
+      }
+    }
+  }
+
+  private captureBrowserView(frame: Frame, pane: PaneView, viewport: Viewport, drawingMode: boolean): BrowserView | undefined {
+    const entry = pane.entry;
+    if (!isBrowserControlEnabled() || !entry || !isWebViewEntry(entry)) return undefined;
+    const contents = pane.view.webContents;
+    if (contents.isDestroyed()) return undefined;
+    const localWindow = this.state().windows.find(({ ref }) => ref === frame.ref);
+    const localPane = localWindow && panes(localWindow.tree).find(({ ref }) => ref === pane.ref);
+    const contentRevision = localPane?.contentRevision ?? 1;
+    const url = contents.getURL() || ("url" in entry ? entry.url : "");
+    return {
+      browserEpoch: this.browserEpoch,
+      entryId: entry.entryId,
+      contentRevision,
+      documentId: pane.documentId,
+      url,
+      title: contents.getTitle(),
+      loading: contents.isLoadingMainFrame(),
+      drawingMode,
+      viewport,
+    };
+  }
+
   reserveCapture(paneRef: string, entryId: string | null): CaptureReservation {
     for (const frame of this.frames.values()) {
       const pane = frame.panes.get(paneRef);
       if (!pane || (pane.entry?.entryId ?? null) !== entryId) continue;
+      const includeDoc = isBrowserControlEnabled() && pane.phase !== "loading";
       return {
         windowRef: frame.ref, windowIncarnation: frame.incarnation, paneRef, guestId: pane.view.webContents.id,
         epoch: pane.epoch, entryId, presentationRevision: frame.presentationRevision,
         windowBounds: frame.window.getContentBounds(), viewport: this.viewport(frame, pane),
         drawingId: this.drawings.get(pane.id)?.frame.frameId,
+        ...(includeDoc ? { documentId: pane.documentId } : {}),
       };
     }
     throw new Error("The requested presentation is no longer available");
@@ -871,13 +995,23 @@ export class Views {
 
   async capture(paneRef: string, entryId: string | null, includeDrawings = false, reservation = this.reserveCapture(paneRef, entryId)): Promise<{
     bytes: Buffer; width: number; height: number; viewport: Viewport; presentationRevision: number; composition?: Composition;
+    browserView?: BrowserView;
   }> {
     const frame = this.frameForRef(reservation.windowRef);
     const pane = frame?.panes.get(paneRef);
     if (frame && pane) {
+      let lockedDocumentId: string | undefined = reservation.documentId;
       const requireReservedPresentation = () => {
         const current = this.reserveCapture(paneRef, entryId);
-        if (JSON.stringify(current) !== JSON.stringify(reservation)) throw new Error("The reserved capture presentation changed");
+        const { documentId: _currentDocId, ...currentBase } = current;
+        const { documentId: reservedDocId, ...reservedBase } = reservation;
+        if (JSON.stringify(currentBase) !== JSON.stringify(reservedBase)) {
+          throw new Error("The reserved capture presentation changed");
+        }
+        const expectedDocId = lockedDocumentId ?? reservedDocId;
+        if (expectedDocId && pane.documentId !== expectedDocId) {
+          throw new Error("The reserved capture presentation changed");
+        }
       };
       requireReservedPresentation();
       const drawing = this.drawings.get(pane.id);
@@ -898,13 +1032,18 @@ export class Views {
         }
         requireReservedPresentation();
         const bytes = Buffer.from(encoded, "base64");
+        const browserView = this.captureBrowserView(frame, pane, drawing.frame.viewport, true);
         return {
           bytes, ...nativeImage.createFromBuffer(bytes).getSize(), viewport: drawing.frame.viewport,
           presentationRevision: drawing.frame.presentationRevision, composition: drawing.composition,
+          ...(browserView ? { browserView } : {}),
         };
       }
       await pane.ready;
       requireReservedPresentation();
+      if (isBrowserControlEnabled() && !lockedDocumentId) {
+        lockedDocumentId = pane.documentId;
+      }
       if (pane.phase === "failed") throw new Error(pane.message);
       const presentationRevision = frame.presentationRevision;
       const viewport = reservation.viewport;
@@ -939,10 +1078,13 @@ export class Views {
         if (result.entryId !== entryId || result.windowIncarnation !== frame.incarnation ||
             result.presentationRevision !== presentationRevision) throw new Error("The composed frame does not match the requested presentation");
         const { png, width, height, outputId, logicalRect, pixelRect, rotation, scale } = result;
+        const composedViewport = { ...viewport, width: logicalRect.width, height: logicalRect.height, scale };
+        const browserView = this.captureBrowserView(frame, pane, composedViewport, false);
         return {
           bytes: Buffer.from(png), width, height, presentationRevision,
-          viewport: { ...viewport, width: logicalRect.width, height: logicalRect.height, scale },
+          viewport: composedViewport,
           composition: { outputId, logicalRect, pixelRect, rotation, scale },
+          ...(browserView ? { browserView } : {}),
         };
       }
       let image: NativeImage;
@@ -970,7 +1112,8 @@ export class Views {
           requireReservedPresentation();
         }
       }
-      return { bytes, width, height, viewport, presentationRevision };
+      const browserView = this.captureBrowserView(frame, pane, viewport, false);
+      return { bytes, width, height, viewport, presentationRevision, ...(browserView ? { browserView } : {}) };
     }
     throw new Error("The requested presentation is no longer available");
   }
