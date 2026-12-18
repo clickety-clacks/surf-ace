@@ -837,6 +837,65 @@ export function extractAxStatesAndLevel(
   return { states: [...stateSet], level };
 }
 
+/**
+ * Runs on an element (rect null: its own border box) or on a frame owner (rect: a box in the
+ * child frame's viewport). Centres that box, with instant scrolling, in every scroll container
+ * of this document and in the document itself, and returns the box in this document's viewport.
+ * It never scrolls another document, so nothing is left to propagate asynchronously.
+ */
+export const CENTRE_IN_DOCUMENT_FUNCTION = `function(rect, inline) {
+  const doc = this.ownerDocument;
+  const win = doc.defaultView;
+  const own = this.getBoundingClientRect();
+  let r;
+  if (rect) {
+    const style = win.getComputedStyle(this);
+    r = {
+      x: own.left + this.clientLeft + (parseFloat(style.paddingLeft) || 0) + rect.x,
+      y: own.top + this.clientTop + (parseFloat(style.paddingTop) || 0) + rect.y,
+      width: rect.width,
+      height: rect.height,
+    };
+  } else {
+    r = { x: own.left, y: own.top, width: own.width, height: own.height };
+  }
+  const delta = (start, size, viewStart, viewSize, mode) => {
+    if (mode !== "nearest") return start + size / 2 - (viewStart + viewSize / 2);
+    if (start >= viewStart && start + size <= viewStart + viewSize) return 0;
+    return size > viewSize || start < viewStart ? start - viewStart : start + size - (viewStart + viewSize);
+  };
+  const scrollable = (value) => value !== "visible" && value !== "clip";
+  const parentOf = (el) => el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+  for (let el = parentOf(this); el; el = parentOf(el)) {
+    if (el === doc.body || el === doc.documentElement) continue;
+    const style = win.getComputedStyle(el);
+    const canX = scrollable(style.overflowX) && el.scrollWidth > el.clientWidth;
+    const canY = scrollable(style.overflowY) && el.scrollHeight > el.clientHeight;
+    if (!canX && !canY) continue;
+    const box = el.getBoundingClientRect();
+    const left = el.scrollLeft;
+    const top = el.scrollTop;
+    el.scrollBy({
+      left: canX ? delta(r.x, r.width, box.left + el.clientLeft, el.clientWidth, inline) : 0,
+      top: canY ? delta(r.y, r.height, box.top + el.clientTop, el.clientHeight, "center") : 0,
+      behavior: "instant",
+    });
+    r.x -= el.scrollLeft - left;
+    r.y -= el.scrollTop - top;
+  }
+  const root = doc.documentElement;
+  const x = win.scrollX;
+  const y = win.scrollY;
+  win.scrollBy({
+    left: delta(r.x, r.width, 0, (root && root.clientWidth) || win.innerWidth, inline),
+    top: delta(r.y, r.height, 0, (root && root.clientHeight) || win.innerHeight, "center"),
+    behavior: "instant",
+  });
+  r.x -= win.scrollX - x;
+  r.y -= win.scrollY - y;
+  return r;
+}`;
+
 export function quadBounds(quad: readonly number[]): Rect {
   const xs = [quad[0], quad[2], quad[4], quad[6]];
   const ys = [quad[1], quad[3], quad[5], quad[7]];
@@ -1582,45 +1641,83 @@ export class PaneCdpAdapter {
     return { entry, frame, sessionId: frame.sessionId, objectId };
   }
 
-  private async scrollAncestorIframesIntoView(frameId: string): Promise<void> {
-    const chain: Array<{ parentSessionId?: string; childFrameId: string }> = [];
-    const visitedFrames = new Set<string>();
-    let currentId: string | null = frameId;
-    while (currentId && currentId !== this.mainFrameId && !visitedFrames.has(currentId)) {
-      visitedFrames.add(currentId);
-      const currentFrame = this.frames.get(currentId);
-      if (!currentFrame?.parentId) break;
-      const parent = this.frames.get(currentFrame.parentId);
-      if (!parent) break;
-      chain.unshift({ parentSessionId: parent.sessionId, childFrameId: currentFrame.frameId });
-      currentId = parent.frameId;
+  /**
+   * Where to send trusted mouse input for a ref target. A target inside an out-of-process frame
+   * gets its input on that frame's own session, in the session root's viewport points. Input sent
+   * to the top-level page is routed into child frames by the compositor's hit-test data, which
+   * can still describe the frame's position from before the scroll that just brought the target
+   * into view; the input then misses the target.
+   */
+  private async inputTargetFor(
+    frame: TrackedFrame,
+    cssPoint: Point,
+  ): Promise<{ sessionId?: string; point: Point } | undefined> {
+    if (frame.sessionId === undefined) return undefined;
+    const { sessionRootOffsets } = await this.computeFrameGeometry();
+    const offset = sessionRootOffsets.get(frame.sessionId);
+    if (!offset) return undefined;
+    return { sessionId: frame.sessionId, point: { x: cssPoint.x - offset.x, y: cssPoint.y - offset.y } };
+  }
+
+  /**
+   * Bring a target into view with instant scrolling that completes before measurement.
+   * A main-frame target uses scrollIntoView. A target inside a child frame is centred in its
+   * own document and then, frame by frame, in each ancestor document through the frame owner.
+   * Element.scrollIntoView would also scroll ancestor documents, but across a process boundary
+   * that propagation is asynchronous and can land after the point has been measured.
+   */
+  private async scrollTargetIntoView(
+    frame: TrackedFrame,
+    objectId: string,
+    inline: "center" | "nearest",
+  ): Promise<void> {
+    if (frame.frameId === this.mainFrameId || !frame.parentId) {
+      await this.send(
+        "Runtime.callFunctionOn",
+        {
+          objectId,
+          functionDeclaration: `function() { this.scrollIntoView({ block: 'center', inline: '${inline}', behavior: 'instant' }); }`,
+        },
+        frame.sessionId,
+      );
+      return;
     }
-    for (const step of chain) {
+    const centre = async (sessionId: string | undefined, target: string, rect: Rect | null): Promise<Rect | undefined> => {
+      const res = (await this.send(
+        "Runtime.callFunctionOn",
+        {
+          objectId: target,
+          functionDeclaration: CENTRE_IN_DOCUMENT_FUNCTION,
+          arguments: [{ value: rect }, { value: inline }],
+          returnByValue: true,
+        },
+        sessionId,
+      )) as { result?: { value?: Rect } };
+      return res.result?.value;
+    };
+    let rect = await centre(frame.sessionId, objectId, null);
+    const visited = new Set<string>();
+    let current: TrackedFrame | undefined = frame;
+    while (rect && current?.parentId && current.frameId !== this.mainFrameId && !visited.has(current.frameId)) {
+      visited.add(current.frameId);
+      const parent = this.frames.get(current.parentId);
+      if (!parent) break;
       try {
-        const owner = (await this.send(
-          "DOM.getFrameOwner",
-          { frameId: step.childFrameId },
-          step.parentSessionId,
-        )) as { backendNodeId?: number };
-        if (owner.backendNodeId === undefined) continue;
+        const owner = (await this.send("DOM.getFrameOwner", { frameId: current.frameId }, parent.sessionId)) as {
+          backendNodeId?: number;
+        };
+        if (owner.backendNodeId === undefined) break;
         const resolved = (await this.send(
           "DOM.resolveNode",
           { backendNodeId: owner.backendNodeId },
-          step.parentSessionId,
+          parent.sessionId,
         )) as { object?: { objectId?: string } };
-        if (!resolved.object?.objectId) continue;
-        await this.send(
-          "Runtime.callFunctionOn",
-          {
-            objectId: resolved.object.objectId,
-            functionDeclaration:
-              "function() { this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }",
-          },
-          step.parentSessionId,
-        );
+        if (!resolved.object?.objectId) break;
+        rect = await centre(parent.sessionId, resolved.object.objectId, rect);
       } catch {
-        // ignore if owner cannot be scrolled
+        break;
       }
+      current = parent;
     }
   }
 
@@ -1788,16 +1885,7 @@ export class PaneCdpAdapter {
     }
 
     if (!inView) {
-      await this.scrollAncestorIframesIntoView(frame.frameId);
-      await this.send(
-        "Runtime.callFunctionOn",
-        {
-          objectId,
-          functionDeclaration:
-            "function() { this.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }",
-        },
-        frame.sessionId,
-      );
+      await this.scrollTargetIntoView(frame, objectId, "center");
       ({ center } = await readCenter());
     }
 
@@ -1827,12 +1915,14 @@ export class PaneCdpAdapter {
     while (!visitedSessions.has(currentSession)) {
       visitedSessions.add(currentSession);
       let loc: { backendNodeId?: number; frameId?: string } | undefined;
+      // DOM.getNodeForLocation hit-tests in document coordinates; localX/localY are viewport points.
+      const scroll = (await this.readScrollOffset(currentSession)) ?? { x: 0, y: 0 };
       try {
         loc = (await this.send(
           "DOM.getNodeForLocation",
           {
-            x: Math.round(localX),
-            y: Math.round(localY),
+            x: Math.round(localX + scroll.x),
+            y: Math.round(localY + scroll.y),
             includeUserAgentShadowDOM: false,
           },
           currentSession,
@@ -2134,11 +2224,16 @@ export class PaneCdpAdapter {
   }
 
   private async readMainScrollOffset(): Promise<Point | undefined> {
+    return this.readScrollOffset(undefined);
+  }
+
+  /** Scroll offset of the document at the root of a target session (the page for the main session). */
+  private async readScrollOffset(sessionId: string | undefined): Promise<Point | undefined> {
     try {
       const res = (await this.send(
         "Runtime.evaluate",
         { expression: "({ x: window.scrollX || 0, y: window.scrollY || 0 })", returnByValue: true },
-        undefined,
+        sessionId,
       )) as { result?: { value?: Point } };
       const val = res.result?.value;
       if (val && Number.isFinite(val.x) && Number.isFinite(val.y)) return val;
@@ -2540,6 +2635,7 @@ export class PaneCdpAdapter {
 
       let cssPoint: Point;
       let hit: BrowserHit;
+      let input: { sessionId?: string; point: Point } | undefined;
 
       if ("ref" in target) {
         const resolved = await this.resolveRefTarget(refSpace, target.ref, expect, viewProvider);
@@ -2552,6 +2648,7 @@ export class PaneCdpAdapter {
           viewProvider,
         );
         hit = await this.hitTest(cssPoint.x, cssPoint.y, refSpace, resolved);
+        input = await this.inputTargetFor(resolved.frame, cssPoint);
       } else {
         if (!isPointInViewport(target.point, view.viewport)) {
           throw new BrowserActionError("outside_viewport", "Coordinate target lies outside the pane viewport", {
@@ -2563,29 +2660,30 @@ export class PaneCdpAdapter {
         hit = await this.hitTest(cssPoint.x, cssPoint.y, refSpace);
       }
 
+      const at = input?.point ?? cssPoint;
       await this.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
-        x: cssPoint.x,
-        y: cssPoint.y,
+        x: at.x,
+        y: at.y,
         button: "none",
         buttons: 0,
-      });
+      }, input?.sessionId);
       await this.send("Input.dispatchMouseEvent", {
         type: "mousePressed",
-        x: cssPoint.x,
-        y: cssPoint.y,
+        x: at.x,
+        y: at.y,
         button: "left",
         buttons: 1,
         clickCount: 1,
-      });
+      }, input?.sessionId);
       await this.send("Input.dispatchMouseEvent", {
         type: "mouseReleased",
-        x: cssPoint.x,
-        y: cssPoint.y,
+        x: at.x,
+        y: at.y,
         button: "left",
         buttons: 0,
         clickCount: 1,
-      });
+      }, input?.sessionId);
 
       const afterView = this.requireCurrentView(viewProvider);
       const dispatchedPoint: Point = "point" in target
@@ -2785,16 +2883,7 @@ export class PaneCdpAdapter {
           throw new BrowserActionError("invalid_arguments", "scroll into_view requires a ref target");
         }
         const resolved = await this.resolveRefTarget(refSpace, target.ref, expect, viewProvider);
-        await this.scrollAncestorIframesIntoView(resolved.frame.frameId);
-        await this.send(
-          "Runtime.callFunctionOn",
-          {
-            objectId: resolved.objectId,
-            functionDeclaration:
-              "function() { this.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); }",
-          },
-          resolved.sessionId,
-        );
+        await this.scrollTargetIntoView(resolved.frame, resolved.objectId, "nearest");
         const liveScroll = await this.readMainScrollOffset();
         if (liveScroll) viewProvider.updateScrollOffset?.(liveScroll);
         const afterView = this.requireCurrentView(viewProvider);
@@ -2808,6 +2897,7 @@ export class PaneCdpAdapter {
       }
 
       let cssPoint: Point;
+      let input: { sessionId?: string; point: Point } | undefined;
       if (target && "ref" in target) {
         const resolved = await this.resolveRefTarget(refSpace, target.ref, expect, viewProvider);
         cssPoint = await this.getElementTopCssCenter(
@@ -2818,6 +2908,7 @@ export class PaneCdpAdapter {
           zoom,
           viewProvider,
         );
+        input = await this.inputTargetFor(resolved.frame, cssPoint);
       } else if (target && "point" in target) {
         if (!isPointInViewport(target.point, view.viewport)) {
           throw new BrowserActionError("outside_viewport", "Scroll coordinate target lies outside the pane viewport", {
@@ -2827,20 +2918,33 @@ export class PaneCdpAdapter {
         }
         cssPoint = viewportPointToCssPoint(target.point, zoom);
       } else {
-        cssPoint = viewportPointToCssPoint(
-          { x: view.viewport.width / 2, y: view.viewport.height / 2 },
-          zoom,
+        // No target scrolls the page itself, whatever scroller lies under the viewport centre.
+        const cssDelta = viewportPointToCssPoint(delta, zoom);
+        await this.send(
+          "Runtime.evaluate",
+          {
+            expression: `window.scrollBy({ left: ${cssDelta.x}, top: ${cssDelta.y}, behavior: "instant" })`,
+          },
+          undefined,
         );
+        const pageScroll = await this.readMainScrollOffset();
+        if (pageScroll) viewProvider.updateScrollOffset?.(pageScroll);
+        const pageView = this.requireCurrentView(viewProvider);
+        return {
+          view: pageScroll ? { ...pageView, viewport: { ...pageView.viewport, scrollOffset: pageScroll } } : pageView,
+          dispatched: { delta },
+        };
       }
 
       const cssDelta = viewportPointToCssPoint(delta, zoom);
+      const at = input?.point ?? cssPoint;
       await this.send("Input.dispatchMouseEvent", {
         type: "mouseWheel",
-        x: cssPoint.x,
-        y: cssPoint.y,
+        x: at.x,
+        y: at.y,
         deltaX: cssDelta.x,
         deltaY: cssDelta.y,
-      });
+      }, input?.sessionId);
 
       const liveScroll = await this.readMainScrollOffset();
       if (liveScroll) viewProvider.updateScrollOffset?.(liveScroll);
