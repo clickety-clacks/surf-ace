@@ -542,6 +542,35 @@ export class BrowserLedger {
   }
 }
 
+export async function withInFlightWindowSeam<T>(
+  inFlight: Map<string, { target: Target; fingerprint: string }>,
+  key: string,
+  entry: { target: Target; fingerprint: string },
+  windowEdit: <R>(op: () => Promise<R>) => Promise<R>,
+  seamOp: () => Promise<T>,
+): Promise<T> {
+  inFlight.set(key, entry);
+  let cleared = false;
+  const clear = () => {
+    if (!cleared) {
+      cleared = true;
+      inFlight.delete(key);
+    }
+  };
+  try {
+    return await windowEdit(async () => {
+      try {
+        return await seamOp();
+      } finally {
+        clear();
+      }
+    });
+  } catch (error) {
+    clear();
+    throw error;
+  }
+}
+
 // --- Per-pane Browser Queue & Blocked State (§5.2) ---
 
 export class PerPaneBrowserQueue {
@@ -882,110 +911,6 @@ export function filterInteractiveNodes(nodes: readonly BrowserNode[]): BrowserNo
   return result;
 }
 
-export type FrameBuildContext = {
-  frameId: string;
-  frameAlias: string;
-  loaderId: string;
-  refSpace: BrowserRefSpace;
-  domRectsCss: ReadonlyMap<number, readonly [number, number, number, number]>;
-  frameOriginCss: Point;
-  scrollOffsetCss: Point;
-  viewport: { width: number; height: number };
-  zoom: number;
-  activeBackendIds: ReadonlySet<number>;
-  selectOptionsByBackendId: ReadonlyMap<number, Array<{ value: string; label: string; selected: boolean }>>;
-  childFramesByOwnerBackendId: ReadonlyMap<number, { nodes: BrowserNode[]; setOwnerRef: (ref: BrowserRef) => void }>;
-};
-
-export function buildFrameAxNodes(axNodes: readonly CdpAxNode[], ctx: FrameBuildContext): BrowserNode[] {
-  if (!axNodes.length) return [];
-  const byId = new Map<string, CdpAxNode>();
-  const referenced = new Set<string>();
-  for (const node of axNodes) {
-    byId.set(node.nodeId, node);
-    for (const childId of node.childIds ?? []) referenced.add(childId);
-  }
-  const roots = axNodes.filter((node) => !referenced.has(node.nodeId));
-  const visited = new Set<string>();
-
-  const build = (axNode: CdpAxNode): BrowserNode[] => {
-    if (visited.has(axNode.nodeId)) return [];
-    visited.add(axNode.nodeId);
-
-    const childResults: BrowserNode[] = [];
-    for (const childId of axNode.childIds ?? []) {
-      const child = byId.get(childId);
-      if (child) childResults.push(...build(child));
-    }
-
-    const rawRole = axNode.role?.value;
-    const role = normalizeAxRole(rawRole);
-    const backendId = axNode.backendDOMNodeId;
-    const ownsChildFrame = backendId !== undefined ? ctx.childFramesByOwnerBackendId.get(backendId) : undefined;
-
-    const drop =
-      !ownsChildFrame &&
-      (axNode.ignored === true ||
-        STRUCTURAL_DROP_ROLES.has(rawRole ?? "") ||
-        STRUCTURAL_DROP_ROLES.has(role) ||
-        backendId === undefined);
-
-    if (drop) {
-      return childResults;
-    }
-
-    const effectiveBackendId = backendId!;
-    const name = typeof axNode.name?.value === "string" ? axNode.name.value : "";
-    const { states, level } = extractAxStatesAndLevel(axNode, ctx.activeBackendIds.has(effectiveBackendId));
-    const ref = ctx.refSpace.assign(ctx.frameId, ctx.loaderId, effectiveBackendId, ownsChildFrame ? "iframe" : role, name);
-
-    const rawRect = ctx.domRectsCss.get(effectiveBackendId);
-    const rect = rawRect
-      ? cssRectToViewportRect(rawRect, ctx.frameOriginCss, ctx.scrollOffsetCss, ctx.zoom)
-      : null;
-    const inViewport = isRectInViewport(rect, ctx.viewport);
-
-    const node: BrowserNode = {
-      ref,
-      role: ownsChildFrame ? "iframe" : role,
-      name,
-      frame: ctx.frameAlias,
-      rect,
-      inViewport,
-      states,
-    };
-
-    if (axNode.value?.value !== undefined && axNode.value.value !== null) {
-      node.value = String(axNode.value.value);
-    }
-    const desc = axNode.description?.value;
-    if (typeof desc === "string" && desc.length > 0) {
-      node.description = desc;
-    }
-    if (level !== undefined) {
-      node.level = level;
-    }
-    const options = ctx.selectOptionsByBackendId.get(effectiveBackendId);
-    if (options) {
-      node.options = options;
-    }
-
-    if (ownsChildFrame) {
-      ownsChildFrame.setOwnerRef(ref);
-      const stitched = [...childResults, ...ownsChildFrame.nodes];
-      if (stitched.length > 0) node.children = stitched;
-    } else if (childResults.length > 0) {
-      node.children = childResults;
-    }
-
-    return [node];
-  };
-
-  const top: BrowserNode[] = [];
-  for (const root of roots) top.push(...build(root));
-  return top;
-}
-
 // --- Live CDP Adapter per Pane WebContents (§6.1 - §6.3) ---
 
 export type CdpDebuggerLike = {
@@ -1087,6 +1012,7 @@ export class PaneCdpAdapter {
   private frames = new Map<string, TrackedFrame>();
   private mainFrameId?: string;
   private boundMainDocument?: { documentId: string; loaderId?: string };
+  private consumedMainLoaderId?: string;
   private dialog?: BrowserDialogInfo;
   private unresponsive = false;
 
@@ -1128,10 +1054,20 @@ export class PaneCdpAdapter {
   }
 
   onMainDocumentNavigated(documentId: string): void {
+    if (this.boundMainDocument?.loaderId) {
+      this.consumedMainLoaderId = this.boundMainDocument.loaderId;
+    }
     if (this.mainFrameId) {
       this.callbacks.onFrameDocumentReplaced(this.mainFrameId);
       const mainFrame = this.frames.get(this.mainFrameId);
-      this.boundMainDocument = { documentId, loaderId: mainFrame?.loaderId };
+      const freshLoaderId =
+        mainFrame?.loaderId && mainFrame.loaderId !== this.consumedMainLoaderId
+          ? mainFrame.loaderId
+          : undefined;
+      this.boundMainDocument = { documentId, loaderId: freshLoaderId };
+      if (freshLoaderId) {
+        this.consumedMainLoaderId = freshLoaderId;
+      }
     } else {
       this.boundMainDocument = { documentId };
     }
@@ -1211,6 +1147,9 @@ export class PaneCdpAdapter {
       this.mainFrameId = f.id;
       if (currentDocumentId && (!this.boundMainDocument || this.boundMainDocument.documentId === currentDocumentId)) {
         this.boundMainDocument = { documentId: currentDocumentId, loaderId: f.loaderId };
+        this.consumedMainLoaderId = f.loaderId;
+      } else if (!this.boundMainDocument) {
+        this.consumedMainLoaderId = f.loaderId;
       }
     }
     const existing = this.frames.get(f.id);
@@ -1301,6 +1240,7 @@ export class PaneCdpAdapter {
         }
         if (frame.id === this.mainFrameId && this.boundMainDocument && this.boundMainDocument.loaderId === undefined) {
           this.boundMainDocument.loaderId = frame.loaderId;
+          this.consumedMainLoaderId = frame.loaderId;
         }
         break;
       }
@@ -1500,8 +1440,10 @@ export class PaneCdpAdapter {
         });
       }
       this.boundMainDocument.loaderId = liveLoaderId;
+      this.consumedMainLoaderId = liveLoaderId;
     } else {
       this.boundMainDocument = { documentId: expect.documentId, loaderId: liveLoaderId };
+      this.consumedMainLoaderId = liveLoaderId;
     }
     // Confirm display-side documentId did not advance while querying Page.getFrameTree.
     const afterView = this.requireCurrentView(viewProvider);
@@ -1642,8 +1584,10 @@ export class PaneCdpAdapter {
 
   private async scrollAncestorIframesIntoView(frameId: string): Promise<void> {
     const chain: Array<{ parentSessionId?: string; childFrameId: string }> = [];
+    const visitedFrames = new Set<string>();
     let currentId: string | null = frameId;
-    while (currentId && currentId !== this.mainFrameId) {
+    while (currentId && currentId !== this.mainFrameId && !visitedFrames.has(currentId)) {
+      visitedFrames.add(currentId);
       const currentFrame = this.frames.get(currentId);
       if (!currentFrame?.parentId) break;
       const parent = this.frames.get(currentFrame.parentId);
@@ -1680,15 +1624,107 @@ export class PaneCdpAdapter {
     }
   }
 
+  private async isElementClippedByAncestor(sessionId: string | undefined, objectId: string): Promise<boolean> {
+    try {
+      const check = (await this.send(
+        "Runtime.callFunctionOn",
+        {
+          objectId,
+          functionDeclaration: `function() {
+            if (!this || typeof this.getBoundingClientRect !== "function") return false;
+            const r = this.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return true;
+            let cx = r.left + r.width / 2;
+            let cy = r.top + r.height / 2;
+            let doc = this.ownerDocument || document;
+            let win = doc.defaultView;
+            if (win) {
+              const vw = doc.documentElement ? doc.documentElement.clientWidth || win.innerWidth : win.innerWidth;
+              const vh = doc.documentElement ? doc.documentElement.clientHeight || win.innerHeight : win.innerHeight;
+              if (cx < 0 || cy < 0 || cx > vw || cy > vh) return true;
+            }
+            const clipsAxis = (ov) => ov === "auto" || ov === "scroll" || ov === "hidden" || ov === "clip";
+            const visitedDocs = new Set([doc]);
+            let cur = this;
+            while (cur) {
+              const curWin = (cur.ownerDocument || doc).defaultView;
+              const curStyle = curWin && curWin.getComputedStyle ? curWin.getComputedStyle(cur) : null;
+              const isFixed = curStyle && curStyle.position === "fixed";
+              let parent = null;
+              if (!isFixed) {
+                parent = cur.parentElement;
+                if (!parent && cur.getRootNode) {
+                  const root = cur.getRootNode();
+                  if (root && root.host) parent = root.host;
+                }
+              }
+              if (parent) {
+                if (parent !== doc.body && parent !== doc.documentElement) {
+                  const pWin = (parent.ownerDocument || doc).defaultView;
+                  const style = pWin && pWin.getComputedStyle ? pWin.getComputedStyle(parent) : null;
+                  if (style) {
+                    const clipX = clipsAxis(style.overflowX) || clipsAxis(style.overflow);
+                    const clipY = clipsAxis(style.overflowY) || clipsAxis(style.overflow);
+                    if (clipX || clipY) {
+                      const pr = parent.getBoundingClientRect();
+                      const left = pr.left + (parent.clientLeft || 0);
+                      const top = pr.top + (parent.clientTop || 0);
+                      const right = parent.clientWidth > 0 ? left + parent.clientWidth : pr.right;
+                      const bottom = parent.clientHeight > 0 ? top + parent.clientHeight : pr.bottom;
+                      if (clipX && (cx < left || cx > right)) return true;
+                      if (clipY && (cy < top || cy > bottom)) return true;
+                    }
+                  }
+                }
+                cur = parent;
+                continue;
+              }
+              const frameEl = win && win.frameElement;
+              if (!frameEl || typeof frameEl.getBoundingClientRect !== "function") break;
+              const parentDoc = frameEl.ownerDocument;
+              if (!parentDoc || visitedDocs.has(parentDoc)) break;
+              visitedDocs.add(parentDoc);
+              const fr = frameEl.getBoundingClientRect();
+              const pWin = parentDoc.defaultView;
+              const fStyle = pWin && pWin.getComputedStyle ? pWin.getComputedStyle(frameEl) : null;
+              const bl = fStyle ? parseFloat(fStyle.borderLeftWidth) || 0 : 0;
+              const bt = fStyle ? parseFloat(fStyle.borderTopWidth) || 0 : 0;
+              const pl = fStyle ? parseFloat(fStyle.paddingLeft) || 0 : 0;
+              const pt = fStyle ? parseFloat(fStyle.paddingTop) || 0 : 0;
+              cx += fr.left + bl + pl;
+              cy += fr.top + bt + pt;
+              if (cx < fr.left || cx > fr.right || cy < fr.top || cy > fr.bottom) return true;
+              doc = parentDoc;
+              win = pWin;
+              if (win) {
+                const vw = doc.documentElement ? doc.documentElement.clientWidth || win.innerWidth : win.innerWidth;
+                const vh = doc.documentElement ? doc.documentElement.clientHeight || win.innerHeight : win.innerHeight;
+                if (cx < 0 || cy < 0 || cx > vw || cy > vh) return true;
+              }
+              cur = frameEl;
+            }
+            return false;
+          }`,
+          returnByValue: true,
+        },
+        sessionId,
+      )) as { result?: { value?: boolean } };
+      return check.result?.value === true;
+    } catch {
+      return false;
+    }
+  }
+
   private async getElementTopCssCenter(
     entry: RefEntry,
     frame: TrackedFrame,
     objectId: string,
     viewport: Viewport,
     zoom: number,
+    viewProvider: ViewProvider,
   ): Promise<Point> {
-    const readCenter = async (): Promise<Point | undefined> => {
-      const { sessionRootOffsets } = await this.computeFrameGeometry();
+    const readCenter = async (): Promise<{ center?: Point; frameRectsCss: Map<string, Rect> }> => {
+      const { sessionRootOffsets, frameRectsCss } = await this.computeFrameGeometry();
       const sessionOffset = sessionRootOffsets.get(frame.sessionId) ?? { x: 0, y: 0 };
       try {
         const { quads } = (await this.send(
@@ -1703,7 +1739,7 @@ export class PaneCdpAdapter {
         });
         if (valid) {
           const c = quadCenter(valid);
-          return { x: sessionOffset.x + c.x, y: sessionOffset.y + c.y };
+          return { center: { x: sessionOffset.x + c.x, y: sessionOffset.y + c.y }, frameRectsCss };
         }
       } catch {
         // Fallback to getBoxModel below
@@ -1717,19 +1753,39 @@ export class PaneCdpAdapter {
         const q = model?.content ?? model?.border;
         if (q && q.length >= 8) {
           const c = quadCenter(q);
-          return { x: sessionOffset.x + c.x, y: sessionOffset.y + c.y };
+          return { center: { x: sessionOffset.x + c.x, y: sessionOffset.y + c.y }, frameRectsCss };
         }
       } catch {
         // ignore
       }
-      return undefined;
+      return { center: undefined, frameRectsCss };
+    };
+
+    const isInsideAncestorFrameRects = (pt: Point, frameRectsCss: Map<string, Rect>): boolean => {
+      const visited = new Set<string>();
+      let fid: string | null = frame.frameId;
+      while (fid && fid !== this.mainFrameId && !visited.has(fid)) {
+        visited.add(fid);
+        const rect = frameRectsCss.get(fid);
+        if (rect && (pt.x < rect.x || pt.x > rect.x + rect.width || pt.y < rect.y || pt.y > rect.y + rect.height)) {
+          return false;
+        }
+        fid = this.frames.get(fid)?.parentId ?? null;
+      }
+      return true;
     };
 
     const safeZoom = zoom > 0 ? zoom : 1;
-    let center = await readCenter();
-    const inView =
+    let { center, frameRectsCss } = await readCenter();
+    let inView =
       center !== undefined &&
-      isPointInViewport({ x: center.x * safeZoom, y: center.y * safeZoom }, viewport);
+      isPointInViewport({ x: center.x * safeZoom, y: center.y * safeZoom }, viewport) &&
+      isInsideAncestorFrameRects(center, frameRectsCss);
+
+    if (inView) {
+      const clipped = await this.isElementClippedByAncestor(frame.sessionId, objectId);
+      if (clipped) inView = false;
+    }
 
     if (!inView) {
       await this.scrollAncestorIframesIntoView(frame.frameId);
@@ -1742,11 +1798,13 @@ export class PaneCdpAdapter {
         },
         frame.sessionId,
       );
-      center = await readCenter();
+      ({ center } = await readCenter());
     }
 
     if (!center) {
-      throw new BrowserActionError("outside_viewport", "The target element has no visible geometry");
+      throw new BrowserActionError("outside_viewport", "The target element has no visible geometry", {
+        view: this.requireCurrentView(viewProvider),
+      });
     }
     return center;
   }
@@ -1764,8 +1822,10 @@ export class PaneCdpAdapter {
     let localY = cssY;
     let hitBackendNodeId: number | undefined;
     let hitFrameId: string | undefined;
+    const visitedSessions = new Set<string | undefined>();
 
-    for (let depth = 0; depth < 16; depth++) {
+    while (!visitedSessions.has(currentSession)) {
+      visitedSessions.add(currentSession);
       let loc: { backendNodeId?: number; frameId?: string } | undefined;
       try {
         loc = (await this.send(
@@ -1788,7 +1848,7 @@ export class PaneCdpAdapter {
       const ownerKey: string | undefined = hitFrameId ? `${hitFrameId}\0${hitBackendNodeId}` : undefined;
       const childFrameId: string | undefined = ownerKey ? childFrameByOwnerKey.get(ownerKey) : undefined;
       const childFrame: TrackedFrame | undefined = childFrameId ? this.frames.get(childFrameId) : undefined;
-      if (childFrame && childFrame.sessionId !== currentSession) {
+      if (childFrame && childFrame.sessionId !== currentSession && !visitedSessions.has(childFrame.sessionId)) {
         try {
           const { model } = (await this.send(
             "DOM.getBoxModel",
@@ -1937,15 +1997,21 @@ export class PaneCdpAdapter {
   ): Promise<{ sessionId?: string; editable: boolean; focused: BrowserHit | null }> {
     let currentSession: string | undefined = undefined;
     const { childFrameByOwnerKey } = await this.computeFrameGeometry();
+    const visitedSessions = new Set<string | undefined>();
 
-    for (let depth = 0; depth < 16; depth++) {
+    while (!visitedSessions.has(currentSession)) {
+      visitedSessions.add(currentSession);
       const evalRes = (await this.send(
         "Runtime.evaluate",
         {
           expression: `(() => {
             let doc = document;
-            while (doc.activeElement && doc.activeElement.tagName === 'IFRAME' && doc.activeElement.contentDocument) {
-              doc = doc.activeElement.contentDocument;
+            const visitedDocs = new Set([doc]);
+            while (doc.activeElement && (doc.activeElement.tagName || "").toUpperCase() === 'IFRAME' && doc.activeElement.contentDocument) {
+              const nextDoc = doc.activeElement.contentDocument;
+              if (visitedDocs.has(nextDoc)) break;
+              visitedDocs.add(nextDoc);
+              doc = nextDoc;
             }
             return doc.activeElement;
           })()`,
@@ -1968,7 +2034,7 @@ export class PaneCdpAdapter {
         for (const [ownerKey, childFrameId] of childFrameByOwnerKey) {
           if (ownerKey.endsWith(`\0${backendNodeId}`)) {
             const candidate = this.frames.get(childFrameId);
-            if (candidate && candidate.sessionId !== currentSession) {
+            if (candidate && candidate.sessionId !== currentSession && !visitedSessions.has(candidate.sessionId)) {
               matchedChild = candidate;
               break;
             }
@@ -1985,11 +2051,14 @@ export class PaneCdpAdapter {
         {
           objectId,
           functionDeclaration: `function() {
-            if (!this || this === document.documentElement) return { editable: false, isBody: false };
-            if (this === document.body && !this.isContentEditable) return { editable: false, isBody: true };
+            if (!this || this.nodeType !== 1) return { editable: false, isBody: false };
+            const doc = this.ownerDocument || document;
+            if (this === doc.documentElement) return { editable: false, isBody: false };
+            if (this === doc.body && !this.isContentEditable) return { editable: false, isBody: true };
             if (this.isContentEditable) return { editable: true, isBody: false };
-            if (this instanceof HTMLTextAreaElement) return { editable: !this.disabled && !this.readOnly, isBody: false };
-            if (this instanceof HTMLInputElement) {
+            const tag = (this.tagName || "").toUpperCase();
+            if (tag === "TEXTAREA") return { editable: !this.disabled && !this.readOnly, isBody: false };
+            if (tag === "INPUT") {
               const nonText = new Set(["button","submit","reset","checkbox","radio","file","image","hidden","range","color"]);
               return { editable: !this.disabled && !this.readOnly && !nonText.has((this.type || "text").toLowerCase()), isBody: false };
             }
@@ -2031,10 +2100,11 @@ export class PaneCdpAdapter {
       {
         objectId,
         functionDeclaration: `function() {
-          if (!this) return false;
+          if (!this || this.nodeType !== 1) return false;
           if (this.isContentEditable) return true;
-          if (this instanceof HTMLTextAreaElement) return !this.disabled && !this.readOnly;
-          if (this instanceof HTMLInputElement) {
+          const tag = (this.tagName || "").toUpperCase();
+          if (tag === "TEXTAREA") return !this.disabled && !this.readOnly;
+          if (tag === "INPUT") {
             const nonText = new Set(["button","submit","reset","checkbox","radio","file","image","hidden","range","color"]);
             return !this.disabled && !this.readOnly && !nonText.has((this.type || "text").toLowerCase());
           }
@@ -2156,13 +2226,17 @@ export class PaneCdpAdapter {
             {
               expression: `(() => {
                 let doc = document;
-                while (doc.activeElement && doc.activeElement.tagName === 'IFRAME' && doc.activeElement.contentDocument) {
-                  doc = doc.activeElement.contentDocument;
+                const visitedDocs = new Set([doc]);
+                while (doc.activeElement && (doc.activeElement.tagName || "").toUpperCase() === 'IFRAME' && doc.activeElement.contentDocument) {
+                  const nextDoc = doc.activeElement.contentDocument;
+                  if (visitedDocs.has(nextDoc)) break;
+                  visitedDocs.add(nextDoc);
+                  doc = nextDoc;
                 }
                 const el = doc.activeElement;
                 if (!el || el === doc.documentElement) return null;
                 if (el === doc.body && !el.isContentEditable && el.tabIndex < 0) return null;
-                if (el.tagName === 'IFRAME') return null;
+                if ((el.tagName || "").toUpperCase() === 'IFRAME') return null;
                 return el;
               })()`,
               returnByValue: false,
@@ -2227,8 +2301,8 @@ export class PaneCdpAdapter {
                     {
                       objectId: resolved.object.objectId,
                       functionDeclaration: `function() {
-                        if (!(this instanceof HTMLSelectElement)) return null;
-                        return Array.from(this.options).map((o) => ({
+                        if (!this || this.nodeType !== 1 || (this.tagName || "").toUpperCase() !== "SELECT") return null;
+                        return Array.from(this.options || []).map((o) => ({
                           value: o.value,
                           label: o.label || (o.textContent || "").trim(),
                           selected: Boolean(o.selected),
@@ -2475,6 +2549,7 @@ export class PaneCdpAdapter {
           resolved.objectId,
           view.viewport,
           zoom,
+          viewProvider,
         );
         hit = await this.hitTest(cssPoint.x, cssPoint.y, refSpace, resolved);
       } else {
@@ -2597,14 +2672,17 @@ export class PaneCdpAdapter {
         {
           objectId: resolved.objectId,
           functionDeclaration: `function() {
-            if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+            if (!this || this.nodeType !== 1) return;
+            const tag = (this.tagName || "").toUpperCase();
+            if (tag === "INPUT" || tag === "TEXTAREA") {
               if (typeof this.select === "function") {
                 try { this.select(); } catch {}
               }
             } else if (this.isContentEditable) {
-              const range = document.createRange();
+              const doc = this.ownerDocument || document;
+              const range = doc.createRange();
               range.selectNodeContents(this);
-              const sel = document.getSelection();
+              const sel = doc.getSelection();
               if (sel) {
                 sel.removeAllRanges();
                 sel.addRange(range);
@@ -2738,6 +2816,7 @@ export class PaneCdpAdapter {
           resolved.objectId,
           view.viewport,
           zoom,
+          viewProvider,
         );
       } else if (target && "point" in target) {
         if (!isPointInViewport(target.point, view.viewport)) {
@@ -2793,10 +2872,10 @@ export class PaneCdpAdapter {
           objectId: resolved.objectId,
           arguments: [{ value: values }],
           functionDeclaration: `function(requested) {
-            if (!(this instanceof HTMLSelectElement)) {
+            if (!this || this.nodeType !== 1 || (this.tagName || "").toUpperCase() !== "SELECT") {
               return { ok: false, error: "not_select" };
             }
-            const opts = Array.from(this.options);
+            const opts = Array.from(this.options || []);
             const matched = [];
             const missing = [];
             for (const req of requested) {
@@ -2817,11 +2896,12 @@ export class PaneCdpAdapter {
             for (const opt of opts) {
               opt.selected = selectedSet.has(opt);
             }
-            this.dispatchEvent(new Event("input", { bubbles: true }));
-            this.dispatchEvent(new Event("change", { bubbles: true }));
+            const EventCtor = (this.ownerDocument && this.ownerDocument.defaultView && this.ownerDocument.defaultView.Event) || Event;
+            this.dispatchEvent(new EventCtor("input", { bubbles: true }));
+            this.dispatchEvent(new EventCtor("change", { bubbles: true }));
             return {
               ok: true,
-              selected: Array.from(this.selectedOptions).map((o) => o.value),
+              selected: Array.from(this.selectedOptions || opts.filter((o) => o.selected)).map((o) => o.value),
             };
           }`,
           returnByValue: true,

@@ -35,6 +35,7 @@ import {
   paneAssignmentKeyOf,
   parsePressKey,
   resolveAvailableActions,
+  withInFlightWindowSeam,
   type BrowserBlockedState,
   type BrowserPaneRuntime,
   type ViewProvider,
@@ -805,8 +806,6 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
       }
       return {
         paneRef: found.pane.ref,
-        entryId: entry.entryId,
-        documentId: view.documentId,
       };
     });
 
@@ -846,17 +845,12 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
         if (!wcInfo || !view) {
           return resultFor(message, "failed", { code: "browser_unavailable", message: "The pane browser process is unavailable" });
         }
-        if (entry.entryId !== seam.entryId || view.documentId !== seam.documentId) {
-          return resultFor(message, "failed", {
-            code: "stale_view",
-            message: "The page view changed before snapshot collection",
-            details: { view },
-          });
-        }
+        const startEntryId = entry.entryId;
+        const startDocumentId = view.documentId;
         const adapter = getOrCreateCdpAdapter(found.pane.ref, wcInfo.contents, wcInfo.unresponsive);
-        const refSpace = browserRefSpaces.getOrCreate(paneAssignmentKey, entry.entryId);
+        const refSpace = browserRefSpaces.getOrCreate(paneAssignmentKey, startEntryId);
         try {
-          const browser = await adapter.snapshot(refSpace, interactive, viewProvider, seam.entryId, seam.documentId);
+          const browser = await adapter.snapshot(refSpace, interactive, viewProvider, startEntryId, startDocumentId);
           return {
             controllerId: message.controllerId,
             requestId: message.requestId,
@@ -870,11 +864,17 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
     });
   }
 
-  // Browser acts: check display-side state ONLY on windowEdit, insert pending ledger entry synchronously,
-  // enqueue onto per-pane browser queue, and release windowEdit immediately without awaiting CDP/renderer!
-  const seamResult = await windowEdit(windowRef, async (): Promise<
+  // Browser acts: register synchronously in inFlight before awaiting windowEdit, check display-side state ONLY on
+  // windowEdit, insert pending ledger entry synchronously, enqueue onto per-pane browser queue, and release
+  // windowEdit immediately without awaiting CDP/renderer.
+  const seamResult = await withInFlightWindowSeam<
     { immediate: Record<string, unknown> } | { responsePromise: Promise<Record<string, unknown>> }
-  > => {
+  >(
+    inFlight,
+    key,
+    { target: message.target, fingerprint: signature },
+    (op) => windowEdit(windowRef, op),
+    async () => {
     const existingLedger = browserLedger.lookup(key, message.target, signature);
     if (existingLedger) {
       return { immediate: existingLedger.conflict ? conflict(message) : existingLedger.result };
@@ -1134,8 +1134,9 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
       },
     });
 
-    return { responsePromise };
-  });
+      return { responsePromise };
+    },
+  );
 
   if ("immediate" in seamResult) return seamResult.immediate;
   return seamResult.responsePromise;
