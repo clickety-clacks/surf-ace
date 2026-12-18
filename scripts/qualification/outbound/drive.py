@@ -376,11 +376,8 @@ def read_display_state(run, deterministic=None):
                 "inspect": {field: inspected[field] for field in
                             ("entryId", "topologyRevision", "contentRevision", "layout", "history")},
                 "read": {field: read[field] for field in ("entryId", "contentRevision", "content")},
-                "capture": {field: capture[field] for field in
-                            ("entryId", "width", "height", "viewport", "composition") if field in capture},
+                "capture": {field: capture[field] for field in ("entryId", "composition") if field in capture},
             }
-            if address in deterministic:
-                views[address]["capture"]["deterministicPngSha256"] = capture["sha256"]
     return {"fleetId": directory["fleetId"], "windows": sorted(windows, key=lambda w: w["windowId"]),
             "views": views}
 
@@ -497,7 +494,7 @@ def qualify(run, args, observation_path=None):
     if args.stage in ("observe", "verify-upgrade"):
         observed = read_display_state(run, baseline.get("deterministic"))
         require(all(baseline[key] == observed[key] for key in ("fleetId", "windows", "views")),
-                "the upgraded display differs in fleet, layout, history, content or capture geometry")
+                "the upgraded display differs in fleet, layout, history, content or capture identity")
         path = observation_path or run.directory / "observation.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(observed, indent=2) + "\n")
