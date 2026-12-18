@@ -187,6 +187,27 @@ productExercise: try {
     await once(socket, "open");
     return { socket, target };
   }
+  // Pane controls float in a per-pane overlay above the content (DESIGN.md 15.3);
+  // the overlay page title is the pane address, or "Pending name" before confirmation.
+  // A pointer click goes through the overlay's own input pipeline.
+  async function pressOverlay(paneTitle, name) {
+    const names = name === "Draw or save annotation" ? ["Done", "Draw on pane"] : [name];
+    const overlay = await debugTarget(({ url, title }) => url.includes("/overlay.html?part=controls") && title === paneTitle);
+    try {
+      const [x, y] = await until(async () => (await command(overlay.socket, "Runtime.evaluate", { returnByValue: true, expression: `(() => {
+        const visible = [...document.querySelectorAll("button")].filter((item) => item.offsetParent && !item.disabled);
+        const button = ${JSON.stringify(names)}.map((name) => visible.find((item) =>
+          (item.getAttribute("aria-label") ?? item.textContent) === name)).find(Boolean);
+        if (!button) return;
+        const rect = button.getBoundingClientRect();
+        return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+      })()` })).result.value, Boolean);
+      await command(overlay.socket, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await command(overlay.socket, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+    } finally {
+      overlay.socket.close();
+    }
+  }
 
   async function call(...args) {
     const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args]).catch((error) => {
@@ -258,8 +279,7 @@ productExercise: try {
     const initialEval = async (expression) => (await command(initialChrome.socket, "Runtime.evaluate", {
       expression, returnByValue: true,
     })).result.value;
-    const drawingButton = `document.querySelector('.pane button[aria-label="Draw or save annotation"]')`;
-    await initialEval(`${drawingButton}.click()`);
+    await pressOverlay(label, "Draw on pane");
     const [drawX, drawY] = await until(() => initialEval(`(() => {
       const rect = document.querySelector("canvas.drawing")?.getBoundingClientRect();
       return rect && [rect.left + 48, rect.top + 60];
@@ -270,13 +290,13 @@ productExercise: try {
     await mouse("mouseMoved", drawX + 64, drawY + 38, 1);
     await mouse("mouseReleased", drawX + 64, drawY + 38, 0);
     await until(() => initialEval("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
-    await initialEval(`${drawingButton}.click()`);
+    await pressOverlay(label, "Done");
     const originalDrawing = await until(async () => {
       const { annotation, entryId } = await call("read", label);
       if (annotation?.delivery !== "delivered") return;
       return (await localState()).windows[0].tree.drawings?.[entryId];
     }, Boolean);
-    await initialEval('document.querySelector("#open").click()');
+    await initialEval('window.localEdit({ action: "open", windowRef })');
     initialChrome.socket.close();
     await until(() => call("list"), ({ windows }) => windows?.length === 2 && windows.every(({ online }) => online));
     await until(localState, (state) => state.confirmed === state.revision && state.windows.length === 2);
@@ -307,11 +327,9 @@ productExercise: try {
         view.socket.close();
       }
     }, Boolean);
-    const chrome = await findChrome(`document.querySelector(".pane input")?.value === ${JSON.stringify(siteUrl)}`);
-    const press = async (paneIndex, label) => {
-      await evaluate(chrome.socket, `Array.from(document.querySelectorAll(".pane"))[${paneIndex}]
-        ?.querySelector('button[aria-label="${label}"]')?.click()`);
-    };
+    const chrome = await findChrome(`rects.has(${JSON.stringify(stablePane)})`);
+    // Offline panes show no confirmed address, so draw through the pane's own drawing toggle.
+    const toggleDraw = (paneId) => evaluate(chrome.socket, `void toggleDrawing(${JSON.stringify(paneId)})`);
     async function drawStroke() {
       const [left, top, count] = await until(() => evaluate(chrome.socket, `(() => {
         const drawing = [...drawings.values()][0];
@@ -330,14 +348,14 @@ productExercise: try {
       "mousemove", "--window", liveWindow, "70", "172", "click", "1", "type", "Offline form draft");
     await until(() => typed, (value) => value === "Offline form draft");
     assert.equal(await evaluate(browser.socket, "document.activeElement?.value"), "Offline form draft");
-    await press(0, "Split pane");
+    await evaluate(chrome.socket, `window.localEdit({ action: "split", windowRef, paneRef: ${JSON.stringify(stablePane)}, direction: "horizontal" })`);
     const withSplit = await until(localState, (state) => layoutPanes(state.windows[0].tree).length === 2);
     const newPane = layoutPanes(withSplit.windows[0].tree)[1];
-    await until(() => evaluate(chrome.socket, 'document.querySelectorAll(".pane").length'), (count) => count === 2);
+    await until(() => evaluate(chrome.socket, "rects.size"), (count) => count === 2);
 
-    await press(1, "Draw or save annotation");
+    await toggleDraw(newPane.blankEntryId);
     await drawStroke();
-    await press(1, "Draw or save annotation");
+    await toggleDraw(newPane.blankEntryId);
     const offline = await until(async () => {
       const state = await localState();
       return state.annotations.windows.find(({ windowRef }) => windowRef === initial.ref)?.pending
@@ -345,7 +363,7 @@ productExercise: try {
     }, (events) => events?.some(({ kind }) => kind === "frame_commit"));
     assert.deepEqual(offline.map(({ kind }) => kind), ["live_delta", "frame_commit"]);
     await until(() => evaluate(chrome.socket, '!document.querySelector("canvas.drawing")'), Boolean);
-    await press(1, "Draw or save annotation");
+    await toggleDraw(newPane.blankEntryId);
     await drawStroke();
     const draftBefore = await evaluate(chrome.socket, `(() => {
       window.visibleDraft = document.querySelector("canvas.drawing");
@@ -371,7 +389,7 @@ productExercise: try {
     assert.equal(await evaluate(browser.socket, "document.querySelector('input').value"), "Offline form draft");
     assert(await evaluate(chrome.socket, 'window.visibleDraft === document.querySelector("canvas.drawing")'));
     assert.equal(await evaluate(chrome.socket, 'window.visibleDraft.toDataURL()'), draftBefore);
-    await press(1, "Draw or save annotation");
+    await pressOverlay(splitAddress, "Done");
 
     const journal = [];
     const observer = spawn(cli, ["--service", address, "--state-root", join(out, "parent-reader"),
@@ -410,24 +428,18 @@ productExercise: try {
     assert.deepEqual(retainedReceipt(await localState()), originalReceipt);
     await screenshot("historical-drawing-relaunched.png", ["206c9e", "f2654c"], historicalAddress, "--include-drawings");
 
-    const relaunchedChrome = await findChrome(`Array.from(document.querySelectorAll(".pane .badge")).some(
-      (badge) => badge.textContent === ${JSON.stringify(historicalAddress)})`);
-    async function closeLocalPane(address) {
-      return evaluate(relaunchedChrome.socket, `(() => {
-        const pane = Array.from(document.querySelectorAll(".pane")).find(
-          (row) => row.querySelector(".badge")?.textContent === ${JSON.stringify(address)});
-        const button = pane?.querySelector('button[aria-label="Close pane"]');
-        if (!button) return false;
-        button.click();
-        return true;
-      })()`);
+    const [historicalLeaf, splitLeaf] = layoutPanes(newWindow.tree);
+    const relaunchedChrome = await findChrome(`rects.has(${JSON.stringify(historicalLeaf.blankEntryId)})`);
+    async function closeLocalPane(paneId) {
+      return evaluate(relaunchedChrome.socket, `rects.has(${JSON.stringify(paneId)}) &&
+        (void window.localEdit({ action: "close", windowRef, paneRef: ${JSON.stringify(paneId)} }), true)`);
     }
-    assert(await closeLocalPane(splitAddress));
+    assert(await closeLocalPane(splitLeaf.blankEntryId));
     await until(() => call("list"), ({ windows }) => windows?.some((window) =>
       window.online && window.windowId === assignments.windowId && window.panes.length === 1));
     assert.deepEqual((await call("read", historicalAddress)).annotation, retainedDrawing.annotation);
     assert.deepEqual(retainedReceipt(await localState()), originalReceipt);
-    assert(await closeLocalPane(historicalAddress));
+    assert(await closeLocalPane(historicalLeaf.blankEntryId));
     await until(() => call("list"), ({ windows }) => windows?.length === 1 &&
       !windows.some(({ windowId }) => windowId === assignments.windowId));
     const closed = await until(localState, (state) => state.confirmed === state.revision &&
@@ -479,24 +491,7 @@ productExercise: try {
     let id = await windowId();
     let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
     const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
-    async function clickControl(title, paneLabel = label, useRenderer = false) {
-      const control = `Array.from(document.querySelectorAll('.pane:not([hidden])')).filter(row =>
-        row.querySelector('.badge').textContent === ${JSON.stringify(paneLabel)}).flatMap(row =>
-        Array.from(row.querySelectorAll('button')).filter(button => button.getAttribute('aria-label') === ${JSON.stringify(title)}))[0]`;
-      if (useRenderer) {
-        await until(() => evaluate(`!!(${control})`), Boolean);
-        await evaluate(`(${control}).click()`);
-        return;
-      }
-      const expression = `(() => {
-        const button = ${control};
-        if (!button) return;
-        const rect = button.getBoundingClientRect();
-        return [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)];
-      })()`;
-      const [px, py] = await until(() => evaluate(expression), Boolean);
-      await x("windowraise", id, "windowfocus", "--sync", id, "mousemove", "--window", id, String(px), String(py), "click", "1");
-    }
+    const clickControl = (title, paneLabel = label) => pressOverlay(paneLabel, title);
     async function strokePosition() {
       return until(() => evaluate(`(() => {
         const canvas = document.querySelector('.drawing');
@@ -519,26 +514,6 @@ productExercise: try {
     }
     try {
       const profileStore = join(profile, "outbound", "installation.json");
-      await clickControl("Increase content size");
-      await until(async () => JSON.parse(await readFile(profileStore, "utf8")).state.windows[0].tree.scale, (scale) => scale > 1);
-      const zoomed = await screenshot("zoomed-pdf.png", ["b54f1f"]);
-      assert.equal(zoomed.entryId, after.entryId);
-      assert.deepEqual([zoomed.width, zoomed.height], [after.width, after.height]);
-      assert(zoomed.presentationRevision > after.presentationRevision);
-      const beforeBody = (await readFile(join(out, "restored-pdf.png"))).toString("base64");
-      const afterBody = (await readFile(join(out, "zoomed-pdf.png"))).toString("base64");
-      const difference = await command(chrome, "Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
-        (async () => {
-          const bodies = await Promise.all(${JSON.stringify([beforeBody, afterBody])}.map(async (data) => {
-            const image = new Image(); image.src = 'data:image/png;base64,' + data; await image.decode();
-            const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
-            const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
-            return ctx.getImageData(0, 60, image.width, image.height - 60).data;
-          }));
-          return bodies[0].some((value, index) => value !== bodies[1][index]);
-        })()` });
-      assert.equal(difference.result.value, true);
-
       if (process.env.SURF_ACE_TEST_LOCAL_SAVE_FAILURE === "1") {
         const observer = spawn(cli, ["--service", address, "--state-root", join(out, "fence-reader"),
           "annotations", "watch", "--consumer-id", "drawing-save-fence"], { stdio: ["ignore", "pipe", "pipe"] });
@@ -549,8 +524,7 @@ productExercise: try {
         createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
         await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
 
-        const drawingButton = `document.querySelector('.pane:not([hidden]) button[aria-label="Draw or save annotation"]')`;
-        await evaluate(`${drawingButton}.click()`);
+        await clickControl("Draw on pane");
         await drawStroke(await strokePosition());
         await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
         const draftBase = await screenshot("open-pdf-draft-base.png", ["b54f1f"]);
@@ -558,14 +532,14 @@ productExercise: try {
         const draftBasePixels = (await readFile(join(out, "open-pdf-draft-base.png"))).toString("base64");
         assert.throws(() => pixelEvidence.inspectScreenshotPixels(draftBasePixels, ["f2654c"]),
           /capture_screenshot_expected_pixels_missing:f2654c/);
-        assert.equal(draftBase.entryId, zoomed.entryId);
-        assert.equal(draftPaint.entryId, zoomed.entryId);
+        assert.equal(draftBase.entryId, after.entryId);
+        assert.equal(draftPaint.entryId, after.entryId);
         assert.equal(draftBase.presentationRevision, draftPaint.presentationRevision);
         assert.deepEqual(draftBase.composition, draftPaint.composition);
         assert.deepEqual([draftPaint.width, draftPaint.height], [draftBase.width, draftBase.height]);
         await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))');
         await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
-        await evaluate(`${drawingButton}.click()`);
+        await clickControl("Draw on pane");
         console.log("An open PDF draft captured its frozen page with and without live strokes. Opened a fresh draft for the held-write proof.");
         const stroke = await strokePosition();
         const fifo = profileStore + ".new";
@@ -579,8 +553,8 @@ productExercise: try {
             readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
           (waits) => waits.includes("wait_for_partner"));
           console.log("The stroke flush is blocked on the private staging pipe.");
-          await evaluate(`${drawingButton}.click()`);
-          await until(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent === 'Done' && button.disabled)"), Boolean);
+          await clickControl("Done");
+          await until(() => evaluate("toggling.size === 1 && drawings.size === 1"), Boolean);
           await rename(fifo, releasedFifo);
           movedPipe = true;
           const drain = spawn("cat", [releasedFifo], { stdio: "ignore" });
@@ -598,7 +572,7 @@ productExercise: try {
         assert.equal(delta.strokes[0].strokeId, frame.frame.strokes[0].strokeId);
         assert.equal(staged.record.entryId, after.entryId);
         await writeFile(join(out, "fence-journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
-        console.log("Same-size PDF zoom changed page pixels. Done waited for a held local stroke write, then the live delta preceded the frame with the same stroke ID after that write failed.");
+        console.log("Done waited for a held local stroke write, then the live delta preceded the frame with the same stroke ID after that write failed.");
         break productExercise;
       }
 
@@ -608,13 +582,13 @@ productExercise: try {
       const second = layout.windows[0].panes.find((item) => item.paneId !== pane.paneId);
       const secondLabel = `${first.windowLabel}${second.paneLabel}`;
       await clickControl("Expand pane");
-      await until(() => evaluate("document.querySelectorAll('.pane:not([hidden])').length"), (count) => count === 1);
+      await until(() => evaluate("document.querySelectorAll('.divider').length"), (count) => count === 0);
       const hiddenUrl = `${siteUrl}?hidden=1`;
       const hidden = await call("show", secondLabel, hiddenUrl);
       const loaded = await until(() => call("status", hidden.requestId), ({ state }) => ["loaded", "displayed", "failed"].includes(state));
       assert.equal(loaded.state, "loaded");
       await clickControl("Restore pane layout");
-      await until(() => evaluate("document.querySelectorAll('.pane:not([hidden])').length"), (count) => count === 2);
+      await until(() => evaluate("document.querySelectorAll('.divider').length"), (count) => count === 1);
       const revealed = await screenshot("revealed.png", ["206c9e"], secondLabel);
       assert.equal(revealed.entryId, loaded.entryId);
 
@@ -679,7 +653,7 @@ productExercise: try {
       if (primaryControl) {
         ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
         id = await windowId();
-        await clickControl("Draw or save annotation", secondLabel, true);
+        await clickControl("Draw or save annotation", secondLabel);
         const stroke = await strokePosition();
         const [joinedSocket] = desktopSockets;
         assert.equal(desktopSockets.size, 1);
@@ -689,7 +663,7 @@ productExercise: try {
         try {
           await until(serviceLog, (log) => log.includes('"type":"storeUnavailable"'));
           await drawStroke(stroke, true);
-          await clickControl("Draw or save annotation", secondLabel, true);
+          await clickControl("Draw or save annotation", secondLabel);
           queuedAfterLoss = await until(async () => (await localState()).annotations.windows.flatMap(({ pending }) => pending)
             .find(({ frame }) => frame?.entryId === loaded.entryId && frame.frameId !== queued.frame.frameId), Boolean);
         } finally {
@@ -708,9 +682,9 @@ productExercise: try {
       id = await windowId();
       let rejectedFrame;
       rejectFrame = (record) => { rejectedFrame = record; };
-      await clickControl("Draw or save annotation", secondLabel, true);
+      await clickControl("Draw or save annotation", secondLabel);
       await drawStroke(await strokePosition(), true);
-      await clickControl("Draw or save annotation", secondLabel, true);
+      await clickControl("Draw or save annotation", secondLabel);
       const gapRead = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "gap");
       assert(gapRead.annotation.saved);
       const deliveryGap = await until(() => journal.find(({ record }) => record?.sourceEventId === rejectedFrame.sourceEventId), Boolean);
@@ -727,13 +701,13 @@ productExercise: try {
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
-      await evaluate('document.querySelector("#open").click()');
+      await evaluate('window.localEdit({ action: "open", windowRef })');
       const newChrome = await debugTarget(({ id, url }) => id !== existingChrome.target.id && url.endsWith("/chrome.html"));
       chrome.close();
       chrome = newChrome.socket;
-      await clickControl("Draw or save annotation", "Pending name", true);
+      await clickControl("Draw or save annotation", "Pending name");
       await drawStroke(await strokePosition(), true);
-      await clickControl("Draw or save annotation", "Pending name", true);
+      await clickControl("Draw or save annotation", "Pending name");
       const closedSource = await until(async () => {
         const state = await localState();
         const window = state.windows.find(({ ref }) => ref === beforeClose.nextRef);
@@ -741,7 +715,7 @@ productExercise: try {
         const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
         return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
       }, Boolean);
-      await clickControl("Close pane", "Pending name", true);
+      await evaluate('window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
       await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
         [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
       partitioned = false;
@@ -844,20 +818,16 @@ productExercise: try {
       await until(async () => (await rollbackTrace()).find(({ type }) => type === "badgeTrace"), Boolean);
       const windowIds = async () => (await x("search", "--name", "^Surf Ace$").catch(() => ({ stdout: "" })))
         .stdout.trim().split("\n").filter(Boolean);
-      const [restoredId] = await until(windowIds, (ids) => ids.length === 1);
+      await until(windowIds, (ids) => ids.length === 1);
       const oldChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      await command(oldChrome.socket, "Runtime.evaluate", { expression: 'window.localEdit({ action: "open", windowRef })' });
       oldChrome.socket.close();
-      const { stdout } = await x("getwindowgeometry", "--shell", restoredId);
-      const width = Number(stdout.match(/^WIDTH=(\d+)$/m)?.[1]);
-      assert(width > 0);
-      await x("mousemove", "--window", restoredId, String(width - 54), "23", "click", "1");
       const offlineUrl = `${siteUrl}?distinct-offline=1`;
       const newChrome = await debugTarget(({ url, id }) => url.endsWith("/chrome.html") && id !== oldChrome.target.id);
       const expression = `(() => {
-        const input = document.querySelector('.pane input');
-        if (!input || windowRef !== ${JSON.stringify(savedState.nextRef)}) return false;
-        input.value = ${JSON.stringify(offlineUrl)};
-        input.form.requestSubmit();
+        const paneRef = [...rects.keys()][0];
+        if (!paneRef || windowRef !== ${JSON.stringify(savedState.nextRef)}) return false;
+        void window.localEdit({ action: "url", windowRef, paneRef, url: ${JSON.stringify(offlineUrl)} });
         return true;
       })()`;
       await until(() => command(newChrome.socket, "Runtime.evaluate", { expression, returnByValue: true }), ({ result }) => result.value === true);

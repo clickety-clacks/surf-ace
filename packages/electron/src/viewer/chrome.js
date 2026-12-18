@@ -1,59 +1,11 @@
 const strip = document.querySelector("#panes");
 const dividers = document.querySelector("#dividers");
-const controls = new Map();
+const rects = new Map();
 const splits = new Map();
 let windowRef;
 
 function edit(action, paneRef, fields = {}) {
   return window.localEdit({ action, windowRef, paneRef, ...fields });
-}
-
-document.querySelector("#open").onclick = () => edit("open");
-
-function button(text, title, onClick) {
-  const control = document.createElement("button");
-  control.textContent = text;
-  control.title = title;
-  control.setAttribute("aria-label", title);
-  control.onclick = onClick;
-  return control;
-}
-
-function addPane(ref) {
-  const row = document.createElement("section");
-  row.className = "pane";
-  const badge = document.createElement("span");
-  badge.className = "badge";
-  const back = button("‹", "Back", () => edit("back", ref));
-  const forward = button("›", "Forward", () => edit("forward", ref));
-  const form = document.createElement("form");
-  const address = document.createElement("input");
-  address.setAttribute("aria-label", "Website address");
-  address.placeholder = "Open a URL";
-  address.type = "url";
-  form.append(address);
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    void edit("url", ref, { url: address.value });
-    address.blur();
-  };
-  const zoomOut = button("−", "Decrease content size", () => edit("scale", ref, { scale: scale * 0.9 }));
-  const zoomIn = button("+", "Increase content size", () => edit("scale", ref, { scale: scale / 0.9 }));
-  const zoom = button("100%", "Reset content size", () => edit("scale", ref, { scale: 1 }));
-  let scale = 1;
-  const draw = button("Draw", "Draw or save annotation", () => toggleDrawing(ref));
-  const expand = button("⤢", "Expand pane", () => window.popOut({ windowRef, paneRef: ref }));
-  row.append(badge, back, forward, form, zoomOut, zoom, zoomIn, draw,
-    button("PDF", "Open PDF", () => edit("pdf", ref)),
-    button("Split", "Split pane", (event) => edit("split", ref, { direction: event.shiftKey ? "vertical" : "horizontal" })),
-    expand, button("×", "Close pane", () => edit("close", ref)));
-  strip.append(row);
-  const control = { row, badge, back, forward, address, draw, expand, setScale(value) {
-    scale = value;
-    zoom.textContent = Math.round(value * 100) + "%";
-  } };
-  controls.set(ref, control);
-  return control;
 }
 
 function position(element, { x, y, width, height }) {
@@ -103,14 +55,11 @@ function addDivider(key) {
 
 window.renderChrome = async (state) => {
   windowRef = state.windowRef;
-  document.querySelector("#status").textContent = state.status;
-  document.querySelector("#indicator").textContent = state.indicator ?? "";
-  for (const [ref, control] of controls) {
+  for (const ref of rects.keys()) {
     if (state.panes.some((pane) => pane.ref === ref)) continue;
-    control.row.remove();
     drawings.get(ref)?.canvas.remove();
     drawings.delete(ref);
-    controls.delete(ref);
+    rects.delete(ref);
   }
   const activeDividers = new Set();
   for (const snapshot of state.dividers) {
@@ -128,34 +77,15 @@ window.renderChrome = async (state) => {
     splits.delete(key);
   }
   for (const pane of state.panes) {
-    const control = controls.get(pane.ref) ?? addPane(pane.ref);
-    const { row, badge, back, forward, address } = control;
-    control.rect = pane.rect;
-    row.hidden = pane.hidden;
-    control.expand.hidden = !pane.canPop;
-    control.expand.textContent = pane.popped ? "⤡" : "⤢";
-    control.expand.title = pane.popped ? "Restore pane layout" : "Expand pane";
-    control.expand.setAttribute("aria-label", control.expand.title);
-    position(row, { ...pane.rect, height: 42 });
+    rects.set(pane.ref, pane.rect);
     const drawing = drawings.get(pane.ref);
     if (drawing && pane.drawing !== drawing.frameId) {
       drawing.canvas.remove();
       drawings.delete(pane.ref);
-      control.draw.textContent = "Draw";
     } else if (drawing) {
       drawing.canvas.hidden = pane.hidden;
-      position(drawing.canvas, { ...pane.rect, y: pane.rect.y + 42, height: Math.max(0, pane.rect.height - 42) });
+      position(drawing.canvas, pane.rect);
     }
-    control.draw.title = pane.annotation || "Draw or save annotation";
-    badge.textContent = pane.label;
-    back.disabled = !pane.back;
-    forward.disabled = !pane.forward;
-    control.setScale(pane.scale);
-    if (document.activeElement !== address) {
-      address.value = pane.source;
-      address.placeholder = pane.phase || pane.name || "Open a URL";
-    }
-    row.title = [pane.phase, pane.name, pane.provenance].filter(Boolean).join(" · ");
   }
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 };
@@ -227,10 +157,7 @@ async function startDrawing(ref) {
   const drawing = { frameId: result.frameId, canvas, picture, strokes: result.strokes };
   drawings.set(ref, drawing);
   strip.append(canvas);
-  const control = controls.get(ref);
-  const paneRect = control.rect;
-  position(canvas, { ...paneRect, y: paneRect.y + 42, height: Math.max(0, paneRect.height - 42) });
-  control.draw.textContent = "Done";
+  position(canvas, rects.get(ref));
   paintDrawing(drawing);
 
   const point = (event) => {
@@ -270,24 +197,25 @@ async function startDrawing(ref) {
   canvas.onpointercancel = finish;
 }
 
-async function toggleDrawing(ref) {
-  const drawing = drawings.get(ref);
-  if (!drawing) {
-    await startDrawing(ref);
-    return;
-  }
-  const button = controls.get(ref).draw;
-  button.disabled = true;
+const toggling = new Set();
+
+window.toggleDrawing = async function toggleDrawing(ref) {
+  if (toggling.has(ref)) return;
+  toggling.add(ref);
   try {
+    const drawing = drawings.get(ref);
+    if (!drawing) {
+      await startDrawing(ref);
+      return;
+    }
     if (await window.draw({ action: "done", windowRef, paneRef: ref, strokes: drawing.strokes })) {
       drawing.canvas.remove();
       drawings.delete(ref);
-      button.textContent = "Draw";
     }
   } finally {
-    button.disabled = false;
+    toggling.delete(ref);
   }
-}
+};
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
@@ -296,7 +224,6 @@ document.addEventListener("keydown", (event) => {
       if (!closed) return;
       drawing.canvas.remove();
       drawings.delete(ref);
-      controls.get(ref).draw.textContent = "Draw";
     });
   }
 });
