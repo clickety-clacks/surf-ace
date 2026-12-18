@@ -39,8 +39,16 @@ jobs:
           udid=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][] | select(.name == "iPad Pro 13-inch (M5)") | .udid' | head -n 1)
           echo "simulator $udid"
           test -n "$udid"
-          .github/scripts/ipad-diag.sh phase build
-          ( xcrun simctl boot "$udid"; .github/scripts/ipad-diag.sh phase "build (simctl boot returned $?)" ) &
+          .github/scripts/ipad-diag.sh phase boot
+          xcrun simctl bootstatus "$udid" -b
+          .github/scripts/ipad-diag.sh phase settle
+          quiet=0
+          until [ "$quiet" -ge 5 ]; do
+            idle=$(iostat -n 0 -c 2 -w 5 | awk 'END { print int($3) }')
+            if [ "$idle" -ge 50 ]; then quiet=$((quiet + 1)); else quiet=0; fi
+            echo "cpu idle ${idle}% (quiet samples: $quiet)"
+          done
+          .github/scripts/ipad-diag.sh phase build+test
           set +e
           xcodebuild test \
             -project packages/ios/SurfAce.xcodeproj \
