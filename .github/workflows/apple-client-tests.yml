@@ -20,37 +20,38 @@ permissions:
 jobs:
   ipad:
     runs-on: xcode-27
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Test the canonical iPad app
         env:
-          DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
+          DEVELOPER_DIR: /Applications/Xcode_27.2.0.app/Contents/Developer
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          set +e
+          export DIAG_START=$(date +%s)
+          mkdir -p "$RUNNER_TEMP/diag"
+          .github/scripts/ipad-diag.sh monitor &
           echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
-          sw_vers
-          sysctl -n hw.ncpu hw.memsize
-          uptime
-          echo "--- Xcode installs"; ls -d /Applications/Xcode* ; xcode-select -p
-          echo "--- runtimes"; xcrun simctl list runtimes -v
-          echo "--- runtime list"; xcrun simctl runtime list -v
-          echo "--- mounts"; mount
-          echo "--- disk images"; hdiutil info
-          echo "--- simulator volumes"; ls -la /Library/Developer/CoreSimulator/Volumes /Library/Developer/CoreSimulator/Images /Library/Developer/CoreSimulator/Cryptex 2>&1 | head -60
-          echo "--- image files"; find /Library/Developer/CoreSimulator/Images /System/Library/AssetsV2 -maxdepth 3 \( -name '*.dmg' -o -name '*.asset' \) -exec ls -la {} + 2>/dev/null | head -40
-          echo "--- image format"; for f in $(find /Library/Developer/CoreSimulator/Images -maxdepth 2 -name '*.dmg' 2>/dev/null | head -4); do echo "$f"; hdiutil imageinfo "$f" 2>&1 | grep -E "Format|Compressed|Encrypted|Total Bytes|Sector Count|Checksum Type|partition-scheme" | head -12; done
-          echo "--- devices"; xcrun simctl list devices available
-          echo "--- device dirs"; du -sh ~/Library/Developer/CoreSimulator/Devices 2>/dev/null; ls ~/Library/Developer/CoreSimulator/Devices | wc -l
-          echo "--- memory"; vm_stat; sysctl vm.swapusage vm.compressor_mode 2>/dev/null; memory_pressure -Q
-          echo "--- top by memory"; ps -Ao rss,pcpu,comm -m | head -25
-          echo "--- crash reports"; ls ~/Library/Logs/DiagnosticReports 2>/dev/null | head -20
-          df -h / /System/Volumes/Data
-          exit 0
+          git rev-parse HEAD HEAD^{tree}
+          xcodebuild -version
+          xcrun simctl runtime list -v | grep -E "^iOS|Mounting Mode|Image Kind"
+          .github/scripts/ipad-diag.sh phase test
+          set +e
+          xcodebuild test \
+            -project packages/ios/SurfAce.xcodeproj \
+            -scheme SurfAce \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
+            ENABLE_TESTABILITY=YES \
+            -parallel-testing-enabled NO \
+            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.2' \
+            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" 2>&1 | tee "$RUNNER_TEMP/diag/xcodebuild.log"
+          rc=${PIPESTATUS[0]}
+          .github/scripts/ipad-diag.sh finish "$rc"
+          exit "$rc"
       - name: Preserve diagnostics
         if: always()
         timeout-minutes: 4
