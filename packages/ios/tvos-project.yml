@@ -19,6 +19,7 @@ targets:
           - SurfAceApp.swift
           - SurfAceSurfaceView.swift
           - Assets.xcassets
+          - Resources/browser-control.js
       - path: SurfAceTV
         excludes:
           - Info.plist
@@ -60,6 +61,7 @@ targets:
           - SurfAceApp.swift
           - SurfAceSurfaceView.swift
           - Assets.xcassets
+          - Resources/browser-control.js
       - path: SurfAceTV
         excludes:
           - Info.plist
