@@ -34,6 +34,7 @@ jobs:
           export DIAG_START=$(date +%s)
           mkdir -p "$RUNNER_TEMP/diag"
           .github/scripts/ipad-diag.sh monitor &
+          ( sleep 2100; pkill -9 -x xcodebuild ) &
           git rev-parse HEAD HEAD^{tree}
           xcodebuild -version
           udid=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][] | select(.name == "iPad Pro 13-inch (M5)") | .udid' | head -n 1)
@@ -42,25 +43,35 @@ jobs:
           .github/scripts/ipad-diag.sh phase boot
           xcrun simctl bootstatus "$udid" -b
           .github/scripts/ipad-diag.sh phase settle
+          settle_start=$(date +%s)
           quiet=0
-          until [ "$quiet" -ge 5 ]; do
+          until [ "$quiet" -ge 5 ] || [ $(( $(date +%s) - settle_start )) -ge 840 ]; do
             idle=$(iostat -n 0 -c 2 -w 5 | awk 'END { print int($3) }')
             if [ "$idle" -ge 50 ]; then quiet=$((quiet + 1)); else quiet=0; fi
-            echo "cpu idle ${idle}% (quiet samples: $quiet)"
+            echo "$(date -u +%H:%M:%S) cpu idle ${idle}% (quiet samples: $quiet)"
           done
-          .github/scripts/ipad-diag.sh phase build+test
           set +e
-          xcodebuild test \
-            -project packages/ios/SurfAce.xcodeproj \
-            -scheme SurfAce \
-            -configuration Release \
-            -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
-            ENABLE_TESTABILITY=YES \
-            -parallel-testing-enabled NO \
-            -destination "platform=iOS Simulator,id=$udid" \
-            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" 2>&1 | tee "$RUNNER_TEMP/diag/xcodebuild.log"
-          rc=${PIPESTATUS[0]}
+          if [ "$quiet" -ge 5 ]; then
+            .github/scripts/ipad-diag.sh phase build+test
+            xcodebuild test \
+              -project packages/ios/SurfAce.xcodeproj \
+              -scheme SurfAce \
+              -configuration Release \
+              -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
+              ENABLE_TESTABILITY=YES \
+              -parallel-testing-enabled NO \
+              -destination "platform=iOS Simulator,id=$udid" \
+              -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" 2>&1 | tee "$RUNNER_TEMP/diag/xcodebuild.log"
+            rc=${PIPESTATUS[0]}
+          else
+            .github/scripts/ipad-diag.sh phase "settle window ended without idle CPU"
+            rc=1
+          fi
           .github/scripts/ipad-diag.sh finish "$rc"
+          xcrun simctl shutdown all &
+          sleep 45
+          pkill -9 -f "CoreSimulator/Volumes"
+          pkill -9 -f launchd_sim
           exit "$rc"
       - name: Preserve diagnostics
         if: always()
