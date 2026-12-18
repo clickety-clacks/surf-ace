@@ -26,6 +26,8 @@ export type RendererFrame = {
   pixelSha256: string;
   width: number;
   height: number;
+  // Pane-relative overlay rectangles blanked before hashing.
+  masks?: ApplianceRect[];
 };
 
 type EntryWitness = { entry_id: string | null } &
@@ -241,8 +243,8 @@ export class ApplianceBridge {
       snapshot.materialization.panes.find(({ id }) => String(id) === pane.paneRef)?.binding_id;
     if (binding) return { entry_id: pane.entryId, native_launch_token: binding };
     if (pane.rendererFrame) {
-      const { frameId, pixelSha256, width, height } = pane.rendererFrame;
-      return { entry_id: pane.entryId, renderer_frame: { frameId, pixelSha256, width, height } };
+      const { frameId, pixelSha256, width, height, masks } = pane.rendererFrame;
+      return { entry_id: pane.entryId, renderer_frame: { frameId, pixelSha256, width, height, masks } };
     }
     return undefined;
   }

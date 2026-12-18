@@ -29,8 +29,11 @@ can send SIGTERM to that exact isolated process for the same quit path.
 A pane uses its own Chromium contents for ordinary sites and terminal URLs.
 Author HTML, PDF, Markdown, image, canvas and video use the packaged viewers.
 The saved state and history remain available when control is disconnected.
-Use the pane toolbar for history, scale, split, file open and drawing. Hold
-Shift while splitting to place the new pane below. Drag a divider to resize.
+Pane content fills the whole pane; there is no header or address bar. Each
+pane shows its window letter and pane number at the bottom right, and its
+controls float at the bottom center: Back and Forward when that history
+exists, the drawing control, and Expand or Restore when the window is split.
+Drag a divider to resize.
 Draw freezes the pane viewport and Done commits its frame, strokes and outbox.
 The annotation indicates local save separately from journal delivery.
 

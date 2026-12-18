@@ -48,48 +48,60 @@ async function installation(profile) {
   }
 }
 
+function openDevtools(url) {
+  const socket = new WebSocket(url);
+  const target = {
+    close: () => socket.close(),
+    opened: new Promise((resolve, reject) => {
+      socket.addEventListener("open", resolve, { once: true });
+      socket.addEventListener("error", reject, { once: true });
+    }),
+    async call(method, params = {}) {
+      return new Promise((resolve, reject) => {
+        const controller = new AbortController();
+        const options = { signal: controller.signal };
+        const fail = () => {
+          controller.abort();
+          reject(new Error(`Chromium DevTools closed during ${method}`));
+        };
+        socket.addEventListener("error", fail, options);
+        socket.addEventListener("close", fail, options);
+        socket.addEventListener("message", ({ data }) => {
+          const reply = JSON.parse(data);
+          if (reply.id !== 1) return;
+          controller.abort();
+          if (reply.error) reject(new Error(reply.error.message));
+          else resolve(reply.result);
+        }, options);
+        socket.send(JSON.stringify({ id: 1, method, params }));
+      });
+    },
+  };
+  return target;
+}
+
+async function targetList(profile, signal) {
+  try {
+    const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+    return await fetch(`http://127.0.0.1:${port}/json/list`, { signal }).then(reply => reply.json());
+  } catch (error) {
+    if (error.code === "ENOENT" || error instanceof TypeError) return;
+    throw error;
+  }
+}
+
 async function connectChrome(profile, selection) {
   return observeWhen("the target Chromium chrome", async signal => {
-    let list;
-    try {
-      const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
-      list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal }).then(reply => reply.json());
-    } catch (error) {
-      if (error.code === "ENOENT" || error instanceof TypeError) return;
-      throw error;
-    }
-    for (const target of list.filter(item => item.url.endsWith("/chrome.html"))) {
-      const socket = new WebSocket(target.webSocketDebuggerUrl);
-      const chrome = {
-        close: () => socket.close(),
-        async call(method, params = {}) {
-          return new Promise((resolve, reject) => {
-            const controller = new AbortController();
-            const options = { signal: controller.signal };
-            const fail = () => {
-              controller.abort();
-              reject(new Error(`Chromium DevTools closed during ${method}`));
-            };
-            socket.addEventListener("error", fail, options);
-            socket.addEventListener("close", fail, options);
-            socket.addEventListener("message", ({ data }) => {
-              const reply = JSON.parse(data);
-              if (reply.id !== 1) return;
-              controller.abort();
-              if (reply.error) reject(new Error(reply.error.message));
-              else resolve(reply.result);
-            }, options);
-            socket.send(JSON.stringify({ id: 1, method, params }));
-          });
-        },
-      };
+    const list = await targetList(profile, signal);
+    for (const target of (list ?? []).filter(item => item.url.endsWith("/chrome.html"))) {
+      const chrome = openDevtools(target.webSocketDebuggerUrl);
       try {
-        await new Promise((resolve, reject) => {
-          socket.addEventListener("open", resolve, { once: true });
-          socket.addEventListener("error", reject, { once: true });
-        });
-        const present = await evaluate(chrome, `Boolean(${drawingControl(selection)})`);
-        if (present) return chrome;
+        await chrome.opened;
+        const present = await evaluate(chrome, paneInChrome(selection));
+        if (present) {
+          chrome.legacy = await evaluate(chrome, `typeof rects === "undefined"`);
+          return chrome;
+        }
       } catch (error) {
         chrome.close();
         throw error;
@@ -99,14 +111,36 @@ async function connectChrome(profile, selection) {
   });
 }
 
+// Pane controls float in a per-pane overlay view above the content (DESIGN.md 15.3).
+async function connectControls(profile, { paneViewId }) {
+  return observeWhen("the pane control overlay", async signal => {
+    const list = await targetList(profile, signal);
+    const target = (list ?? []).find(item => item.url.includes("/overlay.html?part=controls&pane=" + encodeURIComponent(paneViewId)));
+    if (!target) return;
+    const overlay = openDevtools(target.webSocketDebuggerUrl);
+    await overlay.opened;
+    return overlay;
+  });
+}
+
 async function evaluate(chrome, expression) {
   const reply = await chrome.call("Runtime.evaluate", { expression, returnByValue: true });
   if (reply.exceptionDetails) throw new Error("Chromium could not read the drawing controls");
   return reply.result.value;
 }
 
-function drawingControl({ windowViewId, paneViewId }) {
+function paneInChrome({ windowViewId, paneViewId }) {
   // Chrome uses stable view IDs while the inventory refs and public names can change.
+  return `(() => {
+    if (typeof windowRef === "undefined" || windowRef !== ${JSON.stringify(windowViewId)}) return false;
+    if (typeof rects !== "undefined") return rects.has(${JSON.stringify(paneViewId)});
+    const control = controls.get(${JSON.stringify(paneViewId)});
+    return Boolean(control?.row.isConnected && !control.row.hidden && control.draw.getClientRects().length);
+  })()`;
+}
+
+function drawingControl({ windowViewId, paneViewId }) {
+  // Earlier builds kept pane controls in a header row of the chrome page.
   return `(() => {
     if (typeof windowRef === "undefined" || windowRef !== ${JSON.stringify(windowViewId)}) return;
     const control = controls.get(${JSON.stringify(paneViewId)});
@@ -114,14 +148,42 @@ function drawingControl({ windowViewId, paneViewId }) {
   })()`;
 }
 
-async function clickDrawButton(chrome, xdo, window, selection, caption) {
-  const point = await observeWhen(`the ${caption} drawing control`, () => evaluate(chrome, `(() => {
-    const button = (${drawingControl(selection)})?.draw;
-    if (button?.textContent !== ${JSON.stringify(caption)} || button.disabled) return null;
-    const rect = button.getBoundingClientRect();
-    return [Math.round((rect.x + rect.width / 2) * devicePixelRatio),
-            Math.round((rect.y + rect.height / 2) * devicePixelRatio)];
-  })()`));
+async function clickDrawButton(chrome, xdo, window, selection, caption, profile) {
+  let point;
+  if (chrome.legacy) {
+    point = await observeWhen(`the ${caption} drawing control`, () => evaluate(chrome, `(() => {
+      const button = (${drawingControl(selection)})?.draw;
+      if (button?.textContent !== ${JSON.stringify(caption)} || button.disabled) return null;
+      const rect = button.getBoundingClientRect();
+      return [Math.round((rect.x + rect.width / 2) * devicePixelRatio),
+              Math.round((rect.y + rect.height / 2) * devicePixelRatio)];
+    })()`));
+  } else {
+    const overlay = await connectControls(profile, selection);
+    try {
+      point = await observeWhen(`the ${caption} drawing control`, async () => {
+        const pane = await evaluate(chrome, `(() => {
+          const rect = rects.get(${JSON.stringify(selection.paneViewId)});
+          return rect && [rect.x, rect.y, rect.width, rect.height, devicePixelRatio];
+        })()`);
+        const control = await evaluate(overlay, `(() => {
+          const button = [...document.querySelectorAll("button")].find(item => item.offsetParent && !item.disabled &&
+            (${JSON.stringify(caption)} === "Draw" ? item.getAttribute("aria-label") === "Draw on pane" : item.textContent === "Done"));
+          if (!button) return null;
+          const rect = button.getBoundingClientRect();
+          return [rect.x + rect.width / 2, rect.y + rect.height / 2, innerWidth, innerHeight];
+        })()`);
+        if (!pane || !control) return null;
+        const [x, y, width, height, scale] = pane;
+        const [buttonX, buttonY, overlayWidth, overlayHeight] = control;
+        // The overlay is centered at the pane bottom with an 8px inset.
+        return [Math.round((Math.round(x + (width - overlayWidth) / 2) + buttonX) * scale),
+                Math.round((y + height - 8 - overlayHeight + buttonY) * scale)];
+      });
+    } finally {
+      overlay.close();
+    }
+  }
   await exec(xdo, ["mousemove", "--window", window, ...point.map(String), "click", "1"]);
 }
 
@@ -130,8 +192,8 @@ async function screenshot(chrome, path) {
   await writeFile(path, Buffer.from(data, "base64"));
 }
 
-async function draw(chrome, xdo, window, selection, phase, evidence) {
-  await clickDrawButton(chrome, xdo, window, selection, "Draw");
+async function draw(chrome, xdo, window, selection, phase, evidence, profile) {
+  await clickDrawButton(chrome, xdo, window, selection, "Draw", profile);
   const offset = phase === "seed-first" ? 0 : 1;
   const points = await observeWhen("the actual drawing canvas", () => evaluate(chrome, `(() => {
     const canvas = document.querySelector(".drawing");
@@ -146,7 +208,7 @@ async function draw(chrome, xdo, window, selection, phase, evidence) {
     "mousemove", "--window", window, ...points[1].map(String),
     "mousemove", "--window", window, ...points[2].map(String), "mouseup", "1"]);
   await screenshot(chrome, join(evidence, "drawing-gesture.png"));
-  await clickDrawButton(chrome, xdo, window, selection, "Done");
+  await clickDrawButton(chrome, xdo, window, selection, "Done", profile);
 }
 
 async function main(phase, contextPath) {
@@ -183,7 +245,7 @@ async function main(phase, contextPath) {
   const chrome = await connectChrome(selection.profile, selection);
   try {
     const savedBefore = selection.pane.drawings?.[target.entryId]?.eventId;
-    if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, selection, phase, evidence);
+    if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, selection, phase, evidence, selection.profile);
     const saved = await observeWhen("Done to commit the drawing in the original pane", async () => {
       const state = await installation(selection.profile);
       const located = state && findSource(state, target);
@@ -198,11 +260,21 @@ async function main(phase, contextPath) {
     if (phase !== "seed-first") assert.ok(saved.pending, "The offline frame is missing its pending delivery intent");
     const offlineObservation = phase === "observe-upgrade-offline";
     await observeWhen(offlineObservation ? "the restored Draw control with Pending name" : "the drawing tool to close",
-      () => evaluate(chrome, `(() => {
-        const control = ${drawingControl(selection)};
-        return control?.draw.textContent === "Draw" &&
-          (${!offlineObservation} || control.badge.textContent === "Pending name");
-      })()`));
+      async () => {
+        if (chrome.legacy) return evaluate(chrome, `(() => {
+          const control = ${drawingControl(selection)};
+          return control?.draw.textContent === "Draw" &&
+            (${!offlineObservation} || control.badge.textContent === "Pending name");
+        })()`);
+        if (!await evaluate(chrome, `!drawings.has(${JSON.stringify(selection.paneViewId)})`)) return false;
+        if (!offlineObservation) return true;
+        const overlay = await connectControls(selection.profile, selection);
+        try {
+          return await evaluate(overlay, `document.title === "Pending name"`);
+        } finally {
+          overlay.close();
+        }
+      });
     const screenshotPath = join(evidence, "annotation-ui.png");
     await screenshot(chrome, screenshotPath);
     const { frame } = saved;

@@ -32,7 +32,7 @@ export type PresentationSnapshot = {
   panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; rendererFrame?: RendererFrame }>;
   stacking: string[];
   popOut: { paneRef: string; viewport: Rect } | null;
-  chromeHitRects: Rect[];
+  chromeHitRects: Array<{ paneRef: string; rect: Rect }>;
 };
 
 
@@ -150,14 +150,11 @@ export class ProductAppliance {
       selected: selected ? {
         paneId: Number(selected.paneRef), paneLineageId: paneInstance(snapshot, selected.paneRef), content: selected.viewport, overlay: selected.viewport,
       } : null,
-      overlays: snapshot.chromeHitRects.map((rect, index): CompositorOverlayRegion => {
-        const pane = snapshot.panes.find(({ rect: bounds }) => bounds.x === rect.x && bounds.y >= rect.y) ?? snapshot.panes[0];
-        return {
-          captures: ["pointer_axis", "pointer_button", "pointer_hover"],
-          kind: "other", paneId: pane.paneRef, paneInstanceId: paneInstance(snapshot, pane.paneRef),
-          rect, regionId: "chrome-" + index, zIndex: index,
-        };
-      }),
+      overlays: snapshot.chromeHitRects.map(({ paneRef, rect }, index): CompositorOverlayRegion => ({
+        captures: ["pointer_axis", "pointer_button", "pointer_hover"],
+        kind: "other", paneId: paneRef, paneInstanceId: paneInstance(snapshot, paneRef),
+        rect, regionId: "chrome-" + index, zIndex: index,
+      })),
     };
     window.updating = bridge.applyPresentation(projection);
     return window.updating;
