@@ -1184,6 +1184,64 @@
       y <= vv.offsetTop + vv.height;
   }
 
+  function getScrollableAncestorClipRect(el) {
+    let left = -Infinity;
+    let right = Infinity;
+    let top = -Infinity;
+    let bottom = Infinity;
+    let cur = el;
+    while (cur) {
+      let curStyle = null;
+      try {
+        curStyle = window.getComputedStyle(cur);
+      } catch (_) {}
+      if (curStyle && curStyle.position === "fixed") {
+        break;
+      }
+      let parent = cur.parentElement;
+      if (!parent && cur.parentNode && cur.parentNode.host) {
+        parent = cur.parentNode.host;
+      }
+      cur = parent;
+      if (!cur || cur.nodeType !== 1 || cur === document.body || cur === document.documentElement) {
+        break;
+      }
+      let cs = null;
+      try {
+        cs = window.getComputedStyle(cur);
+      } catch (_) {}
+      if (!cs) continue;
+      const overflowY = cs.overflowY;
+      const overflowX = cs.overflowX;
+      const clipsY = (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay" ||
+        overflowY === "hidden" || overflowY === "clip") &&
+        cur.scrollHeight > cur.clientHeight + 1;
+      const clipsX = (overflowX === "auto" || overflowX === "scroll" || overflowX === "overlay" ||
+        overflowX === "hidden" || overflowX === "clip") &&
+        cur.scrollWidth > cur.clientWidth + 1;
+      if (clipsX || clipsY) {
+        const ar = cur.getBoundingClientRect();
+        if (clipsX) {
+          const clipLeft = cur.clientWidth > 0 ? ar.left + cur.clientLeft : ar.left;
+          const clipRight = cur.clientWidth > 0 ? clipLeft + cur.clientWidth : ar.right;
+          left = Math.max(left, clipLeft);
+          right = Math.min(right, clipRight);
+        }
+        if (clipsY) {
+          const clipTop = cur.clientHeight > 0 ? ar.top + cur.clientTop : ar.top;
+          const clipBottom = cur.clientHeight > 0 ? clipTop + cur.clientHeight : ar.bottom;
+          top = Math.max(top, clipTop);
+          bottom = Math.min(bottom, clipBottom);
+        }
+      }
+    }
+    return { left: left, right: right, top: top, bottom: bottom };
+  }
+
+  function isPointInClipRect(x, y, clip) {
+    return x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom;
+  }
+
   function isSameOrDescendant(ancestor, node) {
     let cur = node;
     while (cur) {
@@ -1210,10 +1268,13 @@
 
     let r = el.getBoundingClientRect();
     let vv = getVisualViewportInfo();
+    let ancestorClip = getScrollableAncestorClipRect(el);
     let cx = r.left + r.width / 2;
     let cy = r.top + r.height / 2;
 
-    if ((r.width === 0 && r.height === 0) || !isPointInVisualViewport(cx, cy, vv)) {
+    if ((r.width === 0 && r.height === 0) ||
+        !isPointInVisualViewport(cx, cy, vv) ||
+        !isPointInClipRect(cx, cy, ancestorClip)) {
       try {
         el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
       } catch (_) {
@@ -1221,15 +1282,16 @@
       }
       r = el.getBoundingClientRect();
       vv = getVisualViewportInfo();
+      ancestorClip = getScrollableAncestorClipRect(el);
       cx = r.left + r.width / 2;
       cy = r.top + r.height / 2;
     }
 
-    // Clamp to visible intersection if element extends beyond viewport
-    const visLeft = Math.max(r.left, vv.offsetLeft);
-    const visRight = Math.min(r.right, vv.offsetLeft + vv.width);
-    const visTop = Math.max(r.top, vv.offsetTop);
-    const visBottom = Math.min(r.bottom, vv.offsetTop + vv.height);
+    // Clamp to visible intersection if element extends beyond viewport or scrollable ancestors
+    const visLeft = Math.max(r.left, vv.offsetLeft, ancestorClip.left);
+    const visRight = Math.min(r.right, vv.offsetLeft + vv.width, ancestorClip.right);
+    const visTop = Math.max(r.top, vv.offsetTop, ancestorClip.top);
+    const visBottom = Math.min(r.bottom, vv.offsetTop + vv.height, ancestorClip.bottom);
     if (visRight > visLeft && visBottom > visTop) {
       cx = (visLeft + visRight) / 2;
       cy = (visTop + visBottom) / 2;
@@ -1245,7 +1307,8 @@
         childX: cx - contentRect.x,
         childY: cy - contentRect.y,
         cssPoint: { x: cx, y: cy },
-        visualViewport: vv
+        visualViewport: vv,
+        scroll: { x: Number(window.scrollX || 0), y: Number(window.scrollY || 0) }
       };
     }
 
@@ -1271,7 +1334,8 @@
       hit: hitInfo,
       focused: describeFocused(),
       cssPoint: { x: cx, y: cy },
-      visualViewport: getVisualViewportInfo()
+      visualViewport: getVisualViewportInfo(),
+      scroll: { x: Number(window.scrollX || 0), y: Number(window.scrollY || 0) }
     };
   }
 
@@ -1830,15 +1894,18 @@
     }
 
     const entry = Object.prototype.hasOwnProperty.call(KEY_TABLE, parsed.key) ? KEY_TABLE[parsed.key] : null;
-    const domKey = (entry && entry.key) || parsed.key;
-    const code = (entry && entry.code) || "";
-    const keyCode = (entry && entry.keyCode) || 0;
     const mods = {
       shiftKey: parsed.mods.shiftKey || Boolean(entry && entry.shift),
       ctrlKey: parsed.mods.ctrlKey,
       altKey: parsed.mods.altKey,
       metaKey: parsed.mods.metaKey
     };
+    let domKey = (entry && entry.key) || parsed.key;
+    if (mods.shiftKey && domKey.length === 1 && domKey >= "a" && domKey <= "z") {
+      domKey = domKey.toUpperCase();
+    }
+    const code = (entry && entry.code) || "";
+    const keyCode = (entry && entry.keyCode) || 0;
 
     const target = el || document.body || document.documentElement;
     const keyDown = new KeyboardEvent("keydown", makeKeyboardEventInit(domKey, code, keyCode, mods));
@@ -1940,10 +2007,14 @@
       try { el.scrollIntoView(); } catch (_) {}
     }
 
-    return {
+    const result = {
       ok: true,
       scroll: { x: Number(window.scrollX || 0), y: Number(window.scrollY || 0) }
     };
+    if (el.tagName === "IFRAME") {
+      result.contentRect = getContentBoxRect(el);
+    }
+    return result;
   }
 
   function computeCSSDelta(args) {

@@ -234,8 +234,8 @@ enum SurfAceFeatureFlags {
     static var browserControlEnabled: Bool {
         if let raw = ProcessInfo.processInfo.environment[browserControlEnvKey] {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if trimmed == "1" || trimmed == "true" {
-                return true
+            if !trimmed.isEmpty {
+                return trimmed == "1" || trimmed == "true"
             }
         }
         return UserDefaults.standard.bool(forKey: browserControlDefaultsKey)

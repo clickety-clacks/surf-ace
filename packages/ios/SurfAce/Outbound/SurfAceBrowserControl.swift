@@ -118,12 +118,16 @@ final class SurfAceBrowserWebViewRegistry {
         var pendingStitchContinuations: [String: CheckedContinuation<String?, Never>] = [:]
         var pendingStitchMeta: [String: (parentToken: String, ownerLocalId: Int, contentRect: CGRect)] = [:]
         var earlyStitchReplies: [String: String] = [:]
+        var activeStitchOperations: Set<UUID> = []
+        var expiredStitchNonces: Set<String> = []
 
         func cancelPendingStitches() {
             let continuations = pendingStitchContinuations
             pendingStitchContinuations.removeAll()
             pendingStitchMeta.removeAll()
             earlyStitchReplies.removeAll()
+            activeStitchOperations.removeAll()
+            expiredStitchNonces.removeAll()
             for continuation in continuations.values {
                 continuation.resume(returning: nil)
             }
@@ -224,7 +228,7 @@ final class SurfAceBrowserWebViewRegistry {
             }
             if let continuation = state.pendingStitchContinuations.removeValue(forKey: nonce) {
                 continuation.resume(returning: token)
-            } else {
+            } else if !state.activeStitchOperations.isEmpty && !state.expiredStitchNonces.contains(nonce) {
                 state.earlyStitchReplies[nonce] = token
             }
         default:
@@ -289,6 +293,36 @@ final class SurfAceBrowserWebViewRegistry {
         }
     }
 
+    func beginStitchOperation(in webView: WKWebView) -> UUID {
+        let state = self.state(for: webView)
+        let id = UUID()
+        state.activeStitchOperations.insert(id)
+        return id
+    }
+
+    func endStitchOperation(_ operationId: UUID, in webView: WKWebView) {
+        guard let state = existingState(for: webView) else { return }
+        state.activeStitchOperations.remove(operationId)
+        if state.activeStitchOperations.isEmpty {
+            state.earlyStitchReplies.removeAll()
+            state.expiredStitchNonces.removeAll()
+        }
+    }
+
+    func updateStitchedContentRect(
+        parentToken: String,
+        ownerLocalId: Int,
+        contentRect: CGRect,
+        in webView: WKWebView
+    ) {
+        guard let state = existingState(for: webView),
+              var child = state.stitchedChildren[parentToken]?[ownerLocalId] else {
+            return
+        }
+        child.contentRect = contentRect
+        state.stitchedChildren[parentToken]?[ownerLocalId] = child
+    }
+
     func waitForStitchReply(
         nonce: String,
         parentToken: String,
@@ -319,6 +353,9 @@ final class SurfAceBrowserWebViewRegistry {
                 guard let state else { return }
                 state.pendingStitchMeta.removeValue(forKey: nonce)
                 if let pending = state.pendingStitchContinuations.removeValue(forKey: nonce) {
+                    if !state.activeStitchOperations.isEmpty {
+                        state.expiredStitchNonces.insert(nonce)
+                    }
                     pending.resume(returning: nil)
                 }
             }
@@ -617,6 +654,7 @@ private struct JSActionResponse: Decodable, Sendable {
     let cssPoint: JSPoint?
     let visualViewport: JSVisualViewport?
     let scroll: JSPoint?
+    let contentRect: JSRect?
 }
 
 // MARK: - Browser Expect / Targets
@@ -756,30 +794,36 @@ final class SurfAceBrowserController {
     }
 
     func pruneInactivePanes(from state: SurfAceLocklessAuthorityState?) {
+        guard !ledger.isEmpty || !refSpaces.isEmpty || !paneQueues.isEmpty else {
+            return
+        }
         guard let state, let outbound = state.outbound,
               let member = outbound.current, !member.ownershipPending else {
             return
         }
         var live = Set<PaneAssignmentKey>()
+        var visibleEntries: [PaneAssignmentKey: String] = [:]
         for (surfaceId, window) in outbound.windows {
             guard let surface = state.liveSurfaces[surfaceId],
                   let windowAssignment = member.name(for: window.ref)?.assignment else { continue }
             for pane in surface.panes.values {
                 guard let paneRef = window.panes[pane.paneLineageId],
                       let paneAssignment = member.name(for: paneRef)?.assignment else { continue }
-                live.insert(PaneAssignmentKey(
+                let key = PaneAssignmentKey(
                     fleetId: member.binding.fleetId,
                     installationId: member.binding.installationId,
                     windowId: windowAssignment.id,
                     windowGeneration: windowAssignment.generation,
                     paneId: paneAssignment.id,
                     paneGeneration: paneAssignment.generation
-                ))
+                )
+                live.insert(key)
+                visibleEntries[key] = pane.history.visible.historyEntryId
             }
         }
         ledger = ledger.filter { live.contains($0.value.paneKey) }
-        for key in refSpaces.keys where !live.contains(key) {
-            refSpaces.removeValue(forKey: key)
+        refSpaces = refSpaces.filter { key, space in
+            visibleEntries[key] == space.entryId
         }
         for (key, queue) in paneQueues where !live.contains(key) {
             queue.cancel()
@@ -1033,63 +1077,69 @@ final class SurfAceBrowserController {
                 return
             }
 
-            let expect = try BrowserExpectInput(from: request.arguments)
-            let context = try resolvePane(for: request.target, runtime: runtime)
-            let currentView = currentViewForError(context: context)
-
-            if context.material.annotationMode || context.pane.annotationMode {
-                let error = SurfAceFleetError(
-                    "drawing_mode",
-                    "Browser acts are refused while the pane is in drawing mode",
-                    details: ["view": .object(currentView)]
-                )
-                let failed = Self.failureFields(error)
-                recordLedgerEntry(request: request, paneKey: context.paneKey, result: failed)
-                Task { @MainActor in await reply(failed) }
-                return
+            guard let state = runtime.committedOutboundState, let outbound = state.outbound else {
+                throw SurfAceFleetError("offline", "Display is restoring")
             }
+            // Verify target is a live pane before recording immediate failures in the ledger.
+            _ = try outbound.locate(request.target, in: state.liveSurfaces)
+            let paneKey = PaneAssignmentKey(target: request.target)
 
-            let currentDocId = context.hostView.currentBrowserDocumentId
-            if expect.browserEpoch != browserEpoch
-                || expect.entryId != context.entryId
-                || currentDocId == nil
-                || expect.documentId != currentDocId {
-                let error = SurfAceFleetError(
-                    "stale_view",
-                    "The page view has changed since the last observation",
-                    details: ["view": .object(currentView)]
-                )
-                let failed = Self.failureFields(error)
-                recordLedgerEntry(request: request, paneKey: context.paneKey, result: failed)
-                Task { @MainActor in await reply(failed) }
-                return
-            }
+            do {
+                let context = try resolvePane(for: request.target, runtime: runtime)
+                let currentView = currentViewForError(context: context)
 
-            // Pre-validate action-specific static arguments before accepting.
-            try validateActArguments(request: request)
-
-            // Synchronously record pending in the in-memory ledger before releasing the window seam.
-            let pendingResult: SurfAceFleetFields = [
-                "state": .string("pending"),
-                "browser": .object(["view": .object(currentView)])
-            ]
-            recordLedgerEntry(request: request, paneKey: context.paneKey, result: pendingResult)
-
-            // Enqueue actual browser execution on the per-pane serial queue (off the window seam!).
-            paneQueue(for: context.paneKey).enqueue { [weak self, weak runtime] in
-                guard let self, let runtime else { return }
-                let finalResult: SurfAceFleetFields
-                do {
-                    finalResult = try await self.executeAct(
-                        request: request,
-                        expect: expect,
-                        runtime: runtime
+                if context.material.annotationMode || context.pane.annotationMode {
+                    throw SurfAceFleetError(
+                        "drawing_mode",
+                        "Browser acts are refused while the pane is in drawing mode",
+                        details: ["view": .object(currentView)]
                     )
-                } catch {
-                    finalResult = Self.failureFields(error)
                 }
-                self.updateLedgerResult(for: request.key, result: finalResult)
-                await reply(finalResult)
+
+                let expect = try BrowserExpectInput(from: request.arguments)
+
+                let currentDocId = context.hostView.currentBrowserDocumentId
+                if expect.browserEpoch != browserEpoch
+                    || expect.entryId != context.entryId
+                    || currentDocId == nil
+                    || expect.documentId != currentDocId {
+                    throw SurfAceFleetError(
+                        "stale_view",
+                        "The page view has changed since the last observation",
+                        details: ["view": .object(currentView)]
+                    )
+                }
+
+                // Pre-validate action-specific static arguments before accepting.
+                try validateActArguments(request: request)
+
+                // Synchronously record pending in the in-memory ledger before releasing the window seam.
+                let pendingResult: SurfAceFleetFields = [
+                    "state": .string("pending"),
+                    "browser": .object(["view": .object(currentView)])
+                ]
+                recordLedgerEntry(request: request, paneKey: context.paneKey, result: pendingResult)
+
+                // Enqueue actual browser execution on the per-pane serial queue (off the window seam!).
+                paneQueue(for: context.paneKey).enqueue { [weak self, weak runtime] in
+                    guard let self, let runtime else { return }
+                    let finalResult: SurfAceFleetFields
+                    do {
+                        finalResult = try await self.executeAct(
+                            request: request,
+                            expect: expect,
+                            runtime: runtime
+                        )
+                    } catch {
+                        finalResult = Self.failureFields(error)
+                    }
+                    self.updateLedgerResult(for: request.key, result: finalResult)
+                    await reply(finalResult)
+                }
+            } catch {
+                let failed = Self.failureFields(error)
+                recordLedgerEntry(request: request, paneKey: paneKey, result: failed)
+                Task { @MainActor in await reply(failed) }
             }
         } catch {
             let failed = Self.failureFields(error)
@@ -1307,6 +1357,8 @@ final class SurfAceBrowserController {
         // Stitch child iframes first so we know which WKFrameInfo owns each iframe element.
         var stitchedByOwner: [Int: (childToken: String?, src: String, contentRect: CGRect, posted: Bool)] = [:]
         if hasIframes {
+            let stitchOp = hostView.browserControlRegistry.beginStitchOperation(in: webView)
+            defer { hostView.browserControlRegistry.endStitchOperation(stitchOp, in: webView) }
             if let stitchResp: JSStitchChildrenResponse = try? await callFrame(
                 webView: webView,
                 frameInfo: frameInfo,
@@ -1583,15 +1635,18 @@ final class SurfAceBrowserController {
         let space = refSpace(for: context.paneKey, entryId: context.entryId)
 
         var browserPayload: SurfAceFleetFields
+        var scrollOverride: CGPoint?
         switch request.action {
         case "browser.click":
-            browserPayload = try await executeClick(
+            let clickResult = try await executeClick(
                 args: request.arguments,
                 context: context,
                 mainToken: mainToken,
                 space: space,
                 runtime: runtime
             )
+            browserPayload = clickResult.payload
+            scrollOverride = clickResult.scrollOverride
         case "browser.type":
             browserPayload = try await executeType(
                 args: request.arguments,
@@ -1617,13 +1672,15 @@ final class SurfAceBrowserController {
                 runtime: runtime
             )
         case "browser.scroll":
-            browserPayload = try await executeScroll(
+            let scrollResult = try await executeScroll(
                 args: request.arguments,
                 context: context,
                 mainToken: mainToken,
                 space: space,
                 runtime: runtime
             )
+            browserPayload = scrollResult.payload
+            scrollOverride = scrollResult.scrollOverride
         case "browser.select":
             browserPayload = try await executeSelect(
                 args: request.arguments,
@@ -1665,7 +1722,8 @@ final class SurfAceBrowserController {
             material: afterContext.material,
             pane: afterContext.pane,
             hostView: afterContext.hostView,
-            documentId: afterDocId
+            documentId: afterDocId,
+            scrollOverride: scrollOverride
         )
         browserPayload["view"] = .object(afterView)
 
@@ -1812,38 +1870,69 @@ final class SurfAceBrowserController {
         }
     }
 
+    @discardableResult
+    private func scrollAncestorIframesIntoView(
+        for frameToken: String,
+        mainToken: String,
+        context: ResolvedPaneContext
+    ) async -> CGPoint? {
+        let registry = context.hostView.browserControlRegistry
+        let ancestors = registry.ancestorChain(
+            for: frameToken,
+            in: context.webView
+        )
+        var mainScroll: CGPoint?
+        for ancestor in ancestors {
+            guard let ancestorFrame = registry
+                .existingState(for: context.webView)?.framesByToken[ancestor.parentToken]?.frameInfo else {
+                continue
+            }
+            if let response: JSActionResponse = try? await callFrame(
+                webView: context.webView,
+                frameInfo: ancestorFrame,
+                command: "scrollIntoView",
+                args: [
+                    "expectedToken": .string(ancestor.parentToken),
+                    "localId": .integer(Int64(ancestor.ownerLocalId))
+                ]
+            ), response.ok {
+                if let contentRect = response.contentRect {
+                    registry.updateStitchedContentRect(
+                        parentToken: ancestor.parentToken,
+                        ownerLocalId: ancestor.ownerLocalId,
+                        contentRect: contentRect.cgRect,
+                        in: context.webView
+                    )
+                }
+                if ancestor.parentToken == mainToken, let scroll = response.scroll {
+                    mainScroll = CGPoint(x: scroll.x, y: scroll.y)
+                }
+            }
+        }
+        return mainScroll
+    }
+
     private func executeClick(
         args: SurfAceFleetFields,
         context: ResolvedPaneContext,
         mainToken: String,
         space: SurfAceBrowserRefSpace,
         runtime: SurfAceRuntime
-    ) async throws -> SurfAceFleetFields {
+    ) async throws -> (payload: SurfAceFleetFields, scrollOverride: CGPoint?) {
         let target = try BrowserTargetInput.parseRequired(from: args["target"])
         switch target {
         case .ref(let ref):
             let resolved = try resolveRefTarget(ref, space: space, context: context, mainToken: mainToken)
 
-            // If target is inside an iframe, scroll ancestor iframe owners into view first if needed.
+            // If target is inside an iframe, scroll ancestor iframe owners into view first
+            // and refresh their cached contentRects before computing dispatched.point.
+            var ancestorMainScroll: CGPoint?
             if !resolved.isMain {
-                let ancestors = context.hostView.browserControlRegistry.ancestorChain(
+                ancestorMainScroll = await scrollAncestorIframesIntoView(
                     for: resolved.frameToken,
-                    in: context.webView
+                    mainToken: mainToken,
+                    context: context
                 )
-                for ancestor in ancestors {
-                    if let ancestorFrame = context.hostView.browserControlRegistry
-                        .existingState(for: context.webView)?.framesByToken[ancestor.parentToken]?.frameInfo {
-                        let _: JSActionResponse? = try? await callFrame(
-                            webView: context.webView,
-                            frameInfo: ancestorFrame,
-                            command: "scrollIntoView",
-                            args: [
-                                "expectedToken": .string(ancestor.parentToken),
-                                "localId": .integer(Int64(ancestor.ownerLocalId))
-                            ]
-                        )
-                    }
-                }
             }
 
             let response: JSActionResponse = try await callFrameWithRecovery(
@@ -1923,7 +2012,13 @@ final class SurfAceBrowserController {
                     ])
                 ])
             }
-            return result
+            let scrollOverride: CGPoint?
+            if resolved.isMain {
+                scrollOverride = response.scroll.map { CGPoint(x: $0.x, y: $0.y) }
+            } else {
+                scrollOverride = ancestorMainScroll
+            }
+            return (result, scrollOverride)
 
         case .point(let panePoint):
             let bounds = context.hostView.bounds
@@ -2002,7 +2097,7 @@ final class SurfAceBrowserController {
             } else {
                 result["hit"] = .object(["ref": .null, "matched": .bool(true)])
             }
-            return result
+            return (result, nil)
         }
     }
 
@@ -2018,6 +2113,8 @@ final class SurfAceBrowserController {
            let registered = registry.existingState(for: context.webView)?.framesByToken[existing.childToken] {
             return (existing.childToken, registered.frameInfo)
         }
+        let stitchOp = registry.beginStitchOperation(in: context.webView)
+        defer { registry.endStitchOperation(stitchOp, in: context.webView) }
         if let stitchResp: JSStitchSingleResponse = try? await callFrame(
             webView: context.webView,
             frameInfo: parentFrameInfo,
@@ -2290,11 +2387,19 @@ final class SurfAceBrowserController {
         mainToken: String,
         space: SurfAceBrowserRefSpace,
         runtime: SurfAceRuntime
-    ) async throws -> SurfAceFleetFields {
+    ) async throws -> (payload: SurfAceFleetFields, scrollOverride: CGPoint?) {
         let mode = args["mode"]?.fleetString ?? ""
         if mode == "into_view" {
             let ref = try BrowserTargetInput.parseRefRequired(from: args["target"])
             let resolved = try resolveRefTarget(ref, space: space, context: context, mainToken: mainToken)
+            var ancestorMainScroll: CGPoint?
+            if !resolved.isMain {
+                ancestorMainScroll = await scrollAncestorIframesIntoView(
+                    for: resolved.frameToken,
+                    mainToken: mainToken,
+                    context: context
+                )
+            }
             let response: JSActionResponse = try await callFrameWithRecovery(
                 webView: context.webView,
                 frameInfo: resolved.frameInfo,
@@ -2312,7 +2417,13 @@ final class SurfAceBrowserController {
             guard response.ok else {
                 throw mapJSError(response, ref: ref, frameToken: resolved.frameToken, isMain: resolved.isMain, space: space, context: context, runtime: runtime)
             }
-            return [:]
+            let scrollOverride: CGPoint?
+            if resolved.isMain {
+                scrollOverride = response.scroll.map { CGPoint(x: $0.x, y: $0.y) }
+            } else {
+                scrollOverride = ancestorMainScroll
+            }
+            return ([:], scrollOverride)
         }
 
         // mode == "by"
@@ -2330,11 +2441,11 @@ final class SurfAceBrowserController {
         case nil:
             // Native page scroll (§7.4): setContentOffset clamped to content bounds.
             context.hostView.scrollBrowserPage(byViewportDelta: CGPoint(x: dx, y: dy))
-            return [
+            return ([
                 "dispatched": .object([
                     "delta": .object(["x": .double(dx), "y": .double(dy)])
                 ])
-            ]
+            ], nil)
         case .ref(let ref):
             let resolved = try resolveRefTarget(ref, space: space, context: context, mainToken: mainToken)
             let response: JSActionResponse = try await callFrameWithRecovery(
@@ -2358,11 +2469,12 @@ final class SurfAceBrowserController {
             guard response.ok else {
                 throw mapJSError(response, ref: ref, frameToken: resolved.frameToken, isMain: resolved.isMain, space: space, context: context, runtime: runtime)
             }
-            return [
+            let scrollOverride = resolved.isMain ? response.scroll.map { CGPoint(x: $0.x, y: $0.y) } : nil
+            return ([
                 "dispatched": .object([
                     "delta": .object(["x": .double(dx), "y": .double(dy)])
                 ])
-            ]
+            ], scrollOverride)
         case .point(let panePoint):
             let bounds = context.hostView.bounds
             guard panePoint.x >= 0, panePoint.y >= 0,
@@ -2403,6 +2515,7 @@ final class SurfAceBrowserController {
             guard response.ok else {
                 throw mapJSError(response, ref: nil, frameToken: mainToken, isMain: true, space: space, context: context, runtime: runtime)
             }
+            let scrollOverride: CGPoint?
             if response.delegateToIframe == true,
                let iframeLocalId = response.iframeLocalId,
                let childX = response.childX,
@@ -2421,13 +2534,16 @@ final class SurfAceBrowserController {
                     space: space,
                     runtime: runtime
                 )
+                scrollOverride = nil
+            } else {
+                scrollOverride = response.scroll.map { CGPoint(x: $0.x, y: $0.y) }
             }
-            return [
+            return ([
                 "dispatched": .object([
                     "point": .object(["x": .double(Double(panePoint.x)), "y": .double(Double(panePoint.y))]),
                     "delta": .object(["x": .double(dx), "y": .double(dy)])
                 ])
-            ]
+            ], scrollOverride)
         }
     }
 

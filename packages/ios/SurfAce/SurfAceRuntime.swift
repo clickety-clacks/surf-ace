@@ -1343,6 +1343,11 @@ final class SurfAceRuntime {
         if state.outbound != nil {
             projectOutboundAnnotationFeedback(state)
             projectOutboundBadges(state)
+            #if !os(tvOS)
+            if SurfAceFeatureFlags.browserControlEnabled {
+                outboundBrowserControl.pruneInactivePanes(from: state)
+            }
+            #endif
             Task { @MainActor [weak self] in await self?.updateOutboundPresentation() }
         } else {
             projectAnnotationDeliveryFeedback(state)
@@ -6522,11 +6527,6 @@ extension SurfAceRuntime {
             try state.outbound?.apply(reply, session: session)
         }
         try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
-        #if !os(tvOS)
-        if SurfAceFeatureFlags.browserControlEnabled {
-            outboundBrowserControl.pruneInactivePanes(from: committedOutboundState)
-        }
-        #endif
         await updateOutboundPresentation()
     }
 
@@ -6727,6 +6727,7 @@ extension SurfAceRuntime {
                 Task { await answerOutbound(request, id: id, fields: fields, on: connection) }
                 return
             }
+            outboundPending[request.key] = request.canonical
             let window: [String]
             if let state = committedOutboundState,
                let (surface, _) = try? state.outbound?.locate(request.target, in: state.liveSurfaces) {
@@ -6734,11 +6735,17 @@ extension SurfAceRuntime {
             } else {
                 window = [request.target.fleetId, request.target.installationId, request.target.windowId]
             }
-            orderOutboundWindowEdit(window, reserve: true) { [self] in
+            let task = orderOutboundWindowEdit(window, reserve: true) { [self] in
+                defer {
+                    self.outboundPending.removeValue(forKey: request.key)
+                    self.outboundCommands.removeValue(forKey: request.key)
+                }
+                guard !Task.isCancelled else { return }
                 outboundBrowserControl.admitActOnWindowSeam(request: request, runtime: self) { [weak self] fields in
                     await self?.answerOutbound(request, id: id, fields: fields, on: connection)
                 }
             }
+            outboundCommands[request.key] = task
             return
         }
         if SurfAceFeatureFlags.browserControlEnabled {
@@ -6844,11 +6851,6 @@ extension SurfAceRuntime {
                     }
                 }
                 try projectLocklessAuthorityState(updated)
-                #if !os(tvOS)
-                if request.action == "close", SurfAceFeatureFlags.browserControlEnabled {
-                    outboundBrowserControl.pruneInactivePanes(from: updated)
-                }
-                #endif
                 if request.action == "open" {
                     #if !os(tvOS)
                     SurfAceSceneActivation.requestNewWindow(source: "fleet")
@@ -6880,7 +6882,15 @@ extension SurfAceRuntime {
                     guard pending.target == request.target else {
                         throw SurfAceFleetError("request_conflict", "This ID names a different target")
                     }
+                    #if !os(tvOS)
+                    if SurfAceBrowserControl.isBrowserAction(pending.action) {
+                        result = ["state": .string("pending")]
+                    } else {
+                        result = ["state": .string("pending"), "entryId": pending.arguments["entryId"] ?? .null]
+                    }
+                    #else
                     result = ["state": .string("pending"), "entryId": pending.arguments["entryId"] ?? .null]
+                    #endif
                 } else if let receipt = outboundLoadedReceipts[request.key] {
                     guard receipt.request.target == request.target else {
                         throw SurfAceFleetError("request_conflict", "This ID names a different target")
