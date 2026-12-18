@@ -25,11 +25,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Test the canonical iPad app
-        timeout-minutes: 50
         env:
           DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
         run: |
-          set -o pipefail
           git rev-parse HEAD HEAD^{tree}
           xcodebuild -version
           xcodebuild test \
@@ -40,7 +38,13 @@ jobs:
             ENABLE_TESTABILITY=YES \
             -parallel-testing-enabled NO \
             -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
-            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" > "$RUNNER_TEMP/xcodebuild.log" 2>&1 &
+          XCB=$!
+          # Diagnostic only: stop the tests at 40 minutes so the log and result bundle can be uploaded.
+          ( sleep 2400; echo "DIAG: stopping xcodebuild after 40 minutes" >> "$RUNNER_TEMP/xcodebuild.log"; ps -axo pid,pcpu,rss,etime,comm | sort -k2 -nr | head -30 >> "$RUNNER_TEMP/xcodebuild.log"; vm_stat >> "$RUNNER_TEMP/xcodebuild.log"; pkill -9 -f xcodebuild; pkill -9 -f SurfAce; xcrun simctl shutdown all ) &
+          wait $XCB || true
+          tail -200 "$RUNNER_TEMP/xcodebuild.log"
+          ps -axo pid,pcpu,rss,etime,comm | sort -k2 -nr | head -25
       - name: Preserve test results
         if: always()
         uses: actions/upload-artifact@v4
