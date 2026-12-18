@@ -2439,13 +2439,43 @@ final class SurfAceBrowserController {
 
         switch target {
         case nil:
-            // Native page scroll (§7.4): setContentOffset clamped to content bounds.
-            context.hostView.scrollBrowserPage(byViewportDelta: CGPoint(x: dx, y: dy))
+            var scrollOverride: CGPoint?
+            let sceneState = context.hostView.window?.windowScene?.activationState
+            if sceneState == .foregroundActive || sceneState == .foregroundInactive {
+                // Native page scroll (§7.4): setContentOffset clamped to content bounds.
+                context.hostView.scrollBrowserPage(byViewportDelta: CGPoint(x: dx, y: dy))
+            } else {
+                // WebKit does not apply native scroll offsets to a web view whose window scene is
+                // in the background, so the page scrolls from script there.
+                let mainFrameInfo = context.hostView.browserControlRegistry
+                    .existingState(for: context.webView)?.framesByToken[mainToken]?.frameInfo
+                let response: JSActionResponse = try await callFrameWithRecovery(
+                    webView: context.webView,
+                    frameInfo: mainFrameInfo,
+                    frameToken: mainToken,
+                    isMain: true,
+                    ref: nil,
+                    space: space,
+                    context: context,
+                    command: "scrollPage",
+                    args: [
+                        "expectedToken": .string(mainToken),
+                        "deltaX": .double(dx),
+                        "deltaY": .double(dy),
+                        "presentationScale": .double(presentationScale),
+                        "pageZoom": .double(pageZoom)
+                    ]
+                )
+                guard response.ok else {
+                    throw mapJSError(response, ref: nil, frameToken: mainToken, isMain: true, space: space, context: context, runtime: runtime)
+                }
+                scrollOverride = response.scroll.map { CGPoint(x: $0.x, y: $0.y) }
+            }
             return ([
                 "dispatched": .object([
                     "delta": .object(["x": .double(dx), "y": .double(dy)])
                 ])
-            ], nil)
+            ], scrollOverride)
         case .ref(let ref):
             let resolved = try resolveRefTarget(ref, space: space, context: context, mainToken: mainToken)
             let response: JSActionResponse = try await callFrameWithRecovery(

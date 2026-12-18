@@ -545,8 +545,9 @@ class BrowserRun:
         res, _ = self.cli("a", "split", primary, failure=True)
         if res.get("state") in ("pending", "unknown", "loading"):
             self.reconcile("a", res["requestId"])
-        _, new_secondary = self.resolve_addresses()
-        require(new_secondary is not None, f"could not obtain a secondary pane alongside {primary}")
+        # The committed split creates the pane before the service allocates its address,
+        # so wait for the directory to list it.
+        _, new_secondary = wait_for(self.resolve_addresses, lambda pair: pair[1] is not None)
         return new_secondary
 
     def reconcile(self, agent, request_id, timeout=30.0):

@@ -2051,6 +2051,19 @@
     };
   }
 
+  function scrollPage(args) {
+    const mismatch = checkToken(args && args.expectedToken);
+    if (mismatch) return mismatch;
+
+    const delta = computeCSSDelta(args);
+    window.scrollBy({ left: delta.dx, top: delta.dy, behavior: "instant" });
+
+    return {
+      ok: true,
+      scroll: { x: Number(window.scrollX || 0), y: Number(window.scrollY || 0) }
+    };
+  }
+
   function scrollByPoint(args) {
     const mismatch = checkToken(args && args.expectedToken);
     if (mismatch) return mismatch;
@@ -2180,6 +2193,7 @@
       case "scrollIntoView": return scrollIntoView(args);
       case "scrollByElement": return scrollByElement(args);
       case "scrollByPoint": return scrollByPoint(args);
+      case "scrollPage": return scrollPage(args);
       case "select": return selectOptions(args);
       default:
         return { ok: false, error: "unknown_command" };
