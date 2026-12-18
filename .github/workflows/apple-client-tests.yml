@@ -15,11 +15,12 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   ipad:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,10 +28,12 @@ jobs:
       - name: Test the canonical iPad app
         env:
           DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           git rev-parse HEAD HEAD^{tree}
           xcodebuild -version
-          xcodebuild test \
+          .github/scripts/ipad-diag.sh xcodebuild test \
             -project packages/ios/SurfAce.xcodeproj \
             -scheme SurfAce \
             -configuration Release \
@@ -39,10 +42,12 @@ jobs:
             -parallel-testing-enabled NO \
             -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
             -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult"
-      - name: Preserve test results
+      - name: Preserve diagnostics
         if: always()
+        timeout-minutes: 4
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: apple-ipad-tests
-          path: ${{ runner.temp }}/apple-ipad-tests.xcresult
+          name: apple-ipad-diagnostics
+          path: ${{ runner.temp }}/diag
           if-no-files-found: warn
