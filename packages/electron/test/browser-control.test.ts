@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
 import {
   BROWSER_CONTROL_ACTIONS,
   BROWSER_CONTROL_FEATURE_FLAG,
@@ -22,11 +24,13 @@ import {
   parsePressKey,
   resolveAvailableActions,
   viewportPointToCssPoint,
+  withInFlightWindowSeam,
   type BrowserBlockedState,
   type CdpDebuggerLike,
   type PaneWebContentsLike,
   type ViewProvider,
 } from "../src/browser-control.js";
+import { sameTarget } from "../src/model.js";
 
 const BASE_ACTIONS: Capabilities["actions"] = [
   "show", "split", "open", "close", "inspect", "capture", "resize", "rename",
@@ -760,8 +764,8 @@ test("PaneCdpAdapter fill, select, scroll zoom conversion, and outside_viewport 
       if (method === "Runtime.callFunctionOn") {
         const fn = String(params.functionDeclaration ?? "");
         if (fn.includes("isConnected")) return { result: { value: true } };
-        if (fn.includes("HTMLTextAreaElement") && fn.includes("nonText")) return { result: { value: editable } };
-        if (fn.includes("HTMLSelectElement")) return { result: { value: selectOutcome } };
+        if (fn.includes('"TEXTAREA"') && fn.includes("nonText")) return { result: { value: editable } };
+        if (fn.includes('"SELECT"') && fn.includes("option_not_found")) return { result: { value: selectOutcome } };
         return { result: { value: null } };
       }
       if (method === "Runtime.evaluate") {
@@ -852,5 +856,757 @@ test("PaneCdpAdapter fill, select, scroll zoom conversion, and outside_viewport 
   await assert.rejects(
     () => adapter.scroll(refSpace, { point: { x: -5, y: 100 } }, "by", { x: 0, y: 100 }, viewProvider, expect),
     (err: unknown) => err instanceof BrowserActionError && err.code === "outside_viewport",
+  );
+});
+
+// --- 7. Regression tests for review findings ---
+
+test("onMainDocumentNavigated invalidates stale loaderId when did-navigate precedes Page.frameNavigated", async () => {
+  type Listener = (...args: any[]) => void;
+  const listeners = new Map<string, Set<Listener>>();
+  let attached = false;
+  let liveLoaderId = "L1";
+
+  const emit = (event: string, ...args: unknown[]) => {
+    for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
+  };
+
+  const fakeDebugger: CdpDebuggerLike = {
+    isAttached: () => attached,
+    attach: () => { attached = true; },
+    detach: () => { attached = false; },
+    on: (event, listener) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+    },
+    removeListener: (event, listener) => {
+      listeners.get(event)?.delete(listener);
+    },
+    sendCommand: async (method) => {
+      if (method === "Page.getFrameTree") {
+        return {
+          frameTree: {
+            frame: {
+              id: "frame-main",
+              loaderId: liveLoaderId,
+              url: "https://example.test/page",
+              securityOrigin: "https://example.test",
+            },
+          },
+        };
+      }
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: 10, frameId: "frame-main" };
+      }
+      return {};
+    },
+  };
+
+  const fakeContents: PaneWebContentsLike = {
+    debugger: fakeDebugger,
+    isDestroyed: () => false,
+    getZoomFactor: () => 1,
+    reload: () => {},
+    navigationHistory: {
+      canGoBack: () => true,
+      canGoForward: () => false,
+      goBack: () => {},
+      goForward: () => {},
+    },
+  };
+
+  let view = makeView({ documentId: "epoch-1:1" });
+  const viewProvider: ViewProvider = {
+    currentView: () => view,
+    currentDocumentId: () => view.documentId,
+  };
+  const refSpace = new BrowserRefSpace();
+  const adapter = new PaneCdpAdapter(fakeContents, {
+    onBlockedChange: () => {},
+    onFrameDocumentReplaced: (frameId, loaderId) => refSpace.replaceFrameDocument(frameId, loaderId),
+    onDiscarded: () => {},
+  });
+
+  // Initial act binds epoch-1:1 -> L1.
+  await adapter.click(
+    refSpace,
+    { point: { x: 100, y: 100 } },
+    viewProvider,
+    { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: "epoch-1:1" },
+  );
+
+  // Case 1: did-navigate fires BEFORE CDP Page.frameNavigated.
+  view = makeView({ documentId: "epoch-1:2" });
+  adapter.onMainDocumentNavigated("epoch-1:2");
+
+  // Page.frameNavigated arrives with L2; must bind epoch-1:2 -> L2 instead of keeping stale L1.
+  liveLoaderId = "L2";
+  emit(
+    "message",
+    {},
+    "Page.frameNavigated",
+    {
+      frame: {
+        id: "frame-main",
+        loaderId: "L2",
+        url: "https://example.test/page-2",
+        securityOrigin: "https://example.test",
+      },
+    },
+    undefined,
+  );
+
+  // Non-snapshot act (capture-only workflow) must succeed without false stale_view.
+  const clickAfterNav = await adapter.click(
+    refSpace,
+    { point: { x: 100, y: 100 } },
+    viewProvider,
+    { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: "epoch-1:2" },
+  );
+  assert.equal(clickAfterNav.view.documentId, "epoch-1:2");
+
+  // Case 2: did-navigate fires and a non-snapshot act runs BEFORE Page.frameNavigated arrives.
+  view = makeView({ documentId: "epoch-1:3" });
+  adapter.onMainDocumentNavigated("epoch-1:3");
+  liveLoaderId = "L3";
+  await adapter.click(
+    refSpace,
+    { point: { x: 120, y: 120 } },
+    viewProvider,
+    { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: "epoch-1:3" },
+  );
+
+  // If the page then navigates to L4 before did-navigate arrives, expecting epoch-1:3 must fail stale_view.
+  liveLoaderId = "L4";
+  emit(
+    "message",
+    {},
+    "Page.frameNavigated",
+    {
+      frame: {
+        id: "frame-main",
+        loaderId: "L4",
+        url: "https://example.test/page-4",
+        securityOrigin: "https://example.test",
+      },
+    },
+    undefined,
+  );
+  await assert.rejects(
+    () =>
+      adapter.click(
+        refSpace,
+        { point: { x: 120, y: 120 } },
+        viewProvider,
+        { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: "epoch-1:3" },
+      ),
+    (err: unknown) => err instanceof BrowserActionError && err.code === "stale_view",
+  );
+
+  // Case 3: did-navigate arrives AFTER Page.frameNavigated(L4); binds L4 immediately and succeeds.
+  view = makeView({ documentId: "epoch-1:4" });
+  adapter.onMainDocumentNavigated("epoch-1:4");
+  const clickAfterLateDidNav = await adapter.click(
+    refSpace,
+    { point: { x: 120, y: 120 } },
+    viewProvider,
+    { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: "epoch-1:4" },
+  );
+  assert.equal(clickAfterLateDidNav.view.documentId, "epoch-1:4");
+});
+
+test("cross-realm iframe elements work in type(target=null), fill, select, and snapshot", async () => {
+  // Build two distinct JS realms: parent window (where CDP executes) and child iframe window.
+  const parentRealm = vm.createContext({
+    HTMLInputElement: class ParentHTMLInputElement {},
+    HTMLTextAreaElement: class ParentHTMLTextAreaElement {},
+    HTMLSelectElement: class ParentHTMLSelectElement {},
+    Event: class ParentEvent {
+      constructor(public type: string, public init?: { bubbles?: boolean }) {}
+    },
+    document: {
+      documentElement: { nodeType: 1, tagName: "HTML" },
+      body: { nodeType: 1, tagName: "BODY" },
+      createRange: () => {
+        throw new Error("must use child ownerDocument.createRange, not parent document");
+      },
+      getSelection: () => {
+        throw new Error("must use child ownerDocument.getSelection, not parent document");
+      },
+    },
+  });
+
+  const childRealm = vm.createContext({});
+  const childObjects = vm.runInContext(
+    `(() => {
+      class ChildEvent {
+        constructor(type, init) { this.type = type; this.init = init; }
+      }
+      class ChildElement {
+        constructor(tagName) {
+          this.nodeType = 1;
+          this.tagName = tagName;
+          this.isConnected = true;
+          this.isContentEditable = false;
+          this.disabled = false;
+          this.readOnly = false;
+          this.events = [];
+        }
+        dispatchEvent(ev) { this.events.push(ev); return true; }
+      }
+      class ChildHTMLInputElement extends ChildElement {
+        constructor(type = "text") {
+          super("INPUT");
+          this.type = type;
+          this.selectedCount = 0;
+        }
+        select() { this.selectedCount++; }
+      }
+      class ChildHTMLSelectElement extends ChildElement {
+        constructor() {
+          super("SELECT");
+          this.multiple = false;
+          this.options = [
+            { value: "us", label: "United States", textContent: "United States", selected: true },
+            { value: "ca", label: "Canada", textContent: "Canada", selected: false },
+          ];
+        }
+        get selectedOptions() {
+          return this.options.filter((o) => o.selected);
+        }
+      }
+      let rangeSelectedNode = null;
+      let selectionAddedRange = null;
+      const childDoc = {
+        documentElement: new ChildElement("HTML"),
+        body: new ChildElement("BODY"),
+        defaultView: {
+          Event: ChildEvent,
+          HTMLInputElement: ChildHTMLInputElement,
+          HTMLSelectElement: ChildHTMLSelectElement,
+        },
+        createRange() {
+          return {
+            selectNodeContents(node) { rangeSelectedNode = node; },
+          };
+        },
+        getSelection() {
+          return {
+            removeAllRanges() {},
+            addRange(r) { selectionAddedRange = r; },
+          };
+        },
+      };
+      const input = new ChildHTMLInputElement("text");
+      input.ownerDocument = childDoc;
+      const checkbox = new ChildHTMLInputElement("checkbox");
+      checkbox.ownerDocument = childDoc;
+      const editableDiv = new ChildElement("DIV");
+      editableDiv.isContentEditable = true;
+      editableDiv.ownerDocument = childDoc;
+      const select = new ChildHTMLSelectElement();
+      select.ownerDocument = childDoc;
+      childDoc.body.ownerDocument = childDoc;
+      return {
+        ChildEvent,
+        childDoc,
+        input,
+        checkbox,
+        editableDiv,
+        select,
+        getSelectionState: () => ({ rangeSelectedNode, selectionAddedRange }),
+      };
+    })()`,
+    childRealm,
+  );
+
+  // Sanity check: child input is NOT instanceof parentRealm.HTMLInputElement!
+  const crossRealmInstanceof = vm.runInContext(
+    "(el) => el instanceof HTMLInputElement",
+    parentRealm,
+  )(childObjects.input);
+  assert.equal(crossRealmInstanceof, false);
+
+  const objectById = new Map<string, any>([
+    ["obj-input", childObjects.input],
+    ["obj-checkbox", childObjects.checkbox],
+    ["obj-editable", childObjects.editableDiv],
+    ["obj-select", childObjects.select],
+    ["obj-body", childObjects.childDoc.body],
+  ]);
+  let activeObjectId = "obj-input";
+  let activeBackendId = 101;
+  const typedCommands: Array<{ method: string; params?: Record<string, unknown> }> = [];
+
+  const fakeDebugger: CdpDebuggerLike = {
+    isAttached: () => true,
+    attach: () => {},
+    detach: () => {},
+    on: () => {},
+    removeListener: () => {},
+    sendCommand: async (method, params = {}) => {
+      typedCommands.push({ method, params });
+      if (method === "Page.getFrameTree") {
+        return {
+          frameTree: {
+            frame: {
+              id: "frame-main",
+              loaderId: "L1",
+              url: "https://example.test/page",
+              securityOrigin: "https://example.test",
+            },
+            childFrames: [
+              {
+                frame: {
+                  id: "frame-sub",
+                  parentId: "frame-main",
+                  loaderId: "LS1",
+                  url: "https://example.test/sub",
+                  securityOrigin: "https://example.test",
+                },
+              },
+            ],
+          },
+        };
+      }
+      if (method === "DOM.getFrameOwner") return { backendNodeId: 50 };
+      if (method === "DOM.getBoxModel") return { model: { content: [0, 0, 400, 0, 400, 300, 0, 300] } };
+      if (method === "DOMSnapshot.captureSnapshot") return { strings: [], documents: [] };
+      if (method === "Accessibility.getFullAXTree") {
+        if (params.frameId === "frame-sub") {
+          return {
+            nodes: [
+              { nodeId: "r", role: { value: "RootWebArea" }, childIds: ["s"] },
+              { nodeId: "s", role: { value: "combobox" }, name: { value: "Country" }, backendDOMNodeId: 104 },
+            ],
+          };
+        }
+        return {
+          nodes: [
+            { nodeId: "r", role: { value: "RootWebArea" }, childIds: ["f"] },
+            { nodeId: "f", role: { value: "Iframe" }, name: { value: "Sub" }, backendDOMNodeId: 50 },
+          ],
+        };
+      }
+      if (method === "Runtime.evaluate") {
+        return { result: { objectId: activeObjectId } };
+      }
+      if (method === "DOM.describeNode") {
+        const el = objectById.get(String(params.objectId));
+        return { node: { backendNodeId: activeBackendId, nodeName: el?.tagName ?? "DIV" } };
+      }
+      if (method === "DOM.resolveNode") {
+        const idMap: Record<number, string> = {
+          101: "obj-input",
+          102: "obj-checkbox",
+          103: "obj-editable",
+          104: "obj-select",
+        };
+        return { object: { objectId: idMap[Number(params.backendNodeId)] } };
+      }
+      if (method === "Runtime.callFunctionOn") {
+        const targetObj = objectById.get(String(params.objectId));
+        const fn = vm.runInContext(`(${String(params.functionDeclaration)})`, parentRealm);
+        const args = Array.isArray(params.arguments)
+          ? (params.arguments as Array<{ value?: unknown }>).map((a) => a.value)
+          : [];
+        const val = fn.apply(targetObj, args);
+        return { result: { value: val === undefined ? undefined : JSON.parse(JSON.stringify(val)) } };
+      }
+      return {};
+    },
+  };
+
+  const fakeContents: PaneWebContentsLike = {
+    debugger: fakeDebugger,
+    isDestroyed: () => false,
+    getZoomFactor: () => 1,
+    reload: () => {},
+    navigationHistory: {
+      canGoBack: () => false,
+      canGoForward: () => false,
+      goBack: () => {},
+      goForward: () => {},
+    },
+  };
+
+  const view = makeView();
+  const expect: BrowserExpect = { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: view.documentId };
+  const viewProvider: ViewProvider = { currentView: () => view, currentDocumentId: () => view.documentId };
+  const refSpace = new BrowserRefSpace();
+  const inputRef = refSpace.assign("frame-sub", "LS1", 101, "textbox", "Sub Input");
+  const editableRef = refSpace.assign("frame-sub", "LS1", 103, "textbox", "Sub Editable");
+  const selectRef = refSpace.assign("frame-sub", "LS1", 104, "combobox", "Country");
+
+  const adapter = new PaneCdpAdapter(fakeContents, {
+    onBlockedChange: () => {},
+    onFrameDocumentReplaced: () => {},
+    onDiscarded: () => {},
+  });
+
+  // 1. type(target=null) into focused cross-realm iframe <input> succeeds!
+  activeObjectId = "obj-input";
+  activeBackendId = 101;
+  const typeRes = await adapter.type(refSpace, null, "ok", viewProvider, expect);
+  assert.equal(typeRes.focused?.ref, inputRef);
+
+  // 2. type(target=null) on cross-realm iframe body or checkbox fails not_editable
+  activeObjectId = "obj-body";
+  activeBackendId = 999;
+  await assert.rejects(
+    () => adapter.type(refSpace, null, "no", viewProvider, expect),
+    (err: unknown) => err instanceof BrowserActionError && err.code === "not_editable",
+  );
+  activeObjectId = "obj-checkbox";
+  activeBackendId = 102;
+  await assert.rejects(
+    () => adapter.type(refSpace, null, "no", viewProvider, expect),
+    (err: unknown) => err instanceof BrowserActionError && err.code === "not_editable",
+  );
+
+  // 3. fill on cross-realm <input> invokes input.select(); fill on cross-realm contentEditable uses childDoc range/selection
+  await adapter.fill(refSpace, { ref: inputRef }, "hello", viewProvider, expect);
+  assert.equal(childObjects.input.selectedCount, 1);
+
+  await adapter.fill(refSpace, { ref: editableRef }, "world", viewProvider, expect);
+  assert.equal(childObjects.getSelectionState().rangeSelectedNode, childObjects.editableDiv);
+  assert.notEqual(childObjects.getSelectionState().selectionAddedRange, null);
+
+  // 4. select on cross-realm <select> selects option and dispatches child-realm events
+  const selRes = await adapter.select(refSpace, { ref: selectRef }, ["Canada"], viewProvider, expect);
+  assert.deepEqual(selRes.selected, ["ca"]);
+  assert.equal(childObjects.select.events.length, 2);
+  assert.equal(childObjects.select.events[0] instanceof childObjects.ChildEvent, true);
+
+  // 5. snapshot reads cross-realm <select> options cleanly
+  const snap = await adapter.snapshot(refSpace, false, viewProvider, view.entryId, view.documentId);
+  const subSelectNode = snap.nodes?.[0]?.children?.[0];
+  assert.equal(subSelectNode?.ref, selectRef);
+  assert.deepEqual(subSelectNode?.options, [
+    { value: "us", label: "United States", selected: false },
+    { value: "ca", label: "Canada", selected: true },
+  ]);
+});
+
+test("withInFlightWindowSeam registers browser acts synchronously before windowEdit so status stays pending and cross-window conflicts fail", async () => {
+  const inFlight = new Map<string, { target: Target; fingerprint: string }>();
+  const ledger = new BrowserLedger();
+  const windowQueues = new Map<string, Promise<void>>();
+  const windowEdit = <T>(ref: string, op: () => Promise<T>): Promise<T> => {
+    const res = (windowQueues.get(ref) ?? Promise.resolve()).then(op);
+    const tail = res.then(() => {}, () => {});
+    windowQueues.set(ref, tail);
+    return res;
+  };
+
+  const lookupStatus = (key: string, target: Target, signature?: string) => {
+    const ledgerHit = ledger.lookup(key, target, signature);
+    if (ledgerHit) return ledgerHit.conflict ? { state: "conflict" } : ledgerHit.result;
+    const active = inFlight.get(key);
+    if (active) {
+      return sameTarget(active.target, target) && (!signature || signature === active.fingerprint)
+        ? { state: "pending" }
+        : { state: "conflict" };
+    }
+    return { state: "not_committed" };
+  };
+
+  const targetW1 = makeTarget("p1", 1);
+  const targetW2: Target = { ...makeTarget("p2", 1), windowId: "w2" };
+  const slowShowGate = Promise.withResolvers<void>();
+
+  // Occupy w1's window seam with a slow edit (e.g. file upload).
+  const slowShow = windowEdit("w1", async () => {
+    await slowShowGate.promise;
+    return "show-done";
+  });
+
+  // Start browser act on w1; inFlight must be populated synchronously before awaiting w1's seam.
+  let seamRan = false;
+  const actPromise = withInFlightWindowSeam(
+    inFlight,
+    "ctrl:req-1",
+    { target: targetW1, fingerprint: "fp-click" },
+    (op) => windowEdit("w1", op),
+    async () => {
+      seamRan = true;
+      ledger.set("ctrl:req-1", {
+        target: targetW1,
+        paneAssignmentKey: paneAssignmentKeyOf(targetW1),
+        fingerprint: "fp-click",
+        result: { state: "pending", browser: { view: makeView() } },
+      });
+      return { accepted: true };
+    },
+  );
+
+  // Before slowShow finishes: seam hasn't run yet, status MUST be pending (never not_committed)!
+  assert.equal(seamRan, false);
+  assert.deepEqual(lookupStatus("ctrl:req-1", targetW1), { state: "pending" });
+
+  // Concurrent duplicate requestId on a DIFFERENT window MUST immediately conflict (no cross-window race)!
+  assert.deepEqual(lookupStatus("ctrl:req-1", targetW2, "fp-click"), { state: "conflict" });
+  // Same target with different fingerprint MUST conflict!
+  assert.deepEqual(lookupStatus("ctrl:req-1", targetW1, "fp-other"), { state: "conflict" });
+
+  // Release slowShow: seam runs, writes ledger, and finally clears inFlight with zero gap.
+  slowShowGate.resolve();
+  await slowShow;
+  await actPromise;
+  assert.equal(seamRan, true);
+  assert.equal(inFlight.has("ctrl:req-1"), false);
+  assert.equal(lookupStatus("ctrl:req-1", targetW1).state, "pending");
+
+  // Failed seam callback also clears inFlight cleanly.
+  await assert.rejects(
+    () =>
+      withInFlightWindowSeam(
+        inFlight,
+        "ctrl:req-fail",
+        { target: targetW1, fingerprint: "fp-fail" },
+        (op) => windowEdit("w1", op),
+        async () => {
+          throw new Error("boom");
+        },
+      ),
+    /boom/,
+  );
+  assert.equal(inFlight.has("ctrl:req-fail"), false);
+
+  // Confirm main.ts wires browser acts through withInFlightWindowSeam and reads live snapshot view on per-pane queue.
+  const mainSource = await fs.readFile(new URL("../../src/main.ts", import.meta.url), "utf8");
+  assert.match(mainSource, /withInFlightWindowSeam\s*</);
+  assert.match(mainSource, /const startEntryId = entry\.entryId;\s*const startDocumentId = view\.documentId;/);
+  assert.equal(mainSource.includes("The page view changed before snapshot collection"), false);
+});
+
+test("deep nested OOPIFs (>16 levels) descend without arbitrary depth cap and guard against cycles", async () => {
+  const depth = 20;
+  let attached = false;
+  const listeners = new Map<string, Set<(...args: any[]) => void>>();
+
+  const emit = (event: string, ...args: unknown[]) => {
+    for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
+  };
+
+  const fakeDebugger: CdpDebuggerLike = {
+    isAttached: () => attached,
+    attach: () => { attached = true; },
+    detach: () => { attached = false; },
+    on: (event, listener) => {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+    },
+    removeListener: (event, listener) => {
+      listeners.get(event)?.delete(listener);
+    },
+    sendCommand: async (method, params = {}, sessionId) => {
+      const level = sessionId === undefined ? 0 : Number(sessionId.slice(1));
+      if (method === "Target.setAutoAttach" && level < depth) {
+        emit(
+          "message",
+          {},
+          "Target.attachedToTarget",
+          { sessionId: `s${level + 1}`, targetInfo: { type: "iframe" } },
+          sessionId,
+        );
+        return {};
+      }
+      if (method === "Page.getFrameTree") {
+        const frame = {
+          id: `f${level}`,
+          ...(level > 0 ? { parentId: `f${level - 1}` } : {}),
+          loaderId: `L${level}`,
+          url: `https://example.test/level-${level}`,
+          securityOrigin: "https://example.test",
+        };
+        const childFrames =
+          level < depth
+            ? [
+                {
+                  frame: {
+                    id: `f${level + 1}`,
+                    parentId: `f${level}`,
+                    loaderId: `L${level + 1}`,
+                    url: `https://example.test/level-${level + 1}`,
+                    securityOrigin: "https://example.test",
+                  },
+                },
+              ]
+            : [];
+        return { frameTree: { frame, childFrames } };
+      }
+      if (method === "DOM.getFrameOwner") {
+        return { backendNodeId: 1000 + level };
+      }
+      if (method === "DOM.getBoxModel") {
+        return { model: { content: [1, 1, 500, 1, 500, 500, 1, 500] } };
+      }
+      if (method === "DOM.getNodeForLocation") {
+        if (level < depth) {
+          return { backendNodeId: 1000 + level, frameId: `f${level}` };
+        }
+        return { backendNodeId: 9999, frameId: `f${depth}` };
+      }
+      return {};
+    },
+  };
+
+  const fakeContents: PaneWebContentsLike = {
+    debugger: fakeDebugger,
+    isDestroyed: () => false,
+    getZoomFactor: () => 1,
+    reload: () => {},
+    navigationHistory: {
+      canGoBack: () => false,
+      canGoForward: () => false,
+      goBack: () => {},
+      goForward: () => {},
+    },
+  };
+
+  const view = makeView();
+  const expect: BrowserExpect = { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: view.documentId };
+  const viewProvider: ViewProvider = { currentView: () => view, currentDocumentId: () => view.documentId };
+  const refSpace = new BrowserRefSpace();
+  const deepRef = refSpace.assign(`f${depth}`, `L${depth}`, 9999, "button", "Deep Button");
+  const adapter = new PaneCdpAdapter(fakeContents, {
+    onBlockedChange: () => {},
+    onFrameDocumentReplaced: () => {},
+    onDiscarded: () => {},
+  });
+
+  const clickRes = await adapter.click(refSpace, { point: { x: 100, y: 100 } }, viewProvider, expect);
+  assert.equal(clickRes.hit?.ref, deepRef);
+  assert.equal(clickRes.hit?.matched, true);
+});
+
+test("click scrolls clipped element inside overflow scroll container into view and attaches view on zero-geometry outside_viewport", async () => {
+  let scrolledIntoView = false;
+  let hasGeometry = true;
+
+  // Inner scroll container sits at y=[50..200] inside an 800x600 viewport.
+  // Before scrollIntoView, button is at y=[300..340] (inside top-level viewport, but clipped below scroller!).
+  // After scrollIntoView, button moves to y=[110..150] (inside scroller!).
+  const scroller = {
+    nodeType: 1,
+    tagName: "DIV",
+    parentElement: null as any,
+    clientLeft: 0,
+    clientTop: 0,
+    clientWidth: 300,
+    clientHeight: 150,
+    getBoundingClientRect: () => ({ left: 20, top: 50, right: 320, bottom: 200, width: 300, height: 150 }),
+    ownerDocument: null as any,
+  };
+  const button = {
+    nodeType: 1,
+    tagName: "BUTTON",
+    isConnected: true,
+    parentElement: scroller,
+    getBoundingClientRect: () =>
+      scrolledIntoView
+        ? { left: 40, top: 110, right: 140, bottom: 150, width: 100, height: 40 }
+        : { left: 40, top: 300, right: 140, bottom: 340, width: 100, height: 40 },
+    scrollIntoView: () => {
+      scrolledIntoView = true;
+    },
+    ownerDocument: null as any,
+  };
+  const doc: any = {
+    documentElement: { clientWidth: 800, clientHeight: 600 },
+    body: {},
+    defaultView: {
+      innerWidth: 800,
+      innerHeight: 600,
+      getComputedStyle: (el: any) =>
+        el === scroller
+          ? { position: "static", overflow: "auto", overflowX: "auto", overflowY: "auto" }
+          : { position: "static", overflow: "visible", overflowX: "visible", overflowY: "visible" },
+    },
+  };
+  scroller.ownerDocument = doc;
+  button.ownerDocument = doc;
+
+  const fakeDebugger: CdpDebuggerLike = {
+    isAttached: () => true,
+    attach: () => {},
+    detach: () => {},
+    on: () => {},
+    removeListener: () => {},
+    sendCommand: async (method, params = {}) => {
+      if (method === "Page.getFrameTree") {
+        return {
+          frameTree: {
+            frame: { id: "f-main", loaderId: "L1", url: "https://example.test/scroll", securityOrigin: "https://example.test" },
+          },
+        };
+      }
+      if (method === "DOM.resolveNode") return { object: { objectId: "obj-btn" } };
+      if (method === "DOM.getContentQuads") {
+        if (!hasGeometry) return { quads: [] };
+        return scrolledIntoView
+          ? { quads: [[40, 110, 140, 110, 140, 150, 40, 150]] }
+          : { quads: [[40, 300, 140, 300, 140, 340, 40, 340]] };
+      }
+      if (method === "DOM.getBoxModel") {
+        return hasGeometry ? { model: {} } : { model: {} };
+      }
+      if (method === "DOM.getNodeForLocation") {
+        return { backendNodeId: 77, frameId: "f-main" };
+      }
+      if (method === "Runtime.callFunctionOn") {
+        const fn = new Function(`return (${String(params.functionDeclaration)})`)();
+        return { result: { value: fn.apply(button) } };
+      }
+      return {};
+    },
+  };
+
+  const fakeContents: PaneWebContentsLike = {
+    debugger: fakeDebugger,
+    isDestroyed: () => false,
+    getZoomFactor: () => 1,
+    reload: () => {},
+    navigationHistory: {
+      canGoBack: () => false,
+      canGoForward: () => false,
+      goBack: () => {},
+      goForward: () => {},
+    },
+  };
+
+  const view = makeView({ viewport: { x: 0, y: 0, width: 800, height: 600, scale: 1, scrollOffset: { x: 0, y: 0 } } });
+  const expect: BrowserExpect = { browserEpoch: view.browserEpoch, entryId: view.entryId, documentId: view.documentId };
+  const viewProvider: ViewProvider = { currentView: () => view, currentDocumentId: () => view.documentId };
+  const refSpace = new BrowserRefSpace();
+  const btnRef = refSpace.assign("f-main", "L1", 77, "button", "Clipped Button");
+  const adapter = new PaneCdpAdapter(fakeContents, {
+    onBlockedChange: () => {},
+    onFrameDocumentReplaced: () => {},
+    onDiscarded: () => {},
+  });
+
+  // 1. Clipped inside #inner-scroller -> triggers scrollIntoView and clicks at updated center (90, 130).
+  const clickRes = await adapter.click(refSpace, { ref: btnRef }, viewProvider, expect);
+  assert.equal(scrolledIntoView, true);
+  assert.deepEqual(clickRes.dispatched?.point, { x: 90, y: 130 });
+
+  // 2. Zero-geometry outside_viewport attaches details.view.
+  hasGeometry = false;
+  await assert.rejects(
+    () => adapter.click(refSpace, { ref: btnRef }, viewProvider, expect),
+    (err: unknown) =>
+      err instanceof BrowserActionError &&
+      err.code === "outside_viewport" &&
+      (err.details?.view as BrowserView | undefined)?.documentId === view.documentId,
   );
 });
