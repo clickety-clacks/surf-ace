@@ -677,7 +677,7 @@ test("PaneCdpAdapter snapshot, OOPIF stitching, focus emulation, hit descent, an
   assert.equal(commands.some((c) => c.method === "Accessibility.disable" && c.sessionId === undefined), true);
   assert.equal(commands.some((c) => c.method === "Accessibility.disable" && c.sessionId === "oopif-1"), true);
 
-  // 2. Click inside OOPIF enables & disables focus emulation on BOTH sessions, descends hit test, dispatches mouse on root
+  // 2. Click inside OOPIF enables & disables focus emulation on BOTH sessions, descends hit test, dispatches mouse on the child session
   commands.length = 0;
   const expect: BrowserExpect = {
     browserEpoch: view.browserEpoch,
@@ -696,10 +696,11 @@ test("PaneCdpAdapter snapshot, OOPIF stitching, focus emulation, hit descent, an
     commands.some((c) => c.method === "Emulation.setFocusEmulationEnabled" && c.params?.enabled === false && c.sessionId === "oopif-1"),
     true,
   );
+  // Trusted input for an OOPIF target goes to the child session in its own viewport points (90-50, 140-100).
   const mousePressed = commands.find((c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mousePressed");
-  assert.equal(mousePressed?.sessionId, undefined);
-  assert.equal(mousePressed?.params?.x, 90);
-  assert.equal(mousePressed?.params?.y, 140);
+  assert.equal(mousePressed?.sessionId, "oopif-1");
+  assert.equal(mousePressed?.params?.x, 40);
+  assert.equal(mousePressed?.params?.y, 40);
 
   // 3. In-engine subframe loaderId race fails stale_ref document_replaced
   childLoaderId = "L-child-2";
