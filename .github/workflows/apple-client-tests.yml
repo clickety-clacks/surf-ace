@@ -31,17 +31,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          export DIAG_START=$(date +%s)
+          mkdir -p "$RUNNER_TEMP/diag"
+          .github/scripts/ipad-diag.sh monitor &
           git rev-parse HEAD HEAD^{tree}
           xcodebuild -version
-          .github/scripts/ipad-diag.sh xcodebuild test \
+          udid=$(xcrun simctl list devices available -j | jq -r '.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-0"][] | select(.name == "iPad Pro 13-inch (M5)") | .udid' | head -n 1)
+          echo "simulator $udid"
+          test -n "$udid"
+          .github/scripts/ipad-diag.sh phase build
+          ( xcrun simctl boot "$udid"; .github/scripts/ipad-diag.sh phase "build (simctl boot returned $?)" ) &
+          set +e
+          xcodebuild test \
             -project packages/ios/SurfAce.xcodeproj \
             -scheme SurfAce \
             -configuration Release \
             -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
             ENABLE_TESTABILITY=YES \
             -parallel-testing-enabled NO \
-            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
-            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult"
+            -destination "platform=iOS Simulator,id=$udid" \
+            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" 2>&1 | tee "$RUNNER_TEMP/diag/xcodebuild.log"
+          rc=${PIPESTATUS[0]}
+          .github/scripts/ipad-diag.sh finish "$rc"
+          exit "$rc"
       - name: Preserve diagnostics
         if: always()
         timeout-minutes: 4
