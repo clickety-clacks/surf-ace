@@ -464,7 +464,9 @@ export class Views {
         const native = entry && "targetId" in entry ? pane.targets?.[entry.targetId]?.launchToken : undefined;
         return [entry?.entryId, pane.scale, native];
       });
-      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), presented]);
+      // Overlay sizes move the overlay rectangles that renderer frames mask.
+      const overlaySizes = [...frame.overlays].map(([id, { identity, controls }]) => [id, identity.size, controls.size]);
+      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), presented, overlaySizes]);
       if (geometryKey !== frame.geometryKey) {
         frame.geometryKey = geometryKey;
         frame.presentationRevision++;
@@ -676,9 +678,10 @@ export class Views {
     const chromeHitRects = [
       ...chromeLeaves.flatMap(({ ref }) => {
         const overlays = frame.overlays.get(frame.panes.get(ref)?.id ?? "");
-        return overlays ? [overlays.identity.bounds, overlays.controls.bounds].filter((rect): rect is Rectangle => !!rect) : [];
+        return overlays ? [overlays.identity.bounds, overlays.controls.bounds]
+          .filter((rect): rect is Rectangle => !!rect).map((rect) => ({ paneRef: ref, rect })) : [];
       }),
-      ...(frame.popOut ? [] : dividers.map(({ rect }) => rect)),
+      ...(frame.popOut ? [] : dividers.map(({ paneRef, rect }) => ({ paneRef, rect }))),
     ];
     const key = JSON.stringify([revision, leaves.map(({ ref }) => eligible(ref)?.frameId), chromeHitRects]);
     if (frame.projectedKey === key) return;
@@ -929,10 +932,23 @@ export class Views {
     const { width, height } = image.getSize(scaleFactor);
     const pixels = image.toBitmap({ scaleFactor });
     if (pixels.length !== width * height * 4) return;
+    // The compositor sees the pane's floating overlays composited over its content.
+    // Both sides blank their pane-relative rectangles before hashing.
+    const viewport = pane.view.getBounds();
+    const overlays = frame.overlays.get(pane.id);
+    const masks = (overlays ? [overlays.identity.bounds, overlays.controls.bounds] : [])
+      .filter((rect): rect is Rectangle => !!rect)
+      .map((rect) => ({ x: rect.x - viewport.x, y: rect.y - viewport.y, width: rect.width, height: rect.height }));
+    for (const mask of masks) {
+      const clamp = (value: number, limit: number) => Math.min(limit, Math.max(0, value));
+      const left = clamp(Math.floor(mask.x * scaleFactor), width), right = clamp(Math.ceil((mask.x + mask.width) * scaleFactor), width);
+      const top = clamp(Math.floor(mask.y * scaleFactor), height), bottom = clamp(Math.ceil((mask.y + mask.height) * scaleFactor), height);
+      for (let row = top; row < bottom; row++) pixels.fill(0, (row * width + left) * 4, (row * width + Math.max(left, right)) * 4);
+    }
     for (let offset = 3; offset < pixels.length; offset += 4) pixels[offset] = 255;
     const pixelSha256 = createHash("sha256").update(pixels).digest("hex");
     if (pane.rendererFrame?.revision === frame.presentationRevision && pane.rendererFrame.pixelSha256 === pixelSha256) return;
-    pane.rendererFrame = { frameId: randomUUID(), pixelSha256, width, height, revision: frame.presentationRevision };
+    pane.rendererFrame = { frameId: randomUUID(), pixelSha256, width, height, masks, revision: frame.presentationRevision };
   }
 
   private markDisplayed(frame: Frame, pane: PaneView) {
