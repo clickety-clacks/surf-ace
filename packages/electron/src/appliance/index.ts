@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { addAbortSignal } from "node:stream";
 import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -124,7 +125,10 @@ export class NativeDetachRefused extends Error {
 
 function send(socketPath: string, request: object, signal: AbortSignal): Promise<CompositorControlResponse> {
   return new Promise((resolve, reject) => {
-    const socket = createConnection({ path: socketPath, signal });
+    // Not createConnection's `signal` option: Node keeps that listener on the signal until it
+    // aborts, so every status poll's socket and reply stayed reachable for the life of the
+    // window. addAbortSignal removes its listener when the socket closes.
+    const socket = addAbortSignal(signal, createConnection({ path: socketPath }));
     socket.setEncoding("utf8");
     let buffer = "";
     socket.once("error", (error) => reject(new CompositorConnectionError(error.message, error)));
