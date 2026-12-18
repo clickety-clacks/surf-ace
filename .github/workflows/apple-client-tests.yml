@@ -33,14 +33,11 @@ jobs:
           sysctl kern.boottime; date -u
           echo "--- spotlight"; mdutil -a -s 2>&1 | head -20
           echo "--- software update"; softwareupdate --schedule 2>&1; defaults read /Library/Preferences/com.apple.SoftwareUpdate 2>&1 | head -20
+          printf 'import time\nt=time.time();x=0\nfor i in range(20000000): x+=i*i\nprint(round(time.time()-t,2))\n' > "$RUNNER_TEMP/cpub.py"
           bench() { # label
             echo "--- bench $1 at +$(( $(date +%s) - T0 ))s load=$(sysctl -n vm.loadavg)"
-            echo "single:"; /usr/bin/openssl speed -elapsed -seconds 4 -evp sha256 2>/dev/null | tail -1
-            echo "three in parallel:"
-            for i in 1 2 3; do ( /usr/bin/openssl speed -elapsed -seconds 4 -evp sha256 2>/dev/null | tail -1 ) & done; wait
-            echo "python loop single:"; python3 -c "import time;t=time.time();x=0
-          for i in range(20000000): x+=i*i
-          print(round(time.time()-t,2),'s')"
+            echo "single:"; python3 "$RUNNER_TEMP/cpub.py"
+            echo "three in parallel:"; for i in 1 2 3; do python3 "$RUNNER_TEMP/cpub.py" & done; wait
             echo "top:"; ps -Ao pcpu,rss,comm -r | head -12
             iostat -n 0 -c 3 -w 2 | tail -2
           }
