@@ -190,8 +190,10 @@ puts the authored pixel fixture and the drawing on separate panes. For
 the framing-protected page and the authored fixture it waits for the
 original show to report `loaded` or `displayed`, then captures that
 exact entry and checks the actual pixels. The authored
-capture must show both expected colors and retain its PNG digest across
-the two builds. Other captures retain identity and geometry evidence.
+capture must show both expected colors after the upgrade. Capture size and
+PNG digest are recorded as evidence but need not match across the two
+builds, because a release may change a pane's content size. Other captures
+retain identity evidence.
 
 With `annotationMode: "checkpoints"` and the release runner's
 `--annotation-checkpoints FILE`, add an object
@@ -231,7 +233,7 @@ Quit normally, replace the build, and open it while the test service is
 still stopped. Record that local saved work and the pending delivery
 survive. Restore the service against its preserved databases. Run observe
 before issuing new content or topology edits. It lists, inspects, reads and
-captures prior entries and compares their identities and geometry. Resume
+captures prior entries and compares their identities. Resume
 checks the two durable cursor positions and exact source and payload
 replay, including the offline frame. `verify-upgrade` runs observe and
 resume consecutively. A seed without annotation checkpoints supports the
