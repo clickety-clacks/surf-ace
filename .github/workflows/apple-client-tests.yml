@@ -18,15 +18,22 @@ permissions:
 
 jobs:
   ipad:
-    runs-on: xcode-27
+    # The repository's own Mac runner; pull requests from forks do not run on it.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS, ARM64, surf-ace-ios]
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+      - name: Create a job-owned iPad simulator
+        run: |
+          xcrun simctl create "Surf Ace pull request tests $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
+            com.apple.CoreSimulator.SimRuntime.iOS-27-0 > "$RUNNER_TEMP/simulator-id.txt"
       - name: Test the canonical iPad app
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
         run: |
           git rev-parse HEAD HEAD^{tree}
           xcodebuild -version
@@ -37,7 +44,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
             ENABLE_TESTABILITY=YES \
             -parallel-testing-enabled NO \
-            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
+            -destination "platform=iOS Simulator,id=$(cat "$RUNNER_TEMP/simulator-id.txt")" \
             -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult"
       - name: Preserve test results
         if: always()
@@ -46,3 +53,11 @@ jobs:
           name: apple-ipad-tests
           path: ${{ runner.temp }}/apple-ipad-tests.xcresult
           if-no-files-found: warn
+      - name: Delete the job simulator
+        if: always()
+        run: |
+          if [[ -s "$RUNNER_TEMP/simulator-id.txt" ]]; then
+            simulator_id="$(cat "$RUNNER_TEMP/simulator-id.txt")"
+            xcrun simctl shutdown "$simulator_id" || true
+            xcrun simctl delete "$simulator_id"
+          fi
