@@ -20,31 +20,45 @@ permissions:
 jobs:
   ipad:
     runs-on: xcode-27
-    timeout-minutes: 8
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Test the canonical iPad app
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.0.0.app/Contents/Developer
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          set +e
+          export DIAG_START=$(date +%s)
+          mkdir -p "$RUNNER_TEMP/diag"
+          sudo mdutil -a -i off
+          mdutil -a -s
+          .github/scripts/ipad-diag.sh monitor &
           echo "image: ${ImageOS:-?} ${ImageVersion:-?}"
-          sysctl -n hw.ncpu hw.memsize hw.model machdep.cpu.brand_string kern.hv_vmm_present
-          sysctl kern.boottime; date -u
-          echo "--- spotlight"; mdutil -a -s 2>&1 | head -20
-          echo "--- software update"; softwareupdate --schedule 2>&1; defaults read /Library/Preferences/com.apple.SoftwareUpdate 2>&1 | head -20
-          printf 'import time\nt=time.time();x=0\nfor i in range(20000000): x+=i*i\nprint(round(time.time()-t,2))\n' > "$RUNNER_TEMP/cpub.py"
-          bench() { # label
-            echo "--- bench $1 at +$(( $(date +%s) - T0 ))s load=$(sysctl -n vm.loadavg)"
-            echo "single:"; python3 "$RUNNER_TEMP/cpub.py"
-            echo "three in parallel:"; for i in 1 2 3; do python3 "$RUNNER_TEMP/cpub.py" & done; wait
-            echo "top:"; ps -Ao pcpu,rss,comm -r | head -12
-            iostat -n 0 -c 3 -w 2 | tail -2
-          }
-          T0=$(date +%s)
-          bench first
-          sleep 45
-          bench second
-          sleep 45
-          bench third
-          exit 0
+          git rev-parse HEAD HEAD^{tree}
+          xcodebuild -version
+          .github/scripts/ipad-diag.sh phase test
+          set +e
+          xcodebuild test \
+            -project packages/ios/SurfAce.xcodeproj \
+            -scheme SurfAce \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
+            ENABLE_TESTABILITY=YES \
+            -parallel-testing-enabled NO \
+            -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5),OS=27.0' \
+            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult" 2>&1 | tee "$RUNNER_TEMP/diag/xcodebuild.log"
+          rc=${PIPESTATUS[0]}
+          .github/scripts/ipad-diag.sh finish "$rc"
+          exit "$rc"
+      - name: Preserve diagnostics
+        if: always()
+        timeout-minutes: 4
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: apple-ipad-diagnostics
+          path: ${{ runner.temp }}/diag
+          if-no-files-found: warn
