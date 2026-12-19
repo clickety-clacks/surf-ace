@@ -103,8 +103,10 @@ and that the controls minimize and come back, in one pane, in a split and
 expanded, with drawings and captures. It uses the database, service, CLI,
 `SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above.
 `SURF_ACE_TEST_MOUSE` is xdotool's path on an isolated X11 display, which also
-needs ImageMagick's `import`, or on macOS the program built by
-`swiftc proof/mouse.swift`. To run beneath the Linux compositor, set
-`SURF_ACE_TEST_COMPOSITOR` to its path and `SURF_ACE_TEST_NATIVE` to the
-appliance's built proof window. `SURF_ACE_TEST_ROTATION` and
-`SURF_ACE_TEST_SCALE` select the output's rotation in degrees and its scale.
+needs ImageMagick's `import`, or on macOS the program built by `swiftc
+proof/mouse.swift`. On macOS, answer the app's local network question before
+the run; while it is on the screen, presses can be lost. To run beneath the
+Linux compositor, set `SURF_ACE_TEST_COMPOSITOR` to its path and
+`SURF_ACE_TEST_NATIVE` to the appliance's built proof window.
+`SURF_ACE_TEST_ROTATION` and `SURF_ACE_TEST_SCALE` select the output's rotation
+in degrees and its scale.

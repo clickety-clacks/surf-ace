@@ -563,7 +563,9 @@ export class Views {
         const render = frame.window.webContents.executeJavaScript(
           `renderChrome(${JSON.stringify({ windowRef: frame.id, panes: chrome, dividers: chromeDividers, inset: overlayInset })})`,
         ) as Promise<LabelPicture[]>;
-        const labels = await Promise.race([render, frame.closed.promise]);
+        // The window's closing promise keeps what its races settle with, so the pictures stay out of it.
+        let labels: LabelPicture[] | undefined;
+        await Promise.race([render.then((value) => { labels = value; }), frame.closed.promise]);
         if (!labels || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
         if (update > frame.labelled) {
           frame.labelled = update;
