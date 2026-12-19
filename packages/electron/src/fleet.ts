@@ -61,7 +61,7 @@ const silenceCheck = 5_000;
 const silentChecksWhenOpen = 75_000 / silenceCheck;
 // Nothing answers a lost connection attempt, and TCP repeats its first packet
 // ever less often, so start a new attempt after the packets sent at 0, 1, 3 and 7 s.
-const silentChecksWhenConnecting = 15_000 / silenceCheck;
+const silentChecksWhenConnecting = 10_000 / silenceCheck;
 
 class Connection {
   readonly socket: WebSocket;
@@ -106,7 +106,7 @@ class Connection {
       silent = received === seen ? silent + 1 : 0;
       seen = received;
       if (silent < (stream ? silentChecksWhenOpen : silentChecksWhenConnecting)) return;
-      console.error(stream ? "Fleet connection: nothing received for 75 seconds" : "Fleet connection: no answer for 15 seconds");
+      console.error(stream ? "Fleet connection: nothing received for 75 seconds" : "Fleet connection: no answer for 10 seconds");
       this.socket.terminate();
     }, silenceCheck);
     this.socket.once("close", () => clearInterval(check));
