@@ -87,7 +87,9 @@ window.renderChrome = async (state) => {
       position(drawing.canvas, pane.rect);
     }
   }
+  const pictures = await renderLabels(state.panes, state.inset);
   await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  return pictures;
 };
 
 const drawings = new Map();

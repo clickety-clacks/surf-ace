@@ -32,7 +32,7 @@ export type PresentationSnapshot = {
   panes: Array<{ paneRef: string; entryId: string | null; rect: Rect; nativeBinding?: string; rendererFrame?: RendererFrame }>;
   stacking: string[];
   popOut: { paneRef: string; viewport: Rect } | null;
-  chromeHitRects: Array<{ paneRef: string; rect: Rect }>;
+  chromeHitRects: Array<{ paneRef: string; rect: Rect; takesMouse: boolean }>;
 };
 
 
@@ -150,8 +150,9 @@ export class ProductAppliance {
       selected: selected ? {
         paneId: Number(selected.paneRef), paneLineageId: paneInstance(snapshot, selected.paneRef), content: selected.viewport, overlay: selected.viewport,
       } : null,
-      overlays: snapshot.chromeHitRects.map(({ paneRef, rect }, index): CompositorOverlayRegion => ({
-        captures: ["pointer_axis", "pointer_button", "pointer_hover"],
+      overlays: snapshot.chromeHitRects.map(({ paneRef, rect, takesMouse }, index): CompositorOverlayRegion => ({
+        // A region must name an input. "touch" draws a label over a native program and leaves the program the mouse.
+        captures: takesMouse ? ["pointer_axis", "pointer_button", "pointer_hover"] : ["touch"],
         kind: "other", paneId: paneRef, paneInstanceId: paneInstance(snapshot, paneRef),
         rect, regionId: "chrome-" + index, zIndex: index,
       })),

@@ -1330,7 +1330,7 @@ index 7a815f4..442d01d 100644
              physical_pixel_rect: self.physical_crop(logical_rect),
              coordinate_space: "root4_oriented_logical".to_string(),
 diff --git a/src/runtime.rs b/src/runtime.rs
-index e3b12e9..e7ddabe 100644
+index e3b12e9..c4c4ffb 100644
 --- a/src/runtime.rs
 +++ b/src/runtime.rs
 @@ -67,7 +67,7 @@ use smithay::output::{
@@ -2710,7 +2710,15 @@ index e3b12e9..e7ddabe 100644
          let mut cropped_native_pane_elements = Vec::new();
          let mut ordinary_toplevel_elements = Vec::new();
          let mut native_pane_accessory_elements = Vec::new();
-@@ -10521,6 +11034,9 @@ impl RuntimeWaylandState {
+@@ -10468,6 +10981,7 @@ impl RuntimeWaylandState {
+                         renderer,
+                         main.wl_surface(),
+                         mapping,
++                        self.root_display_scale(),
+                         &overlay_region_status.1,
+                     ));
+                 }
+@@ -10521,6 +11035,9 @@ impl RuntimeWaylandState {
          let mut native_pane_ids: Vec<_> = self.native_pane_toplevels.keys().cloned().collect();
          native_pane_ids.sort();
          for pane_id in native_pane_ids {
@@ -2720,7 +2728,7 @@ index e3b12e9..e7ddabe 100644
              let Some(native) = self.native_pane_toplevels.get(&pane_id) else {
                  continue;
              };
-@@ -10603,12 +11119,20 @@ impl RuntimeWaylandState {
+@@ -10603,12 +11120,20 @@ impl RuntimeWaylandState {
          }
  
          for accessory in self.native_pane_accessories_top_first() {
@@ -2745,7 +2753,7 @@ index e3b12e9..e7ddabe 100644
                  continue;
              };
              if self
-@@ -10626,14 +11150,23 @@ impl RuntimeWaylandState {
+@@ -10626,14 +11151,23 @@ impl RuntimeWaylandState {
                  ));
                  continue;
              }
@@ -2771,7 +2779,7 @@ index e3b12e9..e7ddabe 100644
          }
  
          for popup in &self.popups {
-@@ -10664,7 +11197,13 @@ impl RuntimeWaylandState {
+@@ -10664,7 +11198,13 @@ impl RuntimeWaylandState {
              let RuntimeSurfaceRole::NativePane(ref pane_id) = popup.owner_role else {
                  continue;
              };
@@ -2786,7 +2794,7 @@ index e3b12e9..e7ddabe 100644
                  continue;
              }
              let pane_origin = pinned_status
-@@ -10680,8 +11219,11 @@ impl RuntimeWaylandState {
+@@ -10680,8 +11220,11 @@ impl RuntimeWaylandState {
                      &accessory.pane_id == pane_id
                          && same_surface(accessory.surface.wl_surface(), &parent)
                  }) {
@@ -2800,7 +2808,7 @@ index e3b12e9..e7ddabe 100644
                          base = rect.loc;
                      }
                  }
-@@ -10693,14 +11235,23 @@ impl RuntimeWaylandState {
+@@ -10693,14 +11236,23 @@ impl RuntimeWaylandState {
                  continue;
              }
              let popup_geo = self.popup_geometry_local(&popup.surface);
@@ -2826,7 +2834,7 @@ index e3b12e9..e7ddabe 100644
          }
  
          for (index, ordinary) in self.ordinary_toplevels.iter().enumerate().rev() {
-@@ -10734,11 +11285,11 @@ impl RuntimeWaylandState {
+@@ -10734,11 +11286,11 @@ impl RuntimeWaylandState {
          // Smithay expects top-to-bottom order; otherwise an opaque main surface
          // can cull the overlay before it is drawn. The compositor cursor is
          // drawn in the final output pass so it is not clipped by scene surfaces.
@@ -2840,7 +2848,7 @@ index e3b12e9..e7ddabe 100644
              RenderElementSource::NativePaneAccessory,
              native_pane_accessory_elements,
          );
-@@ -10758,7 +11309,6 @@ impl RuntimeWaylandState {
+@@ -10758,7 +11310,6 @@ impl RuntimeWaylandState {
              RenderElementSource::NativePane,
              cropped_native_pane_elements,
          );
@@ -2848,7 +2856,7 @@ index e3b12e9..e7ddabe 100644
          capture.push(RenderElementSource::MainPopup, main_popup_elements);
          capture.push(
              RenderElementSource::OrdinaryToplevel,
-@@ -10769,6 +11319,55 @@ impl RuntimeWaylandState {
+@@ -10769,6 +11320,55 @@ impl RuntimeWaylandState {
          capture
      }
  
@@ -2904,7 +2912,7 @@ index e3b12e9..e7ddabe 100644
      fn collect_overlay_plane_elements_local(
          &self,
          renderer: &mut GlesRenderer,
-@@ -11186,6 +11785,7 @@ impl RuntimeWaylandState {
+@@ -11186,6 +11786,7 @@ impl RuntimeWaylandState {
                      id,
                      SurfaceBufferSnapshot {
                          buffer,
@@ -2912,7 +2920,7 @@ index e3b12e9..e7ddabe 100644
                          kind,
                          size,
                          surface_size,
-@@ -11327,6 +11927,7 @@ impl RuntimeWaylandState {
+@@ -11327,6 +11928,7 @@ impl RuntimeWaylandState {
          let id = surface_key(surface);
          self.host_surface_buffers.remove(&id);
          self.surface_material_serials.remove(&id);
@@ -2920,7 +2928,7 @@ index e3b12e9..e7ddabe 100644
      }
  
      fn host_scene_surfaces(
-@@ -11346,17 +11947,20 @@ impl RuntimeWaylandState {
+@@ -11346,17 +11948,20 @@ impl RuntimeWaylandState {
                      main.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -2941,7 +2949,7 @@ index e3b12e9..e7ddabe 100644
                      &mut surfaces,
                  );
              }
-@@ -11365,6 +11969,9 @@ impl RuntimeWaylandState {
+@@ -11365,6 +11970,9 @@ impl RuntimeWaylandState {
          let mut native_pane_ids: Vec<_> = self.native_pane_toplevels.keys().cloned().collect();
          native_pane_ids.sort();
          for pane_id in native_pane_ids {
@@ -2951,7 +2959,7 @@ index e3b12e9..e7ddabe 100644
              let Some(native) = self.native_pane_toplevels.get(&pane_id) else {
                  continue;
              };
-@@ -11404,13 +12011,20 @@ impl RuntimeWaylandState {
+@@ -11404,13 +12012,20 @@ impl RuntimeWaylandState {
                      native.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -2973,7 +2981,7 @@ index e3b12e9..e7ddabe 100644
                  continue;
              }
              if !self
-@@ -11419,9 +12033,11 @@ impl RuntimeWaylandState {
+@@ -11419,9 +12034,11 @@ impl RuntimeWaylandState {
              {
                  continue;
              }
@@ -2988,7 +2996,7 @@ index e3b12e9..e7ddabe 100644
                  continue;
              };
              let mapping =
-@@ -11430,6 +12046,7 @@ impl RuntimeWaylandState {
+@@ -11430,6 +12047,7 @@ impl RuntimeWaylandState {
                  accessory.surface.wl_surface(),
                  (0, 0).into(),
                  mapping,
@@ -2996,7 +3004,7 @@ index e3b12e9..e7ddabe 100644
                  &mut surfaces,
              );
          }
-@@ -11439,7 +12056,9 @@ impl RuntimeWaylandState {
+@@ -11439,7 +12057,9 @@ impl RuntimeWaylandState {
                  continue;
              }
              if let RuntimeSurfaceRole::NativePane(pane_id) = &popup.owner_role {
@@ -3007,7 +3015,7 @@ index e3b12e9..e7ddabe 100644
                      continue;
                  }
              }
-@@ -11490,9 +12109,11 @@ impl RuntimeWaylandState {
+@@ -11490,9 +12110,11 @@ impl RuntimeWaylandState {
                                      && same_surface(accessory.surface.wl_surface(), &parent)
                              })
                          {
@@ -3022,7 +3030,7 @@ index e3b12e9..e7ddabe 100644
                                  base = rect.loc;
                              }
                          }
-@@ -11504,6 +12125,12 @@ impl RuntimeWaylandState {
+@@ -11504,6 +12126,12 @@ impl RuntimeWaylandState {
                  }
              };
              surfaces.push(HostSceneSurface {
@@ -3035,7 +3043,7 @@ index e3b12e9..e7ddabe 100644
                  buffer: snapshot.buffer.clone(),
                  kind: snapshot.kind,
                  target,
-@@ -11522,6 +12149,7 @@ impl RuntimeWaylandState {
+@@ -11522,6 +12150,7 @@ impl RuntimeWaylandState {
          surface: &WlSurface,
          base_loc: Point<i32, Logical>,
          mapping: RoleSurfaceMapping,
@@ -3043,7 +3051,7 @@ index e3b12e9..e7ddabe 100644
          surfaces: &mut Vec<HostSceneSurface>,
      ) {
          with_surface_tree_downward(
-@@ -11567,6 +12195,7 @@ impl RuntimeWaylandState {
+@@ -11567,6 +12196,7 @@ impl RuntimeWaylandState {
                              None
                          };
                          surfaces.push(HostSceneSurface {
@@ -3051,7 +3059,7 @@ index e3b12e9..e7ddabe 100644
                              buffer: snapshot.buffer.clone(),
                              kind: snapshot.kind,
                              target: mapping.map_rect(Rectangle::new(offset, size)),
-@@ -11622,6 +12251,9 @@ impl RuntimeWaylandState {
+@@ -11622,6 +12252,9 @@ impl RuntimeWaylandState {
                          &surface.buffer,
                          target_rect,
                          damage_rect,
@@ -3061,7 +3069,7 @@ index e3b12e9..e7ddabe 100644
                          surface.native_materialization,
                          surface.native_sampling,
                          root_geometry.rotation,
-@@ -11705,6 +12337,14 @@ impl CompositorHandler for RuntimeWaylandState {
+@@ -11705,6 +12338,14 @@ impl CompositorHandler for RuntimeWaylandState {
          });
          self.capture_surface_buffer_commit(surface);
          self.update_native_pane_member_map_state(surface);
@@ -3076,7 +3084,7 @@ index e3b12e9..e7ddabe 100644
      }
  }
  
-@@ -11725,6 +12365,9 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11725,6 +12366,9 @@ impl XdgShellHandler for RuntimeWaylandState {
      }
  
      fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -3086,7 +3094,7 @@ index e3b12e9..e7ddabe 100644
          self.assign_toplevel_role(surface);
      }
  
-@@ -11776,6 +12419,9 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11776,6 +12420,9 @@ impl XdgShellHandler for RuntimeWaylandState {
              .iter()
              .find(|accessory| accessory.surface.wl_surface() == &surface)
          {
@@ -3096,7 +3104,7 @@ index e3b12e9..e7ddabe 100644
              self.configure_native_pane_accessory(&accessory.surface, &accessory.pane_id);
          }
      }
-@@ -11923,6 +12569,14 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11923,6 +12570,14 @@ impl XdgShellHandler for RuntimeWaylandState {
              self.surface_material_serials.remove(&popup_id);
          }
          self.promote_pending_toplevels();
@@ -3111,7 +3119,7 @@ index e3b12e9..e7ddabe 100644
          self.sync_runtime_status_with_roles();
          self.apply_focus_route();
      }
-@@ -11969,6 +12623,7 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11969,6 +12624,7 @@ impl XdgShellHandler for RuntimeWaylandState {
  
      fn title_changed(&mut self, surface: ToplevelSurface) {
          self.handle_surface_identity_update(&surface);
@@ -3119,7 +3127,7 @@ index e3b12e9..e7ddabe 100644
      }
  }
  
-@@ -12110,10 +12765,63 @@ fn clear_host_scene_background(
+@@ -12110,10 +12766,63 @@ fn clear_host_scene_background(
      }
  }
  
@@ -3183,7 +3191,7 @@ index e3b12e9..e7ddabe 100644
      native_materialization: Option<crate::root_geometry::NativeBufferProjection>,
      native_sampling: Option<NativeSurfaceSampling>,
      rotation: OutputRotation,
-@@ -12126,9 +12834,13 @@ fn blit_shm_surface(
+@@ -12126,9 +12835,13 @@ fn blit_shm_surface(
          return false;
      }
  
@@ -3200,7 +3208,7 @@ index e3b12e9..e7ddabe 100644
      let Some(clipped) = clipped else {
          return false;
      };
-@@ -12172,6 +12884,14 @@ fn blit_shm_surface(
+@@ -12172,6 +12885,14 @@ fn blit_shm_surface(
              }
              let dst_row = (dst_y_i32 as usize).saturating_mul(target_stride);
              for rel_x in clipped_left..clipped_right {
@@ -3215,7 +3223,41 @@ index e3b12e9..e7ddabe 100644
                  let (sample_x, sample_y) = native_sampling.map_or_else(
                      || {
                          native_source_sample(
-@@ -12734,6 +13454,11 @@ fn same_surface(left: &WlSurface, right: &WlSurface) -> bool {
+@@ -12349,6 +13070,7 @@ fn main_overlay_region_render_elements(
+     renderer: &mut GlesRenderer,
+     surface: &WlSurface,
+     mapping: RoleSurfaceMapping,
++    display_scale: f64,
+     regions: &[OverlayRegionStatus],
+ ) -> Vec<SurfAceRenderElement> {
+     let mut elements = Vec::new();
+@@ -12357,12 +13079,10 @@ fn main_overlay_region_render_elements(
+         // the source-to-output mapping is applied. Overlay-region rects must
+         // therefore be remapped through the same surface mapping or the lifted
+         // clone drifts away from the debug rects whenever the main surface is
+-        // scaled, decorated, or otherwise non-identity mapped.
++        // scaled, decorated, or otherwise non-identity mapped. That space is
++        // the output's own pixels, which the display scale multiplies.
+         let mapped_rect = mapping.map_rect(overlay_region_logical_rect(region));
+-        let crop_rect = Rectangle::<i32, Physical>::new(
+-            (mapped_rect.loc.x, mapped_rect.loc.y).into(),
+-            (mapped_rect.size.w, mapped_rect.size.h).into(),
+-        );
++        let crop_rect = mapped_rect.to_f64().to_physical(display_scale).to_i32_round();
+         let region_elements = render_elements_from_surface_tree(
+             renderer,
+             surface,
+@@ -12372,7 +13092,8 @@ fn main_overlay_region_render_elements(
+             Kind::Unspecified,
+         );
+         elements.extend(region_elements.into_iter().filter_map(|element| {
+-            CropRenderElement::from_element(element, 1.0, crop_rect).map(SurfAceRenderElement::from)
++            CropRenderElement::from_element(element, display_scale, crop_rect)
++                .map(SurfAceRenderElement::from)
+         }));
+     }
+     elements
+@@ -12734,6 +13455,11 @@ fn same_surface(left: &WlSurface, right: &WlSurface) -> bool {
      surface_key(left) == surface_key(right)
  }
  
@@ -3227,7 +3269,7 @@ index e3b12e9..e7ddabe 100644
  fn surface_tree_contains(root: &WlSurface, candidate: &WlSurface) -> bool {
      let mut found = false;
      with_surface_tree_downward(
-@@ -13207,6 +13932,13 @@ mod tests {
+@@ -13207,6 +13933,13 @@ mod tests {
  
      fn spawn_real_shm_surface_tree(
          socket: UnixStream,
@@ -3241,7 +3283,7 @@ index e3b12e9..e7ddabe 100644
      ) -> (mpsc::Receiver<(u32, u32, u32)>, mpsc::Sender<()>) {
          let (ready_tx, ready_rx) = mpsc::channel();
          let (release_tx, release_rx) = mpsc::channel();
-@@ -13249,8 +13981,24 @@ mod tests {
+@@ -13249,8 +13982,24 @@ mod tests {
              for pixel in pixels[root_bytes..root_bytes + child_bytes].chunks_exact_mut(4) {
                  pixel.copy_from_slice(&[0x00, 0xff, 0x00, 0xff]);
              }
@@ -3268,7 +3310,7 @@ index e3b12e9..e7ddabe 100644
              }
              assert_eq!(
                  rustix::io::pwrite(&fd, &pixels, 0).expect("fixture pixels must write"),
-@@ -15162,6 +15910,7 @@ mod tests {
+@@ -15162,6 +15911,7 @@ mod tests {
                  wayland_state,
                  host_backend,
                  session_active: true,
@@ -3276,7 +3318,7 @@ index e3b12e9..e7ddabe 100644
                  runtime_control: None,
                  pending_rotation_response: None,
                  root_geometry_queue: RuntimeGeometryMutationQueue::default(),
-@@ -15191,6 +15940,7 @@ mod tests {
+@@ -15191,6 +15941,7 @@ mod tests {
                  false,
                  staged.committed.snapshot,
                  &staged.captures,
@@ -3284,7 +3326,7 @@ index e3b12e9..e7ddabe 100644
              );
      }
  
-@@ -15337,7 +16087,7 @@ mod tests {
+@@ -15337,7 +16088,7 @@ mod tests {
          runtime
              .host_backend
              .screen_capture
@@ -3293,7 +3335,7 @@ index e3b12e9..e7ddabe 100644
      }
  
      fn assert_committed_root_geometry_generation(state: &CompositorState, generation: u64) {
-@@ -15373,6 +16123,7 @@ mod tests {
+@@ -15373,6 +16124,7 @@ mod tests {
              flip_pending: false,
              pending_flip_source: None,
              pending_presentation_token: None,
@@ -3301,7 +3343,7 @@ index e3b12e9..e7ddabe 100644
              gles_renderer: None,
          }
      }
-@@ -18353,7 +19104,8 @@ mod tests {
+@@ -18353,7 +19105,8 @@ mod tests {
                  Arc::new(super::RuntimeClientState::default()),
              )
              .unwrap();
@@ -3311,7 +3353,7 @@ index e3b12e9..e7ddabe 100644
          let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
  
          while !wayland.native_pane_toplevels.contains_key(&pane_id) {
-@@ -18476,6 +19228,20 @@ mod tests {
+@@ -18476,6 +19229,20 @@ mod tests {
                  .is_some_and(|(surface, _)| same_surface(&surface, popup.wl_surface())),
              "mapped popup should become hit-testable only after its pane is focused"
          );
@@ -3332,7 +3374,7 @@ index e3b12e9..e7ddabe 100644
          wayland.forward_pointer_motion(popup_center, 10);
          wayland.forward_pointer_button(0x110, ButtonState::Pressed, 11);
          let keyboard_focus = wayland
-@@ -18514,9 +19280,372 @@ mod tests {
+@@ -18514,9 +19281,372 @@ mod tests {
                  .any(|member| member.id == popup_window_id && member.focused),
              "physical accessory click should focus the popup within its own pane group"
          );

@@ -149,7 +149,7 @@ export type NativePaneFocusGeneration = NativePanePresentationGeneration & {
   focused_pane_instance_id: string | null;
 };
 
-export type CompositorOverlayCapture = "pointer_axis" | "pointer_button" | "pointer_hover";
+export type CompositorOverlayCapture = "pointer_axis" | "pointer_button" | "pointer_hover" | "touch";
 
 export type CompositorOverlayKind =
   | "annotation_control"

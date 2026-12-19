@@ -198,21 +198,27 @@ productExercise: try {
   }
   // Pane controls float in a per-pane overlay above the content (DESIGN.md 15.3);
   // the overlay page title is the pane address, or "Pending name" before confirmation.
-  // A pointer click goes through the overlay's own input pipeline.
+  // A pointer click goes through the overlay's own input pipeline. Using the content minimizes them.
   async function pressOverlay(paneTitle, name) {
     const names = name === "Draw or save annotation" ? ["Done", "Draw on pane"] : [name];
     const overlay = await debugTarget(({ url, title }) => url.includes("/overlay.html?part=controls") && title === paneTitle);
-    try {
-      const [x, y] = await until(async () => (await command(overlay.socket, "Runtime.evaluate", { returnByValue: true, expression: `(() => {
+    const press = async (names) => {
+      const point = (await command(overlay.socket, "Runtime.evaluate", { returnByValue: true, expression: `(() => {
         const visible = [...document.querySelectorAll("button")].filter((item) => item.offsetParent && !item.disabled);
         const button = ${JSON.stringify(names)}.map((name) => visible.find((item) =>
           (item.getAttribute("aria-label") ?? item.textContent) === name)).find(Boolean);
         if (!button) return;
         const rect = button.getBoundingClientRect();
         return [rect.x + rect.width / 2, rect.y + rect.height / 2];
-      })()` })).result.value, Boolean);
+      })()` })).result.value;
+      if (!point) return false;
+      const [x, y] = point;
       await command(overlay.socket, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
       await command(overlay.socket, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+      return true;
+    };
+    try {
+      await until(async () => await press(names) || (await press(["Restore toolbar"]), false), Boolean);
     } finally {
       overlay.socket.close();
     }

@@ -1530,7 +1530,7 @@ async function finishCapture(key: string, receipt: Receipt, restored = false) {
 }
 
 function handleAssets() {
-  const packaged = new Set(["chrome.html", "chrome.css", "chrome.js", "empty.html", "pdf.html", "pdf.js",
+  const packaged = new Set(["chrome.html", "chrome.css", "chrome.js", "label.css", "label.js", "empty.html", "pdf.html", "pdf.js",
     "content.html", "content.js", "content.css", "overlay.html", "overlay.css", "overlay.js"]);
   const mime: Record<string, string> = { html: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript", wasm: "application/wasm" };
   protocol.handle("surf-view", async (request) => {

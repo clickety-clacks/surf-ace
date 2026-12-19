@@ -31,16 +31,30 @@ static struct xdg_wm_base *shell;
 static struct wl_surface *pointer_surface;
 static struct window primary, accessory, second;
 
+// Movement and scrolling are recorded only on request.
+static FILE *motion_record(void) {
+    const char *path = getenv("SURF_ACE_PROOF_EVENTS");
+    return path && getenv("SURF_ACE_PROOF_MOTION") && pointer_surface == primary.surface ? fopen(path, "a") : NULL;
+}
+static void record_motion(wl_fixed_t x, wl_fixed_t y) {
+    FILE *events = motion_record();
+    if (!events) return;
+    fprintf(events, "primary motion %.0f %.0f\n", wl_fixed_to_double(x), wl_fixed_to_double(y));
+    fclose(events);
+}
 static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial,
                           struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y) {
     pointer_surface = surface;
+    record_motion(x, y);
 }
 static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
                           struct wl_surface *surface) {
     pointer_surface = NULL;
 }
 static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time,
-                           wl_fixed_t x, wl_fixed_t y) {}
+                           wl_fixed_t x, wl_fixed_t y) {
+    record_motion(x, y);
+}
 static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial,
                            uint32_t time, uint32_t button, uint32_t state) {
     if (pointer_surface) {
@@ -55,7 +69,12 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
     }
 }
 static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time,
-                         uint32_t axis, wl_fixed_t value) {}
+                         uint32_t axis, wl_fixed_t value) {
+    FILE *events = motion_record();
+    if (!events) return;
+    fprintf(events, "primary axis %.0f\n", wl_fixed_to_double(value));
+    fclose(events);
+}
 static const struct wl_pointer_listener pointer_events = {
     .enter = pointer_enter, .leave = pointer_leave, .motion = pointer_motion,
     .button = pointer_button, .axis = pointer_axis,

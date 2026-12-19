@@ -33,6 +33,12 @@ Pane content fills the whole pane; there is no header or address bar. Each
 pane shows its window letter and pane number at the bottom right, and its
 controls float at the bottom center: Back and Forward when that history
 exists, the drawing control, and Expand or Restore when the window is split.
+The name is a picture above the content: it never takes the mouse, so the
+content beneath it gets every click, hover, scroll and drag.
+A press, scroll, selection or followed link in a pane's content minimizes that
+pane's controls to a Restore toolbar button at its bottom left. They stay open
+while drawing and while the pane is expanded. A native program's own input does
+not minimize them.
 Drag a divider to resize. A PDF is one vertical scroll of its pages.
 Draw freezes the pane viewport and Done commits its frame, strokes and outbox.
 The annotation indicates local save separately from journal delivery.
@@ -88,3 +94,19 @@ Set it to `quarantine` when checking a service without that recovery detail.
 An unprivileged virtual display that cannot start Electron's sandbox can use
 `SURF_ACE_TEST_UNSANDBOXED=1` for this test process. The packaging and
 appliance exercises separately verify their actual shipped environments.
+
+## Mouse exercise
+
+`pnpm test:e2e:pointer /absolute/evidence` drives the app with the system's own
+mouse. It checks that content gets the mouse beneath the window and pane name,
+and that the controls minimize and come back, in one pane, in a split and
+expanded, with drawings and captures. It uses the database, service, CLI,
+`SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above.
+`SURF_ACE_TEST_MOUSE` is xdotool's path on an isolated X11 display, which also
+needs ImageMagick's `import`, or on macOS the program built by `swiftc
+proof/mouse.swift`. On macOS, answer the app's local network question before
+the run; while it is on the screen, presses can be lost. To run beneath the
+Linux compositor, set `SURF_ACE_TEST_COMPOSITOR` to its path and
+`SURF_ACE_TEST_NATIVE` to the appliance's built proof window.
+`SURF_ACE_TEST_ROTATION` and `SURF_ACE_TEST_SCALE` select the output's rotation
+in degrees and its scale.

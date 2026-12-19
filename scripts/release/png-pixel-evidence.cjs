@@ -9,6 +9,31 @@ function inspectScreenshotPixels(imageBase64, expectedColors) {
     throw new Error("capture_screenshot_image_missing");
   }
   const png = Buffer.from(imageBase64, "base64");
+  const { width, height, rgb } = decodePng(png);
+  const counts = new Map();
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const color = rgb(x, y);
+      if (color) counts.set(color, (counts.get(color) ?? 0) + 1);
+    }
+  }
+
+  const required = [...new Set(expectedColors.map(normalizeRgb))].sort();
+  const missing = required.filter((rgb) => (counts.get(rgb) ?? 0) < MIN_MATCHING_PIXELS);
+  if (missing.length > 0) {
+    throw new Error(`capture_screenshot_expected_pixels_missing:${missing.join(",")}`);
+  }
+  return {
+    height,
+    matchedRgbHex: required,
+    pngBytes: png.length,
+    sha256: createHash("sha256").update(png).digest("hex"),
+    width,
+  };
+}
+
+/** Reads an 8-bit RGB or RGBA PNG. rgb(x, y) is a pixel's hex color, or undefined where it is see-through. */
+function decodePng(png) {
   if (png.length < 33 || !png.subarray(0, 8).equals(PNG_SIGNATURE)) {
     throw new Error("capture_screenshot_image_not_png");
   }
@@ -51,12 +76,12 @@ function inspectScreenshotPixels(imageBase64, expectedColors) {
   const rowBytes = width * bytesPerPixel;
   const raw = inflateSync(Buffer.concat(compressed), { maxOutputLength: height * (rowBytes + 1) });
   if (raw.length !== height * (rowBytes + 1)) throw new Error("capture_screenshot_png_pixel_data_invalid");
+  const pixels = Buffer.alloc(height * rowBytes);
   let previous = Buffer.alloc(rowBytes);
-  const counts = new Map();
   let rawOffset = 0;
   for (let y = 0; y < height; y += 1) {
     const filter = raw[rawOffset++];
-    const current = Buffer.alloc(rowBytes);
+    const current = pixels.subarray(y * rowBytes, (y + 1) * rowBytes);
     for (let x = 0; x < rowBytes; x += 1) {
       const left = x >= bytesPerPixel ? current[x - bytesPerPixel] : 0;
       const up = previous[x];
@@ -71,26 +96,15 @@ function inspectScreenshotPixels(imageBase64, expectedColors) {
       current[x] = (raw[rawOffset + x] + predictor) & 0xff;
     }
     rawOffset += rowBytes;
-    for (let x = 0; x < rowBytes; x += bytesPerPixel) {
-      if (colorType !== 6 || current[x + 3] >= 250) {
-        const rgb = current.subarray(x, x + 3).toString("hex");
-        counts.set(rgb, (counts.get(rgb) ?? 0) + 1);
-      }
-    }
     previous = current;
   }
 
-  const required = [...new Set(expectedColors.map(normalizeRgb))].sort();
-  const missing = required.filter((rgb) => (counts.get(rgb) ?? 0) < MIN_MATCHING_PIXELS);
-  if (missing.length > 0) {
-    throw new Error(`capture_screenshot_expected_pixels_missing:${missing.join(",")}`);
-  }
   return {
-    height,
-    matchedRgbHex: required,
-    pngBytes: png.length,
-    sha256: createHash("sha256").update(png).digest("hex"),
-    width,
+    width, height,
+    rgb(x, y) {
+      const offset = y * rowBytes + x * bytesPerPixel;
+      if (colorType !== 6 || pixels[offset + 3] >= 250) return pixels.toString("hex", offset, offset + 3);
+    },
   };
 }
 
@@ -108,4 +122,4 @@ function paeth(a, b, c) {
   return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
-module.exports = { inspectScreenshotPixels };
+module.exports = { decodePng, inspectScreenshotPixels };
