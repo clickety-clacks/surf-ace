@@ -37,8 +37,10 @@ seconds, or when a new connection is not set up after 10 seconds. Slow
 commands and transfers are not limited. `annotations watch` and `annotations
 resume` then reconnect by themselves and continue from the acknowledged
 position, so drawings not yet acknowledged are printed again. Any other
-command ends with an error. If its request was already sent, the state is
-`unknown` and the message names the `status` command that checks it.
+command ends with an error. If a command with a request ID, such as `show`,
+had already sent its request, the state is `unknown` and the message gives
+the `status` command that checks it. For `annotations ack` and `annotations
+retire` the message says how to check. `list` changes nothing; run it again.
 
 ## Exercise the CLI
 

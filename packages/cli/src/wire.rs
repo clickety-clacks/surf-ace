@@ -1,5 +1,5 @@
 use crate::state::{self, Fleet};
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -599,6 +599,30 @@ pub fn service_url(url: &str) -> Result<String> {
     Ok(request.uri().to_string())
 }
 
+struct Discovery {
+    daemon: Option<ServiceDaemon>,
+    events: Option<Receiver<ServiceEvent>>,
+}
+
+impl Discovery {
+    fn start() -> Self {
+        let daemon = ServiceDaemon::new().ok();
+        let events = daemon
+            .as_ref()
+            .and_then(|daemon| daemon.browse(SERVICE_TYPE).ok());
+        Self { daemon, events }
+    }
+}
+
+// Dropping a daemon's handle leaves its thread and sockets open.
+impl Drop for Discovery {
+    fn drop(&mut self) {
+        if let Some(daemon) = &self.daemon {
+            let _ = daemon.shutdown();
+        }
+    }
+}
+
 pub fn locate(
     hint: Option<&str>,
     controller: &str,
@@ -615,7 +639,7 @@ pub fn locate(
     let mut seen = HashSet::new();
     let mut saw_other = false;
     let mut last_error = transport("No fleet service was discovered");
-    let mut discovery = None;
+    let mut discovery: Option<Discovery> = None;
     let mut search_started = false;
     loop {
         for url in urls.drain(..) {
@@ -631,14 +655,7 @@ pub fn locate(
                 Err(error) => last_error = error,
             }
         }
-        let (_, receiver) = discovery.get_or_insert_with(|| {
-            let daemon = ServiceDaemon::new().ok();
-            let events = daemon
-                .as_ref()
-                .and_then(|daemon| daemon.browse(SERVICE_TYPE).ok());
-            (daemon, events)
-        });
-        if let Some(events) = receiver {
+        if let Some(events) = &discovery.get_or_insert_with(Discovery::start).events {
             for event in events.iter() {
                 match event {
                     ServiceEvent::SearchStarted(_) => {

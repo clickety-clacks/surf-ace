@@ -240,9 +240,12 @@ pub fn run(
                     {
                         let request =
                             json!({"type":"annotation.resume","consumerId":input.consumer});
-                        match next.exchange(request) {
+                        let resumed = next
+                            .exchange(request)
+                            .and_then(|message| expect_type(message, "annotation.watching"));
+                        match resumed {
                             Ok(message) => {
-                                reply = expect_type(message, "annotation.watching")?;
+                                reply = message;
                                 if !state.remember_fleet(&next.fleet).map_err(local)? {
                                     return Err(failure(
                                         "fleet_mismatch",
