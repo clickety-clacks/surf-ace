@@ -974,7 +974,8 @@ export class Views {
       frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
       presentationRevision: image.presentationRevision, viewport: image.viewport,
       openedAt: at, updatedAt: at, strokes: [],
-      image: image.bytes.toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
+      // The composed picture also holds the pane's controls and pointer. Draw on the page alone.
+      image: (image.page?.toPNG() ?? image.bytes).toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
     };
     const initialStrokes = pane.drawings?.[draft.entryId]?.frame.strokes ?? [];
     this.drawings.set(id, {
@@ -1152,7 +1153,7 @@ export class Views {
 
   async capture(paneRef: string, entryId: string | null, includeDrawings = false, reservation = this.reserveCapture(paneRef, entryId)): Promise<{
     bytes: Buffer; width: number; height: number; viewport: Viewport; presentationRevision: number; composition?: Composition;
-    browserView?: BrowserView;
+    browserView?: BrowserView; page?: NativeImage;
   }> {
     const frame = this.frameForRef(reservation.windowRef);
     const pane = frame?.panes.get(paneRef);
@@ -1215,8 +1216,21 @@ export class Views {
           throw new Error(pane.message ?? "The PDF page was not presented in the requested viewport");
         }
       }
+      const withSavedInk = async (bytes: Buffer) => {
+        if (!includeDrawings) return bytes;
+        const window = this.state().windows.find(({ ref }) => ref === frame.ref);
+        const localPane = window && panes(window.tree).find(({ ref }) => ref === paneRef);
+        const strokes = localPane?.drawings?.[entryId ?? localPane.blankEntryId]?.frame.strokes;
+        if (!strokes?.length) return bytes;
+        const encoded = await frame.window.webContents.executeJavaScript(
+          `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes })})`,
+        ) as string;
+        requireReservedPresentation();
+        return Buffer.from(encoded, "base64");
+      };
       if (this.appliance.configured) {
         if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
+        let page: NativeImage | undefined;
         if (!(pane.entry && "targetId" in pane.entry)) {
           if (!pdf) {
             while (pane.rendererFrame?.revision !== presentationRevision) {
@@ -1227,7 +1241,10 @@ export class Views {
           }
           const pixels = pdfImage ?? await pane.view.webContents.capturePage(undefined, { stayAwake: true });
           requireReservedPresentation();
-          if (!pixels.isEmpty()) this.observeRendererPixels(frame, pane, pixels);
+          if (!pixels.isEmpty()) {
+            this.observeRendererPixels(frame, pane, pixels);
+            page = pixels;
+          }
           await this.present();
           requireReservedPresentation();
         }
@@ -1237,9 +1254,10 @@ export class Views {
             result.presentationRevision !== presentationRevision) throw new Error("The composed frame does not match the requested presentation");
         const { png, width, height, outputId, logicalRect, pixelRect, rotation, scale } = result;
         const composedViewport = { ...viewport, width: logicalRect.width, height: logicalRect.height, scale };
+        const bytes = await withSavedInk(Buffer.from(png));
         const browserView = this.captureBrowserView(frame, pane, composedViewport, false);
         return {
-          bytes: Buffer.from(png), width, height, presentationRevision,
+          bytes, width, height, presentationRevision, page,
           viewport: composedViewport,
           composition: { outputId, logicalRect, pixelRect, rotation, scale },
           ...(browserView ? { browserView } : {}),
@@ -1257,19 +1275,7 @@ export class Views {
       if (image.isEmpty()) throw new Error("Chromium returned an empty frame");
       this.markDisplayed(frame, pane);
       const { width, height } = image.getSize();
-      let bytes = image.toPNG();
-      if (includeDrawings) {
-        const window = this.state().windows.find(({ ref }) => ref === frame.ref);
-        const localPane = window && panes(window.tree).find(({ ref }) => ref === paneRef);
-        const strokes = localPane?.drawings?.[entryId ?? localPane.blankEntryId]?.frame.strokes;
-        if (strokes?.length) {
-          const encoded = await frame.window.webContents.executeJavaScript(
-            `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes })})`,
-          ) as string;
-          bytes = Buffer.from(encoded, "base64");
-          requireReservedPresentation();
-        }
-      }
+      const bytes = await withSavedInk(image.toPNG());
       const browserView = this.captureBrowserView(frame, pane, viewport, false);
       return { bytes, width, height, viewport, presentationRevision, ...(browserView ? { browserView } : {}) };
     }

@@ -105,8 +105,10 @@ def main():
         composition = receipt["composition"]
         assert composition["outputId"] and composition["rotation"] in (0, 90, 180, 270)
         assert composition["scale"] > 0
-        assert composition["pixelRect"]["width"] == receipt["width"]
-        assert composition["pixelRect"]["height"] == receipt["height"]
+        region = [composition["pixelRect"][side] for side in ("width", "height")]
+        if composition["rotation"] in (90, 270):
+            region.reverse()
+        assert region == [receipt["width"], receipt["height"]]
         assert color in palette(path), "the matching composed capture did not contain fixture pixels"
         return receipt
 

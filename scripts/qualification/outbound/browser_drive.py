@@ -190,34 +190,15 @@ def decode_png_rgb(path: Path):
     return width, height, get_rgb
 
 
-def viewport_to_png_pixel(viewport: dict, vp_x: float, vp_y: float, composition: dict | None = None):
-    if composition:
-        scale = float(composition.get("scale", viewport.get("scale", 1.0)))
-        rect = composition.get("pixelRect") or {}
-        rx = float(rect.get("x", 0.0))
-        ry = float(rect.get("y", 0.0))
-        rw = float(rect.get("width", viewport.get("width", 0.0) * scale))
-        rh = float(rect.get("height", viewport.get("height", 0.0) * scale))
-        rotation = int(composition.get("rotation", 0)) % 360
-        lx = vp_x * scale
-        ly = vp_y * scale
-        if rotation == 90:
-            px, py = rx + (rw - ly), ry + lx
-        elif rotation == 180:
-            px, py = rx + (rw - lx), ry + (rh - ly)
-        elif rotation == 270:
-            px, py = rx + ly, ry + (rh - lx)
-        else:
-            px, py = rx + lx, ry + ly
-        return int(round(px)), int(round(py)), scale
+def viewport_to_png_pixel(viewport: dict, vp_x: float, vp_y: float):
     scale = float(viewport.get("scale", 1.0))
     return int(round(vp_x * scale)), int(round(vp_y * scale)), scale
 
 
 def verify_red_dot_in_png(png_path: Path, viewport: dict, vp_x: float, vp_y: float,
-                          composition: dict | None = None, radius_vp: float = 12.0):
+                          radius_vp: float = 12.0):
     width, height, get_rgb = decode_png_rgb(png_path)
-    cx, cy, scale = viewport_to_png_pixel(viewport, vp_x, vp_y, composition)
+    cx, cy, scale = viewport_to_png_pixel(viewport, vp_x, vp_y)
     radius_px = max(4, int(math.ceil(radius_vp * scale)))
     red_pixels = 0
     for y in range(max(0, cy - radius_px), min(height, cy + radius_px + 1)):
@@ -939,8 +920,7 @@ def scenario_6(run: BrowserRun, address: str, _secondary: str | None):
     assert_dispatched(*run.cli(cap_agent, "click", address, f"{target_x},{target_y}"), "capture-only coordinate click")
     run.wait_for_event(tag, lambda e: e.get("type") == "canvas_dot")
     after_png, cap2 = run.capture(cap_agent, address, "s6-canvas-after")
-    top_dot = verify_red_dot_in_png(after_png, cap2["browser"]["view"]["viewport"], target_x, target_y,
-                                    composition=cap2.get("composition"))
+    top_dot = verify_red_dot_in_png(after_png, cap2["browser"]["view"]["viewport"], target_x, target_y)
 
     frame_tag = f"{run.run_id}-s6-frame"
     run.clear_events(frame_tag)
@@ -952,8 +932,7 @@ def scenario_6(run: BrowserRun, address: str, _secondary: str | None):
     assert_dispatched(*run.cli(frame_agent, "click", address, f"{fx},{fy}"), "cross-site iframe coordinate click")
     run.wait_for_event(frame_tag, lambda e: e.get("type") == "canvas_dot")
     fafter_png, fcap2 = run.capture(frame_agent, address, "s6-frames-canvas-after")
-    frame_dot = verify_red_dot_in_png(fafter_png, fcap2["browser"]["view"]["viewport"], fx, fy,
-                                      composition=fcap2.get("composition"))
+    frame_dot = verify_red_dot_in_png(fafter_png, fcap2["browser"]["view"]["viewport"], fx, fy)
 
     zoom_dot = None
     if run.args.review_screens:
@@ -969,8 +948,7 @@ def scenario_6(run: BrowserRun, address: str, _secondary: str | None):
             timeout=10.0,
         )
         zafter_png, zcap2 = run.capture(zoom_agent, address, "s6-zoom-after")
-        zoom_dot = verify_red_dot_in_png(zafter_png, zcap2["browser"]["view"]["viewport"], zx, zy,
-                                         composition=zcap2.get("composition"))
+        zoom_dot = verify_red_dot_in_png(zafter_png, zcap2["browser"]["view"]["viewport"], zx, zy)
 
     return {"topCanvasDot": top_dot, "crossIframeCanvasDot": frame_dot, "zoomedDot": zoom_dot}
 

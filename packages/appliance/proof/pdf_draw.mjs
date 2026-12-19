@@ -124,8 +124,9 @@ try {
   assert.deepEqual(drawn.composition, plain.composition);
   assert.ok(plain.composition?.outputId?.startsWith("drm:"));
   assert.deepEqual([drawn.width, drawn.height], [plain.width, plain.height]);
+  const { pixelRect, rotation } = plain.composition;
   assert.deepEqual([plain.width, plain.height],
-    [plain.composition.pixelRect.width, plain.composition.pixelRect.height]);
+    rotation % 180 ? [pixelRect.height, pixelRect.width] : [pixelRect.width, pixelRect.height]);
 
   const files = await Promise.all([plainPath, drawnPath].map(async (file) => (await readFile(file)).toString("base64")));
   const colors = await evaluate(`Promise.all(${JSON.stringify(files)}.map(async (data) => {

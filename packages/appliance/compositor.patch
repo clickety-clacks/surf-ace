@@ -3278,7 +3278,7 @@ index e3b12e9..c459b05 100644
      fn missing_native_focus_owner_returns_to_main_surface_not_overlay() {
          let shared_state = Arc::new(Mutex::new(CompositorState::new(
 diff --git a/src/screen_capture.rs b/src/screen_capture.rs
-index c6f3a95..5789f4a 100644
+index c6f3a95..220f99c 100644
 --- a/src/screen_capture.rs
 +++ b/src/screen_capture.rs
 @@ -1,6 +1,7 @@
@@ -3466,7 +3466,17 @@ index c6f3a95..5789f4a 100644
          let crop = geometry.physical_pixel_rect;
          let xrgb8888 = crop_xrgb8888(
              &frame.packed_xrgb8888,
-@@ -304,6 +387,116 @@ impl ScreenCaptureStore {
+@@ -299,11 +382,125 @@ impl ScreenCaptureStore {
+             crop.width as usize,
+             crop.height as usize,
+         )?;
+-        write_xrgb8888_png(path, crop.width as usize, crop.height as usize, &xrgb8888)?;
++        // The geometry names the pane's scanout region. The image is the pane as shown.
++        let (width, height, upright) = rotate_scanout_to_view(
++            &xrgb8888, crop.width as usize, crop.height as usize, frame.output_rotation,
++        );
++        write_xrgb8888_png(path, width, height, &upright)?;
+         Ok(geometry)
      }
  }
  
@@ -3583,7 +3593,7 @@ index c6f3a95..5789f4a 100644
  fn crop_xrgb8888(
      pixels: &[u8],
      src_width: usize,
-@@ -459,6 +652,40 @@ mod tests {
+@@ -459,6 +656,40 @@ mod tests {
      use crate::root_geometry::RootGeometryAuthority;
      use serde_json::json;
  
@@ -3624,7 +3634,7 @@ index c6f3a95..5789f4a 100644
      #[test]
      fn deg90_capture_rotates_landscape_scanout_into_portrait_view() {
          let src = vec![
-@@ -484,7 +711,7 @@ mod tests {
+@@ -484,7 +715,7 @@ mod tests {
          .unwrap();
          let snapshot = authority.initialize(4, 3, OutputRotation::Deg90).unwrap();
          let store = ScreenCaptureStore::default();
@@ -3633,7 +3643,7 @@ index c6f3a95..5789f4a 100644
          let path = std::env::temp_dir().join(format!(
              "surf-ace-root4-raw-capture-{}.png",
              std::process::id()
-@@ -521,7 +748,7 @@ mod tests {
+@@ -521,7 +752,7 @@ mod tests {
          let store = ScreenCaptureStore::default();
          store.begin_root4_stage(snapshot.generation);
          assert!(!store.root4_stage_has_frame(snapshot.generation));
