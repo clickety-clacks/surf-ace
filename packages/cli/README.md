@@ -33,7 +33,7 @@ A status, retry or capture can be invoked in a different working directory.
 
 The service sends something on every open connection at least every 30 seconds.
 A command treats its connection as lost once nothing has arrived for 75
-seconds, or when a new connection has no answer after 15 seconds. Slow
+seconds, or when a new connection is not set up after 10 seconds. Slow
 commands and transfers are not limited. `annotations watch` and `annotations
 resume` then reconnect by themselves and continue from the acknowledged
 position, so drawings not yet acknowledged are printed again. Any other

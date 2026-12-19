@@ -10,7 +10,7 @@ use std::{
     io::{self, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     path::Path,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tungstenite::{
     client::{uri_mode, IntoClientRequest},
@@ -110,15 +110,16 @@ fn decimal_field(message: &Value, field: &str) -> Result<u64> {
 // The desktop app uses the same numbers.
 const SILENCE_CHECK: Duration = Duration::from_secs(5);
 const SILENT_CHECKS_WHEN_OPEN: u32 = 15;
-const SILENT_CHECKS_WHEN_CONNECTING: u32 = 3;
+// Setting up a connection (TCP, TLS and WebSocket) has this long per address.
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 
-/// A socket that fails once nothing has arrived for too long. It counts checks
-/// instead of elapsed time, so a stopped process or a sleeping computer adds one
-/// check at most, and it counts bytes, so a slow transfer is not silence.
+/// A socket that fails once nothing has arrived for too long. When open, it counts
+/// checks instead of elapsed time, so a stopped process or a sleeping computer adds
+/// one check at most, and it counts bytes, so a slow transfer is not silence.
 struct Link {
     tcp: TcpStream,
     early: VecDeque<u8>,
-    checks: u32,
+    connect_by: Option<Instant>,
     nonblocking: bool,
     lost: bool,
 }
@@ -126,15 +127,13 @@ struct Link {
 impl Link {
     fn connect(host: &str, port: u16) -> io::Result<Option<Self>> {
         for address in (host, port).to_socket_addrs()? {
-            let limit = SILENCE_CHECK * SILENT_CHECKS_WHEN_CONNECTING;
-            if let Ok(tcp) = TcpStream::connect_timeout(&address, limit) {
+            let connect_by = Instant::now() + CONNECT_LIMIT;
+            if let Ok(tcp) = TcpStream::connect_timeout(&address, CONNECT_LIMIT) {
                 tcp.set_nodelay(true)?;
-                tcp.set_read_timeout(Some(SILENCE_CHECK))?;
-                tcp.set_write_timeout(Some(SILENCE_CHECK))?;
                 return Ok(Some(Self {
                     tcp,
                     early: VecDeque::new(),
-                    checks: SILENT_CHECKS_WHEN_CONNECTING,
+                    connect_by: Some(connect_by),
                     nonblocking: false,
                     lost: false,
                 }));
@@ -145,13 +144,33 @@ impl Link {
 
     fn silence(&mut self) -> io::Error {
         self.lost = true;
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!(
-                "Nothing arrived from the fleet service for {} seconds",
-                (SILENCE_CHECK * self.checks).as_secs()
-            ),
-        )
+        let message = match self.connect_by {
+            Some(_) => "The connection to the fleet service was not set up within 10 seconds",
+            None => "Nothing arrived from the fleet service for 75 seconds",
+        };
+        io::Error::new(io::ErrorKind::TimedOut, message)
+    }
+
+    /// Whether to wait for the network once more.
+    fn may_wait(&self, silent: u32) -> io::Result<bool> {
+        if let Some(connect_by) = self.connect_by {
+            let left = connect_by.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            self.wait_at_most(left)?;
+        }
+        Ok(!self.lost && silent < SILENT_CHECKS_WHEN_OPEN)
+    }
+
+    fn wait_at_most(&self, time: Duration) -> io::Result<()> {
+        self.tcp.set_read_timeout(Some(time))?;
+        self.tcp.set_write_timeout(Some(time))
+    }
+
+    fn connected(&mut self) -> io::Result<()> {
+        self.connect_by = None;
+        self.wait_at_most(SILENCE_CHECK)
     }
 
     fn set_nonblocking(&mut self, setting: bool) -> io::Result<()> {
@@ -184,14 +203,11 @@ impl Read for Link {
             return self.early.read(buffer);
         }
         let mut silent = 0;
-        while !self.lost {
+        while self.may_wait(silent)? {
             match self.tcp.read(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock && !self.nonblocking => {
                     silent += 1;
-                    if silent == self.checks {
-                        break;
-                    }
                 }
                 result => return result,
             }
@@ -203,14 +219,11 @@ impl Read for Link {
 impl Write for Link {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut silent = 0;
-        while !self.lost {
+        while self.may_wait(silent)? {
             match self.tcp.write(bytes) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock && !self.nonblocking => {
                     silent = if self.read_early()? { 0 } else { silent + 1 };
-                    if silent == self.checks {
-                        break;
-                    }
                 }
                 result => return result,
             }
@@ -242,7 +255,7 @@ fn open(url: &str) -> std::result::Result<WebSocket<MaybeTlsStream<Link>>, tungs
             HandshakeError::Interrupted(_) => unreachable!("The handshake blocks"),
         })?;
     if let Some(link) = link_of(&mut socket) {
-        link.checks = SILENT_CHECKS_WHEN_OPEN;
+        link.connected()?;
     }
     Ok(socket)
 }
