@@ -5,7 +5,7 @@ const docId = new URL(location.href).searchParams.get("id");
 const sheet = document.querySelector("#document");
 const gutter = 12;
 // CSS pixels at the right edge that a scrollbar may cover.
-const scrollbarCover = 16;
+let scrollbarCover = 16;
 let pages = [];
 let geometry;
 let pixels = devicePixelRatio;
@@ -96,6 +96,7 @@ async function drawVisible() {
 }
 
 window.presentPDF = (requested) => {
+  scrollbarCover = requested.scrollbar;
   layout(requested.width, requested.pixels);
   return drawVisible();
 };

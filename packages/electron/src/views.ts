@@ -855,8 +855,9 @@ export class Views {
     const closed = paint.closed.promise.then(() => undefined);
     const { width, scale } = this.viewport(frame, pane);
     const zoom = contents.getZoomFactor();
+    const requested = { width: width / zoom, pixels: scale * zoom, scrollbar: 16 / zoom };
     try {
-      await Promise.race([contents.executeJavaScript(`window.presentPDF(${JSON.stringify({ width: width / zoom, pixels: scale * zoom })})`), closed]);
+      await Promise.race([contents.executeJavaScript(`window.presentPDF(${JSON.stringify(requested)})`), closed]);
       if (!current()) return;
       while (current()) {
         // The frame subscription says when to look again. Its own frames can be
