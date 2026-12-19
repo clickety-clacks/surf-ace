@@ -12,12 +12,13 @@ async function dataUrl(path) {
 }
 
 // A picture cannot load files, so its style carries the fonts.
-const labelStyle = (async () => {
+async function loadLabelStyle() {
   let css = await (await fetch("/label.css")).text();
   for (const [quoted, path] of css.matchAll(/"(\/fonts\/[^"]+)"/g)) css = css.replace(quoted, JSON.stringify(await dataUrl(path)));
   return css;
-})();
-const labelFonts = Promise.all([document.fonts.load("400 16px Rajdhani"), document.fonts.load("700 16px Rajdhani")]);
+}
+let labelStyle;
+const labelFonts = Promise.allSettled([document.fonts.load("400 16px Rajdhani"), document.fonts.load("700 16px Rajdhani")]);
 
 function addLabel(ref) {
   const node = document.createElement("div");
@@ -59,11 +60,18 @@ async function drawLabel(node, width, height, scale) {
   const frame = document.createElement("div");
   frame.style.cssText = `position: relative; overflow: hidden; width: ${width}px; height: ${height}px; zoom: ${scale}`;
   frame.append(mark);
+  // Any text can be in a notice, but not every character can be in XML.
+  const markup = new XMLSerializer().serializeToString(frame).toWellFormed()
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "\ufffd");
+  const style = await (labelStyle ??= loadLabelStyle().catch((error) => {
+    labelStyle = undefined;
+    throw error;
+  }));
   const picture = new Image();
   picture.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}">` +
-    `<style>${await labelStyle}</style><foreignObject width="100%" height="100%">` +
-    `${new XMLSerializer().serializeToString(frame)}</foreignObject></svg>`);
+    `<style>${style}</style><foreignObject width="100%" height="100%">` +
+    `${markup}</foreignObject></svg>`);
   await picture.decode();
   canvas.getContext("2d").drawImage(picture, 0, 0);
   return canvas.toDataURL("image/png").split(",")[1];
@@ -93,7 +101,13 @@ window.renderLabels = async (panes, inset) => {
       label.key = key;
       label.picture = drawLabel(label.node, width, height, scale);
     }
-    return { ref, width, height, scale, image: await label.picture };
+    try {
+      return { ref, width, height, scale, image: await label.picture };
+    } catch (error) {
+      // The pane keeps its last picture, and the next update draws it again.
+      if (label.key === key) label.key = undefined;
+      console.error("Pane label:", error);
+    }
   }));
   return pictures.filter(Boolean);
 };

@@ -473,6 +473,25 @@ try {
     await labelShown(left, "notice", left.underNotice);
     await underLabel(left, "notice", left.underNotice);
   });
+  // The notice can quote any text, such as a file that does not parse.
+  for (const [what, text] of [["a control character", '{"color":\u0001 "red"}'], ["half an emoji", `{"a":${"\u{1f600}".repeat(12)}`]]) {
+    await check(`a notice with ${what}`, async () => {
+      const restart = () => start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: String(port) }, "service.log");
+      const online = async () => (await call("list").catch(() => ({}))).windows?.some((item) => item.online);
+      let running = restart();
+      await until("the display online", online);
+      await writeFile(join(out, "bad.json"), text);
+      await call("show", label, "--canvas", join(out, "bad.json"));
+      const left = paneAt("web", web.origin, sizes.get("web"));
+      await labelShown(left, "notice with " + what, left.underNotice);
+      await stop(running);
+      running = restart();
+      await until("the display online again", online);
+      await settled("show", label, page("web", "206c9e"));
+      console.log(`ok web: a notice with ${what} and a new connection`);
+      await stop(running);
+    });
+  }
   assert.deepEqual(failures, []);
   console.log("All pointer checks passed");
 } finally {
