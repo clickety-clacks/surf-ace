@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the packaged compositor itself on an already isolated nested display."""
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -82,12 +81,8 @@ def rect(x, y, width, height):
     return dict(x=x, y=y, width=width, height=height)
 
 
-def renderer_witness(entry, color, region, scale):
-    width = round(region["width"] * scale)
-    height = round(region["height"] * scale)
-    bgra = bytes((*reversed(color), 255)) * (width * height)
-    return dict(entry_id=entry, renderer_frame=dict(frameId=entry + "-frame",
-                width=width, height=height, pixelSha256=hashlib.sha256(bgra).hexdigest()))
+def renderer_witness(entry):
+    return dict(entry_id=entry, renderer_frame=dict(frameId=entry + "-frame"))
 
 
 def main():
@@ -210,11 +205,10 @@ def main():
             overlays = [dict(regionId="top", paneId="native", paneInstanceId="binding",
                              kind="native_pane", rect=rect(0, 0, 20, 20), zIndex=1, captures=["pointer_button"])]
             control = layout_for(observed, 1, generation, tiles, overlays)
-            scale = status()["displayScale"]["factor"]
-            sibling_witness = renderer_witness("sibling-entry", BLUE, sibling, scale)
+            sibling_witness = renderer_witness("sibling-entry")
             native_witness = dict(entry_id="native-entry", native_launch_token="fixture-launch")
             control["layout"]["entry_witnesses"] = {
-                "renderer": renderer_witness("entry-a", BLUE, right, scale),
+                "renderer": renderer_witness("entry-a"),
                 "native": native_witness,
                 "sibling": sibling_witness,
             }
@@ -245,24 +239,22 @@ def main():
                 return next((group for group in groups() if group.get("acceptedSecondaryCount", 0) > 0), None)
 
             until("native primary and accessory did not attach", group_ready)
+            # The app names a renderer frame only after that entry has painted.
+            renderer_color.write_text("28a563\n")
+            focus = status()["runtime"].get("active_focus_target")
+            until("renderer did not paint entry B",
+                  lambda: GREEN in palette(capture("painting-entry-b", 1, observed, focus, "renderer")[1]))
             desired = layout_for(observed, 2, generation, tiles, overlays)
             desired["layout"]["entry_witnesses"] = {
-                "renderer": renderer_witness("entry-b", GREEN, right, scale),
+                "renderer": renderer_witness("entry-b"),
                 "native": native_witness,
                 "sibling": sibling_witness,
             }
             applied(request("pane_presentation.set", request=desired))
-            late = scratch / "early-entry-b.png"
-            identity = dict(window_id="proof-window", surface_epoch="proof-instance",
-                            host_incarnation=observed["host_incarnation"], request_revision=2,
-                            focus=status()["runtime"].get("active_focus_target"))
-            _, unchanged = capture("unchanged-sibling", 2, observed, identity["focus"], "sibling", "sibling-entry")
+            focus = status()["runtime"].get("active_focus_target")
+            _, unchanged = capture("unchanged-sibling", 2, observed, focus, "sibling", "sibling-entry")
             assert BLUE in palette(unchanged)
-            pending = request("capture_presentation_pane", pane_id="renderer", output_path=str(late),
-                              presentation=identity, expected_entry={"entry_id": "entry-b"})
-            assert not pending["ok"] and pending["pending"] and not late.is_file(), "capture did not stay pending for delayed pixels"
-            renderer_color.write_text("28a563\n")
-            _, visible_entry = capture("entry-b", 2, observed, identity["focus"], "renderer", "entry-b")
+            _, visible_entry = capture("entry-b", 2, observed, focus, "renderer", "entry-b")
             assert GREEN in palette(visible_entry), "entry B did not arrive from its renderer"
             click(left["width"] / 2, left["height"] / 2, "click", "1")
             focus = {"native_pane": {"pane_id": "native"}}

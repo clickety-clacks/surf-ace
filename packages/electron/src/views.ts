@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, WebContentsView } from "electron";
 import { current, panes, windowViewId, type CaptureReservation, type Entry, type PresentingSession, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
@@ -447,10 +447,7 @@ export class Views {
         const native = entry && "targetId" in entry ? pane.targets?.[entry.targetId]?.launchToken : undefined;
         return [entry?.entryId, pane.scale, native];
       });
-      // Overlay sizes move the overlay rectangles that renderer frames mask.
-      // Only the appliance composes overlays into a pane's picture.
-      const overlaySizes = this.appliance.configured && [...frame.overlays].map(([id, { identity, controls }]) => [id, identity.size, controls.size]);
-      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), presented, overlaySizes]);
+      const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), presented]);
       if (geometryKey !== frame.geometryKey) {
         frame.geometryKey = geometryKey;
         frame.presentationRevision++;
@@ -789,7 +786,7 @@ export class Views {
       paint.observing = false;
       if (!image || pane.pdfPaint !== paint) return;
       if (this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision) {
-        this.observeRendererPixels(frame, pane, image);
+        this.recordRendererFrame(frame, pane);
         this.redraw();
       }
       this.markDisplayed(frame, pane);
@@ -904,12 +901,9 @@ export class Views {
         if (pane.pdfPaint) pane.pdfPaint.next = Promise.withResolvers();
         return;
       }
-      const viewport = view.getBounds();
-      const { width, height } = image.getSize();
-      const scale = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
-      if (width !== Math.round(viewport.width * scale) || height !== Math.round(viewport.height * scale)) return;
+      if (!this.fillsPane(frame, pane, image)) return;
       if (this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision) {
-        this.observeRendererPixels(frame, pane, image);
+        this.recordRendererFrame(frame, pane);
         this.redraw();
       }
       view.webContents.endFrameSubscription();
@@ -932,28 +926,10 @@ export class Views {
     }
   }
 
-  private observeRendererPixels(frame: Frame, pane: PaneView, image: NativeImage) {
-    const scaleFactor = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
-    const { width, height } = image.getSize(scaleFactor);
-    const pixels = image.toBitmap({ scaleFactor });
-    if (pixels.length !== width * height * 4) return;
-    // The compositor sees the pane's floating overlays composited over its content.
-    // Both sides blank their pane-relative rectangles before hashing.
-    const viewport = pane.view.getBounds();
-    const overlays = frame.overlays.get(pane.id);
-    const masks = (overlays ? [overlays.identity.bounds, overlays.controls.bounds] : [])
-      .filter((rect): rect is Rectangle => !!rect)
-      .map((rect) => ({ x: rect.x - viewport.x, y: rect.y - viewport.y, width: rect.width, height: rect.height }));
-    for (const mask of masks) {
-      const clamp = (value: number, limit: number) => Math.min(limit, Math.max(0, value));
-      const left = clamp(Math.floor(mask.x * scaleFactor), width), right = clamp(Math.ceil((mask.x + mask.width) * scaleFactor), width);
-      const top = clamp(Math.floor(mask.y * scaleFactor), height), bottom = clamp(Math.ceil((mask.y + mask.height) * scaleFactor), height);
-      for (let row = top; row < bottom; row++) pixels.fill(0, (row * width + left) * 4, (row * width + Math.max(left, right)) * 4);
-    }
-    for (let offset = 3; offset < pixels.length; offset += 4) pixels[offset] = 255;
-    const pixelSha256 = createHash("sha256").update(pixels).digest("hex");
-    if (pane.rendererFrame?.revision === frame.presentationRevision && pane.rendererFrame.pixelSha256 === pixelSha256) return;
-    pane.rendererFrame = { frameId: randomUUID(), pixelSha256, width, height, masks, revision: frame.presentationRevision };
+  // Names a frame for the compositor. Call this only with a picture that fills the pane:
+  // it was taken from the window as drawn with this entry at this geometry.
+  private recordRendererFrame(frame: Frame, pane: PaneView) {
+    pane.rendererFrame = { frameId: randomUUID(), revision: frame.presentationRevision };
   }
 
   private markDisplayed(frame: Frame, pane: PaneView) {
@@ -1241,8 +1217,8 @@ export class Views {
           }
           const pixels = pdfImage ?? await pane.view.webContents.capturePage(undefined, { stayAwake: true });
           requireReservedPresentation();
-          if (!pixels.isEmpty()) {
-            this.observeRendererPixels(frame, pane, pixels);
+          if (this.fillsPane(frame, pane, pixels)) {
+            this.recordRendererFrame(frame, pane);
             page = pixels;
           }
           await this.present();

@@ -22,14 +22,7 @@ import {
 } from "../pane-presentation.js";
 
 export type ApplianceRect = { x: number; y: number; width: number; height: number };
-export type RendererFrame = {
-  frameId: string;
-  pixelSha256: string;
-  width: number;
-  height: number;
-  // Pane-relative overlay rectangles blanked before hashing.
-  masks?: ApplianceRect[];
-};
+export type RendererFrame = { frameId: string };
 
 type EntryWitness = { entry_id: string | null } &
   ({ renderer_frame: RendererFrame } | { native_launch_token: string });
@@ -50,6 +43,8 @@ export type AppliancePresentation = {
   selected: { paneId: number; paneLineageId: string; overlay: ApplianceRect; content: ApplianceRect } | null;
   overlays: readonly CompositorOverlayRegion[];
 };
+
+type CaptureInput = { windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number };
 
 type Layout = {
   panes: Record<string, ApplianceRect>;
@@ -247,27 +242,15 @@ export class ApplianceBridge {
       snapshot.materialization.panes.find(({ id }) => String(id) === pane.paneRef)?.binding_id;
     if (binding) return { entry_id: pane.entryId, native_launch_token: binding };
     if (pane.rendererFrame) {
-      const { frameId, pixelSha256, width, height, masks } = pane.rendererFrame;
-      return { entry_id: pane.entryId, renderer_frame: { frameId, pixelSha256, width, height, masks } };
+      return { entry_id: pane.entryId, renderer_frame: { frameId: pane.rendererFrame.frameId } };
     }
     return undefined;
   }
 
-  async capture(input: {
-    windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number;
-  }): Promise<ApplianceCapture> {
-    const snapshot = this.current;
-    if (!snapshot || snapshot.windowRef !== input.windowRef ||
-        snapshot.revision !== input.presentationRevision) {
-      return { ok: false, code: "superseded", message: "requested appliance presentation is no longer applied" };
-    }
-    const pane = snapshot.panes.find((candidate) => candidate.paneRef === input.paneRef);
-    if (!pane || pane.entryId !== input.entryId) {
-      return { ok: false, code: "superseded", message: "requested appliance entry is no longer visible" };
-    }
+  async capture(input: CaptureInput): Promise<ApplianceCapture> {
     try {
       for (;;) {
-        const capture = await this.serial(() => this.captureFrame(snapshot, pane));
+        const capture = await this.serial(() => this.captureFrame(input));
         if (capture) return capture;
         await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
       }
@@ -276,11 +259,15 @@ export class ApplianceBridge {
     }
   }
 
-  private async captureFrame(
-    snapshot: AppliancePresentation, pane: AppliancePresentation["panes"][number],
-  ): Promise<ApplianceCapture | undefined> {
-    if (this.current !== snapshot) {
-      return { ok: false, code: "superseded", message: "requested appliance presentation changed" };
+  private async captureFrame(input: CaptureInput): Promise<ApplianceCapture | undefined> {
+    const snapshot = this.current;
+    if (!snapshot || snapshot.windowRef !== input.windowRef ||
+        snapshot.revision !== input.presentationRevision) {
+      return { ok: false, code: "superseded", message: "requested appliance presentation is no longer applied" };
+    }
+    const pane = snapshot.panes.find((candidate) => candidate.paneRef === input.paneRef);
+    if (!pane || pane.entryId !== input.entryId) {
+      return { ok: false, code: "superseded", message: "requested appliance entry is no longer visible" };
     }
     const applied = this.applied;
     if (applied?.snapshot !== snapshot) {
@@ -308,7 +295,7 @@ export class ApplianceBridge {
         presentation,
         expected_entry: { entry_id: pane.entryId },
       });
-      if (this.current !== snapshot) {
+      if (this.current?.windowRef !== input.windowRef || this.current.revision !== input.presentationRevision) {
         return { ok: false, code: "superseded", message: "requested appliance presentation changed" };
       }
       if (response.pending === true) return undefined;
