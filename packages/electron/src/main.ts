@@ -159,7 +159,13 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
     if (!window || target?.launchToken !== token) throw new EditError("native_detach_failed", "The active native binding changed before detach");
     return { window, target };
   };
-  await views.present();
+  try {
+    await bridge.answering(windowRef);
+    await views.presented();
+  } catch (error) {
+    if (views.quitting) throw error;
+    throw new NativeHandoffRefused(`${(error as Error).message}. Nothing was closed. Try again when the compositor is back`, id, bindings);
+  }
   const fresh = bindings.filter(({ pending }) => !pending);
   if (fresh.length || recordClose) {
     let surfaceRef: string | undefined;
@@ -1130,6 +1136,13 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
             browser: browserResult,
           });
         } catch (error) {
+          if (adapter.notAnswering) {
+            return finish({
+              controllerId: message.controllerId, requestId: message.requestId, state: "unknown", code: "outcome_unknown",
+              message: adapter.notAnswering.message + ". Whether the action took effect is not known",
+              details: adapter.notAnswering.details,
+            });
+          }
           return finish(browserErrorReply(message, error, viewProvider.currentView()));
         }
       },
@@ -1163,8 +1176,7 @@ async function readNative(message: Command) {
   }
   const launchToken = target === active ? target?.launchToken : undefined;
   const status = target?.detachPending ? undefined : appliance.bridge?.nativeStatus(window.ref, pane.ref, launchToken);
-  const failed = launchToken && Object.values(store.state.receipts).some((receipt) =>
-    receipt.nativeIntent?.operationId === launchToken && receipt.code === "native_launch_failed");
+  const failed = launchFailed(store.state, launchToken);
   return {
     ...result, entryId: entry?.entryId ?? null, targetId: target?.targetId, targetEpoch: target?.targetEpoch,
     registrationState: target?.registrationState, launchToken: target?.launchToken,
@@ -1194,9 +1206,19 @@ function registerNative(pane: Pane, spec: NativeSpec, registrationState: NativeT
   return target;
 }
 
+function launchFailed(state: State, launchToken?: string) {
+  return !!launchToken && Object.values(state.receipts).some((receipt) =>
+    receipt.nativeIntent?.operationId === launchToken && receipt.code === "native_launch_failed");
+}
+
 function stageNative(
   state: State, window: LocalWindow, pane: Pane, target: NativeTarget, receipt: Receipt, restoreReason?: RestoreReason,
 ) {
+  if (launchFailed(state, target.launchToken)) {
+    delete target.launchToken;
+    delete target.detachPending;
+    delete target.ownedRoute;
+  }
   const reconcileOnly = !!target.launchToken;
   target.launchToken ??= randomUUID();
   let entry = current(pane);
@@ -1466,6 +1488,8 @@ async function finishNative(key: string, intent: NativeIntent) {
     if (outcome.status === "unknown") observation.message = outcome.message ?? "Native launch outcome is unknown";
   } catch (error) {
     observation = { nativeHost: "unavailable", overlayRegions: "unavailable", message: String(error) };
+    // Nothing is thrown once the launch has been sent.
+    if (!intent.reconcileOnly) observation.message = failure = `The program was not launched: ${(error as Error).message}`;
   }
   await store.order(async () => {
     const state = structuredClone(store.state);

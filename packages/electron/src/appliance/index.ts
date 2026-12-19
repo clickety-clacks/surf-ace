@@ -106,9 +106,11 @@ const STATUS_INTERVAL_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 10_000;
 // The compositor answers in milliseconds, or in a second or two when it encodes a large picture.
 const COMPOSITOR_LIMIT_MS = 10_000;
+// A native program opens its window in its own time, like a page.
+const PROGRAM_LIMIT_MS = 30_000;
 
 class CompositorConnectionError extends Error {
-  constructor(message: string, cause?: unknown) {
+  constructor(message: string, readonly sent: boolean, cause?: unknown) {
     super(message, { cause });
   }
 }
@@ -128,12 +130,16 @@ function send(socketPath: string, request: object, signal: AbortSignal): Promise
     const socket = addAbortSignal(signal, createConnection({ path: socketPath }));
     socket.setEncoding("utf8");
     let buffer = "";
+    let sent = false;
     // A stopped compositor still accepts the connection.
     socket.setTimeout(COMPOSITOR_LIMIT_MS, () => socket.destroy(
       new Error(`no reply in ${COMPOSITOR_LIMIT_MS / 1000} seconds`)));
-    socket.once("error", (error) => reject(new CompositorConnectionError("The compositor is not answering: " + error.message, error)));
-    socket.once("close", () => reject(new CompositorConnectionError("compositor closed before sending a reply")));
-    socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
+    socket.once("error", (error) => reject(new CompositorConnectionError("The compositor is not answering: " + error.message, sent, error)));
+    socket.once("close", () => reject(new CompositorConnectionError("The compositor closed before sending a reply", sent)));
+    socket.once("connect", () => {
+      sent = true;
+      socket.write(JSON.stringify(request) + "\n");
+    });
     socket.on("data", (chunk: string) => {
       buffer += chunk;
       const newline = buffer.indexOf("\n");
@@ -193,8 +199,9 @@ export class ApplianceBridge {
   }): Promise<{ operationId: string; phase: "pending" | "failed" | "unknown"; message?: string }> {
     return this.serial(async () => {
       const { operationId, launch } = intent;
+      let request: object | undefined;
       try {
-        const request = requestForCompositor({
+        request = requestForCompositor({
           ...launch,
           op: "native_pane.host",
           panes: launch.panes.map((pane) => ({
@@ -217,7 +224,8 @@ export class ApplianceBridge {
           : { operationId, phase: "failed", message: String(reply.error) };
       } catch (error) {
         this.schedule(0);
-        return { operationId, phase: "unknown", message: message(error) };
+        const sent = request && !(error instanceof CompositorConnectionError && !error.sent);
+        return { operationId, phase: sent ? "unknown" : "failed", message: message(error) };
       }
     });
   }
@@ -228,9 +236,12 @@ export class ApplianceBridge {
       pane_id: compositorPaneIdForSurface(surfaceRef, paneRef),
       launch_token: launchToken,
     };
+    const deadline = performance.now() + COMPOSITOR_LIMIT_MS;
     for (;;) {
+      let waiting = "The compositor has not cleared the program from the screen";
       const reply = await this.serial(() => this.request(request)).catch((error: unknown) => {
         if (!(error instanceof CompositorConnectionError) || this.lifetime.signal.aborted) throw error;
+        waiting = error.message;
         return undefined;
       });
       if (reply?.ok === true) return;
@@ -238,8 +249,17 @@ export class ApplianceBridge {
         throw new NativeDetachRefused(String(reply.error));
       }
       if (reply && reply.pending !== true) throw new Error("compositor returned no detach disposition");
-      await pause(this.retryDelay, undefined, { signal: this.lifetime.signal });
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        throw new NativeDetachRefused(`${waiting}. The pane is still open, but its program may still close. Try again when the compositor is back`);
+      }
+      await pause(Math.min(this.retryDelay, remaining), undefined, { signal: this.lifetime.signal });
     }
+  }
+
+  /** Throws unless the compositor answers now. */
+  async answering(): Promise<void> {
+    await this.request({ type: "get_status" });
   }
 
   private entryWitness(snapshot: AppliancePresentation, pane: AppliancePresentation["panes"][number]): EntryWitness | undefined {
@@ -267,12 +287,16 @@ export class ApplianceBridge {
   }
 
   async capture(input: CaptureInput): Promise<ApplianceCapture> {
-    const deadline = performance.now() + COMPOSITOR_LIMIT_MS;
+    const native = this.current?.panes.some(({ paneRef, nativeBinding }) => paneRef === input.paneRef && nativeBinding);
+    const deadline = performance.now() + (native ? PROGRAM_LIMIT_MS : COMPOSITOR_LIMIT_MS);
     try {
       for (;;) {
         const capture = await this.serial(() => this.captureFrame(input));
         if (capture) return capture;
-        if (performance.now() >= deadline) throw new Error("The compositor has not drawn this pane");
+        if (performance.now() >= deadline) {
+          throw new Error(native ? `The native program has shown nothing after ${PROGRAM_LIMIT_MS / 1000} seconds` :
+            "The compositor has not drawn this pane");
+        }
         await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
       }
     } catch (error) {

@@ -47,7 +47,15 @@ by then is reported as failed, and recovers if it arrives later. A page that
 does not draw itself at its current size within 30 seconds fails the capture.
 A compositor that cannot be reached fails it at once. One that gives no reply,
 does not accept the window, or no longer draws it fails each step after
-10 seconds.
+10 seconds. A native program has 30 seconds to show something in its pane.
+
+Closing or replacing a native program's pane fails in the same way while the
+compositor is down. The pane and its record of the program stay, so the same
+request works once the compositor is back. A program that could not be
+launched is reported as failed, and can be launched again.
+
+A browser snapshot fails when the page leaves it unanswered for 30 seconds. A
+browser action then ends as `unknown`, because the page may still carry it out.
 
 ## Component exercise
 

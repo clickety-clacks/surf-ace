@@ -84,7 +84,9 @@ independent reader.
 - On a supported appliance, use `native list ADDRESS` then
   `native launch ADDRESS --app APP --confirm`. Check the application and
   intended pane before launch. Use `native status ADDRESS` and capture to
-  observe the applied host and presentation.
+  observe the applied host and presentation. Closing or replacing the pane
+  of a native program fails while the compositor does not answer. The pane
+  stays and nothing is lost track of, so repeat the request later.
 - To intentionally change fleets, use a fresh `--state-root` or
   `fleet switch --to URL --expect-fleet FLEET_ID` with a destination you
   have confirmed. A failed address or a competing fleet does not change

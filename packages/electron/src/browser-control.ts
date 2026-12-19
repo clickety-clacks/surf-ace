@@ -635,7 +635,8 @@ export class PerPaneBrowserQueue {
     this.tail = this.tail
       .then(async () => {
         try {
-          while (this.blocked && !this.disposed) {
+          // A dialog waits for a person. An unresponsive page gets its act, which gives up by itself.
+          while (this.blocked?.blockedBy === "dialog" && !this.disposed) {
             await this.waitUntilUnblocked();
           }
           const finalResult = await task.run();
@@ -1056,6 +1057,9 @@ export type AdapterCallbacks = {
   onDiscarded: () => void;
 };
 
+// The same time a page is given to load.
+const PAGE_ANSWER_LIMIT_MS = 30_000;
+
 export type ViewProvider = {
   currentView: () => BrowserView | undefined;
   currentDocumentId: () => string | undefined;
@@ -1074,6 +1078,8 @@ export class PaneCdpAdapter {
   private consumedMainLoaderId?: string;
   private dialog?: BrowserDialogInfo;
   private unresponsive = false;
+  /** Set once the page has left a command unanswered for too long. */
+  notAnswering?: BrowserActionError;
 
   private readonly messageListener = (
     _event: unknown,
@@ -1147,10 +1153,15 @@ export class PaneCdpAdapter {
     this.callbacks.onDiscarded();
   }
 
-  async ensureAttached(currentDocumentId?: string): Promise<void> {
+  private requireLive(): void {
+    if (this.notAnswering) throw this.notAnswering;
     if (this.isDiscarded) {
       throw new BrowserActionError("browser_unavailable", "The pane browser process is unavailable");
     }
+  }
+
+  async ensureAttached(currentDocumentId?: string): Promise<void> {
+    this.requireLive();
     if (this.attached) return;
     if (this.attaching) {
       await this.attaching;
@@ -1173,10 +1184,30 @@ export class PaneCdpAdapter {
   }
 
   private async send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<unknown> {
-    if (this.isDiscarded) {
-      throw new BrowserActionError("browser_unavailable", "The pane browser process is unavailable");
+    this.requireLive();
+    let timer: ReturnType<typeof setTimeout>;
+    const silence = new Promise<never>((_resolve, reject) => {
+      const giveUp = () => {
+        // A dialog waits for a person, and the caller has been told so.
+        if (this.dialog) {
+          timer = setTimeout(giveUp, PAGE_ANSWER_LIMIT_MS);
+          return;
+        }
+        this.notAnswering ??= new BrowserActionError("page_blocked",
+          `The page has not answered for ${PAGE_ANSWER_LIMIT_MS / 1000} seconds`, { blockedBy: "unresponsive" });
+        reject(this.notAnswering);
+        // The rest of this request must not reach the page when it recovers.
+        if (this.isDiscarded) return;
+        this.contents.debugger.detach();
+        this.discard();
+      };
+      timer = setTimeout(giveUp, PAGE_ANSWER_LIMIT_MS);
+    });
+    try {
+      return await Promise.race([this.contents.debugger.sendCommand(method, params, sessionId), silence]);
+    } finally {
+      clearTimeout(timer!);
     }
-    return this.contents.debugger.sendCommand(method, params, sessionId);
   }
 
   private allSessions(): Array<string | undefined> {
@@ -2603,6 +2634,8 @@ export class PaneCdpAdapter {
         .map((f) => frameEntries.get(f.frameId))
         .filter((f): f is BrowserFrame => !!f);
 
+      // Parts that could not be read are left out above. A page that stopped answering has no snapshot.
+      if (this.notAnswering) throw this.notAnswering;
       // Verify entry/document did not change during collection.
       const finalView = this.requireCurrentView(viewProvider);
       if (finalView.entryId !== expectedEntryId || finalView.documentId !== expectedDocumentId) {

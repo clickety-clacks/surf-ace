@@ -160,6 +160,10 @@ export class ProductAppliance {
     return window.updating;
   }
 
+  async answering(windowRef: string) {
+    await (this.windows.get(windowRef)?.bridge ?? this.first)?.answering();
+  }
+
   async preflightNativeDetach(windowRef: string, bindings: ReadonlyArray<{ ref: string; token: string }>) {
     const window = this.windows.get(windowRef);
     if (!window) throw new Error("Native window presentation is unavailable");
@@ -218,13 +222,15 @@ export class ProductAppliance {
 
   async setNativeTarget(intent: NativeIntent): Promise<NativeResult> {
     const window = this.windows.get(intent.windowRef);
+    // A launch that was never sent has failed. One asked about again may be running.
+    const unsent = intent.reconcileOnly ? "unknown" : "failed";
     if (!window || !window.snapshot.panes.some((pane) => pane.paneRef === intent.paneRef)) {
-      return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable" };
+      return { status: unsent, nativeHost: "unavailable", overlayRegions: "unavailable" };
     }
     await window.updating;
     if (this.windows.get(intent.windowRef) !== window || window.detached.has(intent.operationId) ||
         !window.snapshot.panes.some((pane) => pane.paneRef === intent.paneRef && pane.entryId === intent.entryId)) {
-      return { status: "unknown", nativeHost: "unavailable", overlayRegions: "unavailable", message: "Native target presentation was replaced" };
+      return { status: unsent, nativeHost: "unavailable", overlayRegions: "unavailable", message: "Native target presentation was replaced" };
     }
     if (intent.reconcileOnly) {
       const status = this.nativeStatus(intent.windowRef, intent.paneRef, intent.operationId)!;
