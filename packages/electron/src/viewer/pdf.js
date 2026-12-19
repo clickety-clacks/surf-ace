@@ -47,9 +47,9 @@ function fit(width) {
   }
 }
 
-const visible = () => pages.filter(({ box }) => {
+const visible = (height = innerHeight * pixels) => pages.filter(({ box }) => {
   const { top, bottom } = box.getBoundingClientRect();
-  return bottom > 0 && top < innerHeight;
+  return bottom > 0 && top * pixels < height;
 });
 
 function drawNear() {
@@ -104,24 +104,32 @@ window.presentPDF = (requested) => {
 
 // What the pane must be showing now: the darkest and lightest pixel in each
 // cell of the viewport, taken from the drawn pages. Undefined until all are drawn.
-window.pdfPaint = async () => {
+// Takes the pane's and the captured frame's sizes in device pixels. They differ
+// when the pane's size is fractional, because Chromium then stretches the frame.
+window.pdfPaint = async (pane, frame) => {
   // A frame already on screen can be ahead of this thread's scroll position.
   await new Promise(requestAnimationFrame);
-  const shown = visible();
+  const shown = visible(pane.height);
   const failed = shown.find(({ error }) => error);
   if (failed) throw failed.error;
   if (!shown.every(({ drawn }) => drawn)) return;
-  const width = Math.max(1, Math.round((innerWidth - scrollbarCover) * pixels));
-  const height = Math.max(1, Math.round(innerHeight * pixels));
-  const view = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
+  let view = new OffscreenCanvas(pane.width, pane.height).getContext("2d", { willReadFrequently: true });
   view.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
-  view.fillRect(0, 0, width, height);
+  view.fillRect(0, 0, pane.width, pane.height);
   // Match the browser's snapping to whole device pixels, which rounds halves up.
   const snap = (value) => Math.round(value * pixels + 0.001);
   for (const { box, canvas } of shown) {
     const { left, top, right, bottom } = box.getBoundingClientRect();
     view.drawImage(canvas, snap(left), snap(top), snap(right) - snap(left), snap(bottom) - snap(top));
   }
+  if (frame.width !== pane.width || frame.height !== pane.height) {
+    const stretched = new OffscreenCanvas(frame.width, frame.height).getContext("2d", { willReadFrequently: true });
+    stretched.imageSmoothingQuality = "high";
+    stretched.drawImage(view.canvas, 0, 0, frame.width, frame.height);
+    view = stretched;
+  }
+  const width = Math.max(1, Math.round(frame.width - scrollbarCover * pixels));
+  const height = frame.height;
   const { data } = view.getImageData(0, 0, width, height);
   const cell = Math.max(16, Math.ceil(Math.sqrt(width * height / 4096)));
   const points = [];
@@ -143,7 +151,7 @@ window.pdfPaint = async () => {
       }
     }
   }
-  return { width, height, points, colors };
+  return { width, height, stretched: view.canvas.width !== pane.width || view.canvas.height !== pane.height, points, colors };
 };
 
 // Reads an image's pixels as sRGB, converting from its embedded color profile.
@@ -178,6 +186,8 @@ try {
   sheet.replaceChildren(...pages.map(({ box }) => box));
   layout(innerWidth, devicePixelRatio);
   addEventListener("scroll", drawNear, { passive: true });
+  // A taller pane can bring pages into view without a scroll or a new page size.
+  addEventListener("resize", drawNear);
   await drawVisible();
   window.pdfResult.resolve();
 } catch (error) {

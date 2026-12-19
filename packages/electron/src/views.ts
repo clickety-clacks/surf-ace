@@ -35,7 +35,7 @@ const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
 
 // Pixels the PDF viewer expects in the pane: x, y pairs and their sRGB colors.
-type PdfPixels = { width: number; height: number; points: number[]; colors: number[] };
+type PdfPixels = { width: number; height: number; stretched: boolean; points: number[]; colors: number[] };
 type PdfPaint = {
   key: string;
   requested: boolean;
@@ -89,8 +89,9 @@ async function showsPdfPixels(contents: WebContents, image: NativeImage, expecte
     ]);
     colors = await contents.executeJavaScript(`window.pdfColors("${png.toString("base64")}")`) as number[];
   }
-  // A display that cannot show all of sRGB clips saturated colors.
-  const tolerance = profile ? 64 : 8;
+  // A display that cannot show all of sRGB clips saturated colors, and
+  // Chromium's stretch of a fractional-size pane blends neighboring pixels.
+  const tolerance = 8 + (profile ? 56 : 0) + (expected.stretched ? 56 : 0);
   return expected.colors.every((color, index) => Math.abs(color - colors[index]) <= tolerance);
 }
 
@@ -853,7 +854,7 @@ export class Views {
     const contents = pane.view.webContents;
     const current = () => pane.pdfPaint === paint && !paint.failed && pane.view.getVisible() && this.visible(frame);
     const closed = paint.closed.promise.then(() => undefined);
-    const { width, scale } = this.viewport(frame, pane);
+    const { width, height, scale } = this.viewport(frame, pane);
     const zoom = contents.getZoomFactor();
     const requested = { width: width / zoom, pixels: scale * zoom, scrollbar: 16 / zoom };
     try {
@@ -865,9 +866,12 @@ export class Views {
         const next = paint.next.promise;
         const captured = await Promise.race([contents.capturePage(undefined, { stayAwake: true }).catch(() => undefined), closed]);
         const image = captured && !captured.isEmpty() ? captured : paint.image;
-        const expected: PdfPixels | undefined = await Promise.race([contents.executeJavaScript("window.pdfPaint()"), closed]);
+        const sizes = image && this.fillsPane(frame, pane, image) &&
+          [{ width: Math.round(width * scale), height: Math.round(height * scale) }, image.getSize(scale)];
+        const expected: PdfPixels | undefined = sizes ?
+          await Promise.race([contents.executeJavaScript(`window.pdfPaint(...${JSON.stringify(sizes)})`), closed]) : undefined;
         if (!current()) return;
-        if (image && expected && this.fillsPane(frame, pane, image) &&
+        if (image && expected &&
             await Promise.race([showsPdfPixels(contents, image, expected, scale), closed]) && current()) return image;
         await Promise.race([next, closed]);
       }
@@ -883,7 +887,8 @@ export class Views {
     if (image.isEmpty()) return false;
     const viewport = this.viewport(frame, pane);
     const { width, height } = image.getSize(viewport.scale);
-    return width === Math.round(viewport.width * viewport.scale) && height === Math.round(viewport.height * viewport.scale);
+    // Chromium may round a fractional device size either way.
+    return Math.abs(width - viewport.width * viewport.scale) < 1 && Math.abs(height - viewport.height * viewport.scale) < 1;
   }
 
   private scalePane(pane: PaneView) {
