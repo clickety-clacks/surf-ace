@@ -34,7 +34,9 @@ function addLabel(ref) {
 function layoutLabel(label, state) {
   const size = state.fontSize;
   label.node.style.setProperty("--state", `var(--${state.connection})`);
-  if (label.notice.textContent !== state.notice) label.notice.textContent = state.notice;
+  // Any text can be in a notice, but not every character can be in the picture's XML.
+  const notice = state.notice.toWellFormed().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "\ufffd");
+  if (label.notice.textContent !== notice) label.notice.textContent = notice;
   label.notice.hidden = !state.notice;
   const box = label.window.style;
   box.height = box.lineHeight = `${size * 0.4}px`;
@@ -60,9 +62,6 @@ async function drawLabel(node, width, height, scale) {
   const frame = document.createElement("div");
   frame.style.cssText = `position: relative; overflow: hidden; width: ${width}px; height: ${height}px; zoom: ${scale}`;
   frame.append(mark);
-  // Any text can be in a notice, but not every character can be in XML.
-  const markup = new XMLSerializer().serializeToString(frame).toWellFormed()
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "\ufffd");
   const style = await (labelStyle ??= loadLabelStyle().catch((error) => {
     labelStyle = undefined;
     throw error;
@@ -71,7 +70,7 @@ async function drawLabel(node, width, height, scale) {
   picture.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}">` +
     `<style>${style}</style><foreignObject width="100%" height="100%">` +
-    `${markup}</foreignObject></svg>`);
+    `${new XMLSerializer().serializeToString(frame)}</foreignObject></svg>`);
   await picture.decode();
   canvas.getContext("2d").drawImage(picture, 0, 0);
   return canvas.toDataURL("image/png").split(",")[1];

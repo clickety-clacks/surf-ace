@@ -254,13 +254,23 @@ try {
     else await exec("import", ["-window", "root", "-depth", "8", "png24:" + file]);
     return pixelEvidence.decodePng(await readFile(file));
   }
-  // A picture of the label is a plain page with something on it.
+  // A picture of the label is a plain page with something on it. The pointer is in the picture too.
   const plain = (picture, points) => new Set(points.map(([x, y]) => picture.rgb(x, y))).size === 1;
   const spread = ({ x, y }, reach) => Array.from({ length: 2 * reach + 1 }, (_, index) => index - reach)
     .flatMap((step) => [{ x: x + step, y }, { x, y: y + step }]);
-  async function labelShown(pane, name, point = pane.underLabel) {
+  async function labelShown(pane, name) {
+    await mouse.move(pane.free.screen);
+    await pause(300);
     await until(`${pane.name}: the label on the screen`, async () =>
-      !plain(await screen(name), spread(point.screen, Math.round(pane.digit * 0.2)).map(device)), 10);
+      !plain(await screen(name), spread(pane.underLabel.screen, Math.round(pane.digit * 0.2)).map(device)), 10);
+  }
+  // Straight down through the notice, clear of the scrollbar beside it.
+  async function noticeShown(pane, name) {
+    const { x, y } = pane.underNotice.screen;
+    await mouse.move(pane.free.screen);
+    await pause(300);
+    await until(`${pane.name}: the notice on the screen`, async () =>
+      !plain(await screen(name), Array.from({ length: 33 }, (_, index) => ({ x, y: y + index - 16 })).map(device)), 10);
   }
   async function underLabel(pane, what = "label", point = pane.underLabel) {
     await mouse.move(pane.free.screen);
@@ -470,7 +480,7 @@ try {
   await check("notice", async () => {
     await stop(service);
     const left = paneAt("web", web.origin, sizes.get("web"));
-    await labelShown(left, "notice", left.underNotice);
+    await noticeShown(left, "notice");
     await underLabel(left, "notice", left.underNotice);
   });
   // The notice can quote any text, such as a file that does not parse.
@@ -483,7 +493,7 @@ try {
       await writeFile(join(out, "bad.json"), text);
       await call("show", label, "--canvas", join(out, "bad.json"));
       const left = paneAt("web", web.origin, sizes.get("web"));
-      await labelShown(left, "notice with " + what, left.underNotice);
+      await noticeShown(left, "notice with " + what);
       await stop(running);
       running = restart();
       await until("the display online again", online);
