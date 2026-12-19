@@ -60,6 +60,7 @@ let views: Views;
 let fleet: Fleet;
 let annotations: AnnotationDelivery;
 let appliance: ReturnType<typeof configuredAppliance>;
+let quitting = false;
 const inFlight = new Map<string, { target: Target; fingerprint: string }>();
 const windowQueues = new Map<string, Promise<void>>();
 const browserLedger = new BrowserLedger();
@@ -1548,6 +1549,11 @@ app.on("activate", () => {
   }
 });
 app.on("before-quit", () => {
+  quitting = true;
+  // Stopping a service signals every process of the app at once. The GPU
+  // process is then gone before this one has quit, and Chromium would count
+  // the failed relaunches and abort with "GPU process isn't usable".
+  app.commandLine.appendSwitch("disable-gpu-process-crash-limit");
   if (views) views.quitting = true;
   fleet?.stop();
 });
@@ -1559,6 +1565,8 @@ async function start() {
     event: "app_launch", version: app.getVersion(), commit: SURF_ACE_COMMIT,
   }) + "\n").catch((error) => console.error("App launch diagnostic:", String(error)));
   store = await Store.restore(root);
+  // A window opened after the quit would keep the app running.
+  if (quitting) return;
   appliance = configuredAppliance();
   handleAssets();
   annotations = new AnnotationDelivery(
@@ -1645,6 +1653,7 @@ async function start() {
     },
   }, moveTo && expectedFleet ? { url: new URL(moveTo).href, fleetId: expectedFleet } : undefined);
   await views.present();
+  if (quitting) return;
   if (moveTo && !expectedFleet) views.setError("A deliberate fleet move requires the expected fleet ID");
   const remoteCloses = new Set(Object.values(store.state.receipts).flatMap(({ nativeClose }) => {
     const target = nativeClose && resolve(store.state, nativeClose.target);
@@ -1694,6 +1703,8 @@ async function start() {
 
 if (app.requestSingleInstanceLock()) {
   void start().catch((error: unknown) => {
+    // The quit has taken the window from under the startup.
+    if (quitting) return;
     console.error(error);
     app.exit(1);
   });
