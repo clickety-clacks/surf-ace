@@ -43,7 +43,11 @@ request before replay. It retains the original target and ID.
 
 Capture gives the exact entry, presentation revision and geometry. A
 pending capture saves to the original path when status obtains the complete
-PNG. Add `--include-drawings` when the image should include the pane's ink.
+PNG. A capture always ends: it is saved, or it fails with the reason, such as
+a page that has shown nothing after 30 seconds or a compositor that does not
+answer. A show that failed because its page had not arrived changes to
+`displayed` if the page arrives later, so check its `status` again.
+Add `--include-drawings` when the image should include the pane's ink.
 Inspect an error's `code`, `message` and available `details` or `stage`.
 
 ## Read annotations
@@ -80,7 +84,9 @@ independent reader.
 - On a supported appliance, use `native list ADDRESS` then
   `native launch ADDRESS --app APP --confirm`. Check the application and
   intended pane before launch. Use `native status ADDRESS` and capture to
-  observe the applied host and presentation.
+  observe the applied host and presentation. Closing or replacing the pane
+  of a native program fails while the compositor does not answer. The pane
+  stays and nothing is lost track of, so repeat the request later.
 - To intentionally change fleets, use a fresh `--state-root` or
   `fleet switch --to URL --expect-fleet FLEET_ID` with a destination you
   have confirmed. A failed address or a competing fleet does not change
