@@ -35,8 +35,8 @@ const scrollbarWidth = () => innerWidth - document.documentElement.clientWidth;
 
 function fit(width) {
   for (const item of pages) {
-    const scale = Math.min(2, Math.max(1, width - 2 * gutter) / item.page.getViewport({ scale: 1 }).width);
-    item.viewport = item.page.getViewport({ scale });
+    const scale = Math.min(2, Math.max(1, width - 2 * gutter) / item.size.getViewport({ scale: 1 }).width);
+    item.viewport = item.size.getViewport({ scale });
     item.width = Math.ceil(item.viewport.width * pixels);
     item.height = Math.ceil(item.viewport.height * pixels);
     item.box.style.width = item.width / pixels + "px";
@@ -69,8 +69,8 @@ function drawNear() {
 }
 
 function draw(item) {
+  if (!item.page) return item.drawing = Promise.resolve();
   item.task?.cancel();
-  item.error = undefined;
   const canvas = document.createElement("canvas");
   canvas.width = item.width;
   canvas.height = item.height;
@@ -84,19 +84,13 @@ function draw(item) {
     item.box.replaceChildren(canvas);
   }, (error) => {
     if (item.task !== task) return;
-    item.error = error;
     item.box.textContent = String(error);
   });
 }
 
-// PDF.js errors are not plain Errors and lose their message on the way to the app.
-const plain = (error) => new Error(error.message);
-
 async function drawVisible() {
   const drawings = visible().map(({ drawing }) => drawing);
   await Promise.all(drawings);
-  const failed = visible().find(({ error }) => error);
-  if (failed) throw plain(failed.error);
   return drawings;
 }
 
@@ -126,11 +120,16 @@ try {
     cMapPacked: true,
     wasmUrl: resource("/wasm/"),
   }).promise;
-  const loaded = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1)));
+  const loaded = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1).catch((error) => ({ error }))));
+  const readable = loaded.find(({ error }) => !error);
+  if (loaded.length && !readable) throw loaded[0].error;
   pages = loaded.map((page) => {
     const box = document.createElement("div");
     box.className = "page";
-    return { page, box };
+    if (!page.error) return { page, size: page, box };
+    // An unreadable page shows its error, in a box the size of a readable page.
+    box.textContent = String(page.error);
+    return { size: readable, box };
   });
   sheet.removeAttribute("role");
   sheet.replaceChildren(...pages.map(({ box }) => box));
@@ -142,5 +141,6 @@ try {
   window.pdfResult.resolve();
 } catch (error) {
   sheet.textContent = String(error);
-  window.pdfResult.reject(plain(error));
+  // PDF.js errors are not plain Errors and lose their message on the way to the app.
+  window.pdfResult.reject(new Error(error.message));
 }
