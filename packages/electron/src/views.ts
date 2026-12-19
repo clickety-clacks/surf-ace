@@ -974,7 +974,8 @@ export class Views {
       frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
       presentationRevision: image.presentationRevision, viewport: image.viewport,
       openedAt: at, updatedAt: at, strokes: [],
-      image: image.bytes.toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
+      // The composed picture also holds the pane's controls and pointer. Draw on the page alone.
+      image: (image.page?.toPNG() ?? image.bytes).toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
     };
     const initialStrokes = pane.drawings?.[draft.entryId]?.frame.strokes ?? [];
     this.drawings.set(id, {
@@ -1152,7 +1153,7 @@ export class Views {
 
   async capture(paneRef: string, entryId: string | null, includeDrawings = false, reservation = this.reserveCapture(paneRef, entryId)): Promise<{
     bytes: Buffer; width: number; height: number; viewport: Viewport; presentationRevision: number; composition?: Composition;
-    browserView?: BrowserView;
+    browserView?: BrowserView; page?: NativeImage;
   }> {
     const frame = this.frameForRef(reservation.windowRef);
     const pane = frame?.panes.get(paneRef);
@@ -1229,6 +1230,7 @@ export class Views {
       };
       if (this.appliance.configured) {
         if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
+        let page: NativeImage | undefined;
         if (!(pane.entry && "targetId" in pane.entry)) {
           if (!pdf) {
             while (pane.rendererFrame?.revision !== presentationRevision) {
@@ -1239,7 +1241,10 @@ export class Views {
           }
           const pixels = pdfImage ?? await pane.view.webContents.capturePage(undefined, { stayAwake: true });
           requireReservedPresentation();
-          if (!pixels.isEmpty()) this.observeRendererPixels(frame, pane, pixels);
+          if (!pixels.isEmpty()) {
+            this.observeRendererPixels(frame, pane, pixels);
+            page = pixels;
+          }
           await this.present();
           requireReservedPresentation();
         }
@@ -1252,7 +1257,7 @@ export class Views {
         const bytes = await withSavedInk(Buffer.from(png));
         const browserView = this.captureBrowserView(frame, pane, composedViewport, false);
         return {
-          bytes, width, height, presentationRevision,
+          bytes, width, height, presentationRevision, page,
           viewport: composedViewport,
           composition: { outputId, logicalRect, pixelRect, rotation, scale },
           ...(browserView ? { browserView } : {}),
