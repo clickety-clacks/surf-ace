@@ -86,10 +86,12 @@ pub struct Fleet {
     pub url: String,
 }
 
-pub struct State(PathBuf);
+/// The state directory, and whether `--state-root` selected it.
+pub struct State(PathBuf, bool);
 
 impl State {
     pub fn open(root: Option<PathBuf>) -> io::Result<Self> {
+        let selected = root.is_some();
         let root = root
             .or_else(|| dirs::data_local_dir().map(|root| root.join("surf-ace")))
             .ok_or_else(|| {
@@ -99,7 +101,22 @@ impl State {
         for name in ["requests", "consumers", "annotation-images"] {
             fs::create_dir_all(root.join(name))?;
         }
-        Ok(Self(root))
+        Ok(Self(root, selected))
+    }
+
+    /// The `--state-root` words, quoted for a shell, that select this directory
+    /// in another command. Empty for the default directory.
+    pub fn option(&self) -> String {
+        if !self.1 {
+            return String::new();
+        }
+        let path = self.0.to_string_lossy();
+        let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+        if path.chars().all(plain) {
+            format!("--state-root {path} ")
+        } else {
+            format!("--state-root '{}' ", path.replace('\'', r"'\''"))
+        }
     }
 
     // Changes to the selected fleet and initial controller identity are

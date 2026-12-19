@@ -29,7 +29,8 @@ Read the returned `state`. `pending` means the action is still in progress.
 `committed` confirms the saved edit, `loaded` confirms the viewer loaded the
 entry, and `displayed` confirms presentation was observed. An `unknown`
 operation may have committed. Use its `requestId` with `status` before
-taking another action. Run `surf-ace requests` to find saved request IDs
+taking another action. A command whose connection goes silent ends this way
+after 75 seconds instead of waiting. Run `surf-ace requests` to find saved request IDs
 if the caller stopped before printing a result. Match the original pane
 and saved input before checking status. A close reports `input.scope`
 (`pane` or `window`), the affected pane IDs and generations, and the
@@ -62,7 +63,10 @@ Watch establishes a durable consumer. Resume uses its acknowledged position
 and replaces its lease. Both stream newline-delimited JSON. Keep the emitted
 `cursor`, its command-ready `cursorText`, and the original source key when processing an event. Save your work
 before acknowledging its exact cursor. Receiving a record does not
-acknowledge it. If an acknowledgement loses its reply, resume the same
+acknowledge it. Both commands reconnect by themselves after a lost
+connection, including one that only went silent. They then print an
+`annotation.watching` record with a new lease, and again every drawing you
+have not acknowledged. If an acknowledgement loses its reply, resume the same
 consumer and check `ackCursor` before sending another acknowledgement.
 A reported history gap has its own `gapId`; use
 `annotations ack --consumer-id NAME --gap-id ID` only after accounting for

@@ -74,11 +74,13 @@ fn finish_receipt(connection: &mut Connection, request: &Request, result: Value)
     Ok(result)
 }
 
-fn as_request_error(request: &Request, error: Value) -> Value {
+fn as_request_error(state: &State, request: &Request, error: Value) -> Value {
     match error["code"].as_str() {
         Some("service_unavailable" | "protocol_error" | "transfer_interrupted") => json!({
             "v":1,"type":"result","state":"unknown","controllerId":request.controller_id,
-            "requestId":request.id,"message":error["message"],
+            "requestId":request.id,"message":format!(
+                "{}. The outcome is unknown. Check it with: surf-ace {}status {}",
+                error["message"].as_str().unwrap_or("The connection was lost"), state.option(), request.id),
         }),
         _ => {
             let mut error = error;
@@ -256,7 +258,7 @@ fn dispatch(
         let result = receipt(connection, request, &exchange)?;
         finalize_browser_result(state, request, result)
     })();
-    outcome.map_err(|error| as_request_error(request, error))
+    outcome.map_err(|error| as_request_error(state, request, error))
 }
 
 fn observe(
