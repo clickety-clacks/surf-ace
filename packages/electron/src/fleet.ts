@@ -260,7 +260,7 @@ export class Fleet {
     const known = discovered.filter(({ fleetId }) => fleetId && fleetId === fleet);
     const candidates = this.move ? [this.move.url] :
       [this.hint, binding?.url ?? this.store.state.selectedUrl, ...known.map(({ url }) => url), ...discovered.map(({ url }) => url)];
-    const url = candidates.map((candidate) => {
+    const urls = candidates.map((candidate) => {
       if (!candidate) return undefined;
       try {
         const normalized = new URL(candidate);
@@ -268,7 +268,8 @@ export class Fleet {
       } catch {
         console.error("Invalid runtime service URL");
       }
-    }).find((candidate): candidate is string => !!candidate && !this.tried.has(candidate));
+    });
+    const url = urls.find((candidate): candidate is string => !!candidate && !this.tried.has(candidate));
     if (!url) {
       if (!this.move) this.browse();
       if (!candidates.some(Boolean)) {
@@ -281,6 +282,10 @@ export class Fleet {
     }
 
     this.tried.add(url);
+    // A service can advertise many addresses that this computer cannot reach.
+    // Return to the hint and the last successful location after each of them.
+    const saved = urls.slice(0, 2);
+    if (!saved.includes(url)) for (const location of saved) if (location) this.tried.delete(location);
     this.hooks.status("Connecting to fleet");
     this.dial(url, Boolean(fleet || this.move));
   }
