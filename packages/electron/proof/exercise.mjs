@@ -116,6 +116,7 @@ productExercise: try {
   if (xdotool) electronArgs.push("--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0");
   electronArgs.push(`--user-data-dir=${profile}`);
   let partitioned = false;
+  let silent = false;
   let dropAssignment;
   let rejectFrame;
   proxyHTTP = createServer();
@@ -131,6 +132,7 @@ productExercise: try {
     upstream.once("close", () => client.terminate());
     const queued = [];
     client.on("message", (data, binary) => {
+      if (silent) return;
       if (!binary && rejectFrame) {
         const message = JSON.parse(data.toString());
         if (message.type === "annotation.append" && message.record.kind === "frame_commit") {
@@ -148,7 +150,11 @@ productExercise: try {
       for (const [data, binary] of queued) upstream.send(data, { binary });
       queued.length = 0;
     });
+    upstream.on("ping", (data) => {
+      if (!silent && client.readyState === WS.OPEN) client.ping(data);
+    });
     upstream.on("message", (data, binary) => {
+      if (silent) return;
       if (!binary && dropAssignment && dropAssignment(JSON.parse(data.toString()))) {
         client.terminate();
       } else if (client.readyState === WS.OPEN) {
@@ -240,7 +246,17 @@ productExercise: try {
     assert.deepEqual([done.width, done.height], [evidence.width, evidence.height]);
     return done;
   };
-  await screenshot("website.png", ["206c9e"]);
+  const joined = await screenshot("website.png", ["206c9e"]);
+
+  const loadsBeforeSilence = siteLoads;
+  const [lost] = desktopSockets;
+  silent = true;
+  await once(lost, "close");
+  silent = false;
+  await until(() => call("list"), (value) => value.windows?.[0]?.online);
+  assert.equal((await screenshot("after-silent-network.png", ["206c9e"])).entryId, joined.entryId);
+  assert.equal(siteLoads, loadsBeforeSilence);
+  console.log("The display left a connection on which nothing arrived any more and rejoined by itself, with its page still loaded.");
 
   if (xdotool) {
     const x = (...args) => exec(xdotool, args);
