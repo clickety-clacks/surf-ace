@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { BrowserWindow, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, WebContentsView } from "electron";
+import { BrowserWindow, ImageView, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, View, WebContentsView } from "electron";
 import { current, panes, windowViewId, type CaptureReservation, type Entry, type PresentingSession, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
@@ -30,6 +30,7 @@ const origin = "surf-view://app";
 const spacing = 4;
 // Gap between a floating overlay and the pane edge it is anchored to.
 const overlayInset = 8;
+const minimizedControlsInset = 22;
 const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
 // Only time tells a slow page from one that never finishes. Thirty seconds is the wait
@@ -114,21 +115,23 @@ type PaneView = {
   scaleRevision: number;
   rendererFrame?: RendererFrame & { revision: number };
 };
-type OverlayPart = "identity" | "controls";
+// The pane controls: a transparent page sized to what it shows, so the rest of
+// the pane stays content and stays interactive.
 type Overlay = {
   view: WebContentsView;
   ready: Promise<void>;
-  size: { width: number; height: number };
+  size: { width: number; height: number; minimized: boolean };
   sent?: string;
   latest?: string;
   queue: Promise<void>;
   bounds?: Rectangle;
 };
+// The window and pane label: a picture laid out by the window's own page.
+type Label = { view: ImageView; size: { width: number; height: number }; image?: string; bounds?: Rectangle };
+type LabelPicture = { ref: string; width: number; height: number; scale: number; image: string };
 // Floating, chrome-free pane overlays (DESIGN.md 15.1, 15.3, 15.7): the
-// bottom-right identity mark and the bottom-center control pills. Each is its
-// own transparent view sized to its content so the rest of the pane stays
-// content and stays interactive.
-type PaneOverlays = Record<OverlayPart, Overlay>;
+// bottom-right identity mark and the bottom-center control pills.
+type PaneOverlays = { label: Label; controls: Overlay; minimized: boolean };
 type Frame = {
   id: string;
   ref: string;
@@ -142,6 +145,8 @@ type Frame = {
   popOut?: string;
   panes: Map<string, PaneView>;
   overlays: Map<string, PaneOverlays>;
+  labels: View;
+  labelled: number;
   ready: Promise<void>;
 };
 type ViewEvent = {
@@ -247,22 +252,23 @@ export class Views {
         return false;
       }
     });
-    ipcMain.on("surf-ace-overlay-size", (event, size: { width: number; height: number }) => {
+    ipcMain.on("surf-ace-overlay-size", (event, { width, height, minimized }: Overlay["size"]) => {
       const found = this.overlayFor(event.sender);
       if (!found) return;
-      const width = Math.ceil(size.width), height = Math.ceil(size.height);
-      if (found.overlay.size.width === width && found.overlay.size.height === height) return;
-      found.overlay.size = { width, height };
+      found.overlays.controls.size = { width: Math.ceil(width), height: Math.ceil(height), minimized };
       this.redraw();
     });
-    ipcMain.on("surf-ace-overlay-action", (event, action: "back" | "forward" | "draw" | "popOut") => {
+    ipcMain.on("surf-ace-overlay-action", (event, action: "back" | "forward" | "draw" | "popOut" | "restore") => {
       const found = this.overlayFor(event.sender);
       if (!found) return;
-      const { frame, id } = found;
+      const { frame, id, overlays } = found;
       const pane = [...frame.panes.values()].find((candidate) => candidate.id === id);
       const local = this.localWindow(frame.id);
       if (!pane || !local) return;
-      if (action === "popOut") {
+      if (action === "restore") {
+        overlays.minimized = false;
+        this.redraw();
+      } else if (action === "popOut") {
         frame.popOut = frame.popOut === pane.ref ? undefined : pane.ref;
         this.redraw();
       } else if (action === "draw") {
@@ -272,12 +278,13 @@ export class Views {
         if (matching) void this.local({ action, windowRef: local.ref, paneRef: matching.ref }).catch((error) => this.setError(String(error)));
       }
     });
-    ipcMain.on("surf-ace-guest-state", (event, observation: Pick<PaneView, "selection" | "scrollOffset">) => {
+    ipcMain.on("surf-ace-guest-state", (event, observation: Pick<PaneView, "selection" | "scrollOffset"> & { used: boolean }) => {
       for (const frame of this.frames.values()) {
         const pane = [...frame.panes.values()].find(({ view }) => view.webContents === event.sender);
         if (!pane) continue;
         pane.selection = observation.selection;
         pane.scrollOffset = observation.scrollOffset;
+        if (observation.used) this.minimizeControls(frame, pane);
         break;
       }
     });
@@ -324,6 +331,15 @@ export class Views {
     void this.present().catch((error) => console.error("Desktop presentation:", String(error)));
   }
 
+  // Using a pane's content puts its controls out of the way, except while they
+  // are needed to finish a drawing or to restore the pane.
+  private minimizeControls(frame: Frame, pane: PaneView) {
+    const overlays = frame.overlays.get(pane.id);
+    if (!overlays || overlays.minimized || this.drawings.has(pane.id) || frame.popOut === pane.ref) return;
+    overlays.minimized = true;
+    this.redraw();
+  }
+
   private localWindow(id: string) {
     return this.state().windows.find((window) => windowViewId(window) === id);
   }
@@ -349,8 +365,12 @@ export class Views {
     window.setMenuBarVisibility(false);
     const frame: Frame = {
       id, ref: local.ref, incarnation: randomUUID(), window, presentationRevision: 1, geometryKey: "",
-      panes: new Map(), overlays: new Map(), changed: Promise.withResolvers<void>(), closed: Promise.withResolvers<void>(), ready: Promise.resolve(),
+      panes: new Map(), overlays: new Map(), labels: new View(), labelled: 0, changed: Promise.withResolvers<void>(), closed: Promise.withResolvers<void>(), ready: Promise.resolve(),
     };
+    // Its labels are drawn outside its empty bounds, where Chromium paints them but finds
+    // nothing to point at. The mouse goes to whatever is beneath a label.
+    frame.labels.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    window.contentView.addChildView(frame.labels);
     if (this.appliance.configured) {
       window.setTitle(`Surf Ace · ${frame.incarnation}`);
       window.on("page-title-updated", (event) => event.preventDefault());
@@ -509,22 +529,20 @@ export class Views {
         const delivery = saved && deliveryState(state.annotations, saved.eventId)?.phase;
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
+        const minimized = !!frame.overlays.get(pane.id)?.minimized && !draft && frame.popOut !== ref;
         this.placeOverlays(frame, pane.id, rect, visible, {
-          identity: {
-            title,
-            windowLabel: windowName?.windowLabel, paneLabel: label, fontSize: Math.min(rect.width, rect.height) / 4,
-            connection: this.connection(), notice: [this.error || (this.connection() === "ok" ? "" : this.status), pane.message]
-              .filter(Boolean).join(" · "),
-          },
-          controls: {
-            title, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
-            annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
-            provenance: entry?.provenance?.controllerId ?? "",
-            back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
-            forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
-          },
+          title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
+          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
+          provenance: entry?.provenance?.controllerId ?? "",
+          back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
+          forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
         });
-        return { ref: pane.id, rect, hidden, drawing: draft?.frame.frameId };
+        const identity = {
+          windowLabel: windowName?.windowLabel, paneLabel: label, fontSize: Math.min(rect.width, rect.height) / 4,
+          connection: this.connection(), notice: [this.error || (this.connection() === "ok" ? "" : this.status), pane.message]
+            .filter(Boolean).join(" · "),
+        };
+        return { ref: pane.id, rect, hidden, drawing: draft?.frame.frameId, label: identity };
       });
       for (const [id, overlays] of frame.overlays) {
         if (chrome.some(({ ref }) => ref === id)) continue;
@@ -543,10 +561,24 @@ export class Views {
       if (update !== this.updateNumber || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
       try {
         const render = frame.window.webContents.executeJavaScript(
-          `renderChrome(${JSON.stringify({ windowRef: frame.id, panes: chrome, dividers: chromeDividers })})`,
-        );
-        await Promise.race([render, frame.closed.promise]);
-        if (this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
+          `renderChrome(${JSON.stringify({ windowRef: frame.id, panes: chrome, dividers: chromeDividers, inset: overlayInset })})`,
+        ) as Promise<LabelPicture[]>;
+        const labels = await Promise.race([render, frame.closed.promise]);
+        if (!labels || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
+        if (update > frame.labelled) {
+          frame.labelled = update;
+          for (const { ref, width, height, scale, image } of labels) {
+            const label = frame.overlays.get(ref)?.label;
+            const rect = chrome.find((pane) => pane.ref === ref)?.rect;
+            if (!label || !rect) continue;
+            if (label.image !== image) {
+              label.image = image;
+              label.view.setImage(nativeImage.createFromBuffer(Buffer.from(image, "base64"), { scaleFactor: scale }));
+            }
+            label.size = { width, height };
+            if (update === this.updateNumber) this.placeLabel(label, rect, label.view.getVisible());
+          }
+        }
       } catch (error) {
         if (this.frames.get(frame.id) === frame && !frame.window.isDestroyed()) throw error;
         return;
@@ -589,33 +621,37 @@ export class Views {
   }
 
   private createOverlays(frame: Frame, id: string): PaneOverlays {
-    const create = (part: OverlayPart): Overlay => {
-      const view = new WebContentsView({ webPreferences: {
-        backgroundThrottling: false, preload: join(__dirname, "viewer", "preload.cjs"),
-      } });
-      view.setBackgroundColor("#00000000");
-      view.setVisible(false);
-      frame.window.contentView.addChildView(view);
-      const overlay: Overlay = { view, size: { width: 0, height: 0 }, queue: Promise.resolve(), ready: Promise.resolve() };
-      const load = () => {
-        overlay.sent = undefined;
-        overlay.ready = view.webContents.loadURL(`${origin}/overlay.html?part=${part}&pane=${encodeURIComponent(id)}`).catch(() => undefined);
-        this.sendOverlay(overlay);
-      };
-      view.webContents.on("render-process-gone", () => {
-        if (!this.quitting && !view.webContents.isDestroyed()) load();
-      });
-      load();
-      return overlay;
+    const label: Label = { view: new ImageView(), size: { width: 0, height: 0 } };
+    frame.labels.addChildView(label.view);
+    // An animated change gives the view a layer of its own, which is what draws it above the pages.
+    label.view.setBounds({ x: 0, y: 0, width: 0, height: 0 }, { animate: { duration: 0 } });
+    const view = new WebContentsView({ webPreferences: {
+      backgroundThrottling: false, preload: join(__dirname, "viewer", "preload.cjs"),
+    } });
+    view.setBackgroundColor("#00000000");
+    view.setVisible(false);
+    frame.window.contentView.addChildView(view);
+    const controls: Overlay = {
+      view, size: { width: 0, height: 0, minimized: false }, queue: Promise.resolve(), ready: Promise.resolve(),
     };
-    return { identity: create("identity"), controls: create("controls") };
+    const load = () => {
+      controls.sent = undefined;
+      controls.ready = view.webContents.loadURL(`${origin}/overlay.html?part=controls&pane=${encodeURIComponent(id)}`).catch(() => undefined);
+      this.sendOverlay(controls);
+    };
+    view.webContents.on("render-process-gone", () => {
+      if (!this.quitting && !view.webContents.isDestroyed()) load();
+    });
+    load();
+    return { label, controls, minimized: false };
   }
 
-  private closeOverlays(frame: Frame, overlays: PaneOverlays) {
-    for (const { view } of Object.values(overlays)) {
-      if (!frame.window.isDestroyed()) frame.window.contentView.removeChildView(view);
-      if (!view.webContents.isDestroyed()) view.webContents.close();
+  private closeOverlays(frame: Frame, { label, controls: { view } }: PaneOverlays) {
+    if (!frame.window.isDestroyed()) {
+      frame.labels.removeChildView(label.view);
+      frame.window.contentView.removeChildView(view);
     }
+    if (!view.webContents.isDestroyed()) view.webContents.close();
   }
 
   private sendOverlay(overlay: Overlay) {
@@ -627,32 +663,39 @@ export class Views {
     }).catch(() => undefined);
   }
 
-  private placeOverlays(frame: Frame, id: string, rect: Rectangle, visible: boolean, state: Record<OverlayPart, object>) {
+  private placeOverlays(frame: Frame, id: string, rect: Rectangle, visible: boolean, state: object) {
     let overlays = frame.overlays.get(id);
     if (!overlays) {
       overlays = this.createOverlays(frame, id);
       frame.overlays.set(id, overlays);
     }
-    const right = rect.x + rect.width - overlayInset;
-    const bottom = rect.y + rect.height - overlayInset;
-    for (const part of ["identity", "controls"] as const) {
-      const overlay = overlays[part];
-      overlay.latest = JSON.stringify(state[part]);
-      this.sendOverlay(overlay);
-      const width = Math.min(overlay.size.width, Math.max(0, rect.width - 2 * overlayInset));
-      const height = Math.min(overlay.size.height, Math.max(0, rect.height - 2 * overlayInset));
-      const shown = visible && width > 0 && height > 0;
-      const x = part === "identity" ? right - width : Math.round(rect.x + (rect.width - width) / 2);
-      overlay.bounds = shown ? { x, y: bottom - height, width, height } : undefined;
-      // Keep the view laid out while hidden so it can measure its content.
-      overlay.view.setBounds(overlay.bounds ?? { x: rect.x, y: rect.y, width: 0, height: 0 });
-      overlay.view.setVisible(shown);
-    }
+    const { label, controls } = overlays;
+    this.placeLabel(label, rect, visible);
+    controls.latest = JSON.stringify(state);
+    this.sendOverlay(controls);
+    const { size } = controls;
+    const inset = size.minimized ? minimizedControlsInset : overlayInset;
+    const width = Math.min(size.width, Math.max(0, rect.width - 2 * inset));
+    const height = Math.min(size.height, Math.max(0, rect.height - 2 * inset));
+    const shown = visible && width > 0 && height > 0;
+    const x = size.minimized ? rect.x + inset : Math.round(rect.x + (rect.width - width) / 2);
+    controls.bounds = shown ? { x, y: rect.y + rect.height - inset - height, width, height } : undefined;
+    // Keep the view laid out while hidden so it can measure its content.
+    controls.view.setBounds(controls.bounds ?? { x: rect.x, y: rect.y, width: 0, height: 0 });
+    controls.view.setVisible(shown);
+  }
+
+  private placeLabel(label: Label, rect: Rectangle, visible: boolean) {
+    const { width, height } = label.size;
+    const bounds = { x: rect.x + rect.width - overlayInset - width, y: rect.y + rect.height - overlayInset - height, width, height };
+    label.bounds = visible && width > 0 && height > 0 ? bounds : undefined;
+    label.view.setBounds(bounds);
+    label.view.setVisible(visible);
   }
 
   // Pane content views are created over time; floating overlays always stay above them.
   private raiseOverlays(frame: Frame) {
-    const overlays = [...frame.overlays.values()].flatMap(({ identity, controls }) => [identity.view, controls.view]);
+    const overlays = [frame.labels, ...[...frame.overlays.values()].map(({ controls }) => controls.view)];
     const children = frame.window.contentView.children;
     const tail = children.slice(children.length - overlays.length);
     if (tail.length === overlays.length && overlays.every((view) => tail.includes(view))) return;
@@ -662,9 +705,7 @@ export class Views {
   private overlayFor(sender: WebContents) {
     for (const frame of this.frames.values()) {
       for (const [id, overlays] of frame.overlays) {
-        for (const part of ["identity", "controls"] as const) {
-          if (overlays[part].view.webContents === sender) return { frame, id, overlay: overlays[part] };
-        }
+        if (overlays.controls.view.webContents === sender) return { frame, id, overlays };
       }
     }
   }
@@ -683,10 +724,12 @@ export class Views {
     const chromeHitRects = [
       ...chromeLeaves.flatMap(({ ref }) => {
         const overlays = frame.overlays.get(frame.panes.get(ref)?.id ?? "");
-        return overlays ? [overlays.identity.bounds, overlays.controls.bounds]
-          .filter((rect): rect is Rectangle => !!rect).map((rect) => ({ paneRef: ref, rect })) : [];
+        return [
+          ...(overlays?.label.bounds ? [{ paneRef: ref, rect: overlays.label.bounds, takesMouse: false }] : []),
+          ...(overlays?.controls.bounds ? [{ paneRef: ref, rect: overlays.controls.bounds, takesMouse: true }] : []),
+        ];
       }),
-      ...(frame.popOut ? [] : dividers.map(({ paneRef, rect }) => ({ paneRef, rect }))),
+      ...(frame.popOut ? [] : dividers.map(({ paneRef, rect }) => ({ paneRef, rect, takesMouse: true }))),
     ];
     const key = JSON.stringify([revision, leaves.map(({ ref }) => eligible(ref)?.frameId), chromeHitRects]);
     if (frame.projectedKey === key) return;
@@ -1005,6 +1048,8 @@ export class Views {
       image: (image.page?.toPNG() ?? image.bytes).toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
     };
     const initialStrokes = pane.drawings?.[draft.entryId]?.frame.strokes ?? [];
+    const overlays = frame.overlays.get(id);
+    if (overlays) overlays.minimized = false;
     this.drawings.set(id, {
       windowId: frame.id, frame: draft, composition: image.composition, initialStrokes,
       pending: [], lastFlush: 0, lastStroke: at, closing: false,

@@ -1,0 +1,14 @@
+/* The window and pane label (DESIGN.md 15.1, 15.7): the outlined window letter,
+   then the plain pane number, with any notice above them. */
+@font-face { font-family: Rajdhani; src: url("/fonts/Rajdhani-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: Rajdhani; src: url("/fonts/Rajdhani-Bold.ttf"); font-weight: 700; }
+.label { --ok: #22c55e; --warn: #f59e0b; --destructive: #ef4444; position: absolute; width: max-content; font: 16px Rajdhani, sans-serif;
+  display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; user-select: none; }
+.label [hidden] { display: none; }
+.notice { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700;
+  color: #e9eef6; background: rgba(21, 29, 40, .88); border-radius: 6px; padding: 2px 8px; }
+.mark { white-space: nowrap; line-height: 1; }
+.window { display: inline-block; vertical-align: baseline; overflow: hidden; box-sizing: border-box; text-align: center;
+  font-weight: 400; text-transform: uppercase; border-style: solid; color: var(--state); border-color: var(--state); opacity: .35; }
+.pane-number { font-weight: 700; letter-spacing: -0.04em; color: rgba(128, 128, 128, .3); }
+.pending { font-weight: 700; color: #9aa3ad; }

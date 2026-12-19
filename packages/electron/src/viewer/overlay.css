@@ -1,21 +1,10 @@
-/* Floating pane overlays (DESIGN.md 15.1, 15.3, 15.7). The page background is
-   transparent; only the identity mark and the control pills are drawn. */
-@font-face { font-family: Rajdhani; src: url("/fonts/Rajdhani-Regular.ttf"); font-weight: 400; }
+/* The floating pane controls (DESIGN.md 15.3). The page background is
+   transparent; only the controls are drawn. */
 @font-face { font-family: Rajdhani; src: url("/fonts/Rajdhani-Bold.ttf"); font-weight: 700; }
-:root { --ok: #22c55e; --warn: #f59e0b; --destructive: #ef4444; --neutral: #808080; background: transparent; }
+:root { background: transparent; }
 html, body { margin: 0; overflow: hidden; background: transparent; font-family: Rajdhani, sans-serif; user-select: none; }
 #root { position: absolute; right: 0; bottom: 0; width: max-content; }
 [hidden] { display: none !important; }
-
-/* Identity mark: outlined window letter, then the plain pane number. */
-.identity { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; pointer-events: none; }
-.notice { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 700;
-  color: #e9eef6; background: rgba(21, 29, 40, .88); border-radius: 6px; padding: 2px 8px; }
-.mark { white-space: nowrap; line-height: 1; }
-.window { display: inline-block; vertical-align: baseline; overflow: hidden; box-sizing: border-box; text-align: center;
-  font-weight: 400; text-transform: uppercase; border-style: solid; color: var(--state); border-color: var(--state); opacity: .35; }
-.pane-number { font-weight: 700; letter-spacing: -0.04em; color: rgba(128, 128, 128, .3); }
-.pending { font-weight: 700; color: #9aa3ad; }
 
 /* Bottom-center control pills. */
 .controls { display: flex; gap: 8px; align-items: flex-end; }
@@ -25,3 +14,9 @@ button { box-sizing: border-box; min-width: 44px; height: 44px; border: 0; borde
 button:hover { background: rgba(255, 255, 255, .14); }
 button[aria-pressed="true"] { background: rgba(138, 216, 197, .3); }
 svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The button that brings minimized controls back. */
+.dock { position: relative; padding: 0; color: #eef4ff; }
+.dock:hover { background: transparent; }
+.dock::before { content: ""; position: absolute; inset: 5px; border: 1px solid rgba(119, 154, 215, .42); border-radius: 999px; background: rgba(8, 17, 31, .84); }
+.dock svg { position: relative; width: 16px; height: 16px; }
