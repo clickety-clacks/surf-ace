@@ -1,6 +1,6 @@
 ---
 name: surf-ace
-description: Control Surf Ace displays through the standalone surf-ace CLI. Use for Surf Ace panes, windows, content, captures and annotations.
+description: Control Surf Ace displays through the standalone surf-ace CLI. Use for Surf Ace panes, windows, content, captures and annotations, and for any request to put, show, open or serve something in a pane given by number or label, such as "put example.com in pane 1 and the dashboard in 8", even if Surf Ace is not named. Pane labels are the ones shown on the displays, such as 8, a1 or aa100. Look them up with surf-ace list.
 ---
 
 # Surf Ace

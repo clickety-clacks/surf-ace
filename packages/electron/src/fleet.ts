@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { Bonjour, type Service } from "bonjour-service";
@@ -53,6 +54,15 @@ export type Command = Envelope & {
 };
 export type MediaLane = Pick<Transfers, "accept" | "offer">;
 
+// The service pings every open socket every 30 s, so a live connection receives
+// bytes at least that often. A network that drops packets closes nothing; only
+// this silence reveals it. Allow two missed pings and half an interval of delay.
+const silenceCheck = 5_000;
+const silentChecksWhenOpen = 75_000 / silenceCheck;
+// Nothing answers a lost connection attempt, and TCP repeats its first packet
+// ever less often, so start a new attempt after the packets sent at 0, 1, 3 and 7 s.
+const silentChecksWhenConnecting = 10_000 / silenceCheck;
+
 class Connection {
   readonly socket: WebSocket;
   readonly transfers: Transfers;
@@ -70,12 +80,36 @@ class Connection {
     this.socket = new WebSocket(url, { maxPayload: 0, perMessageDeflate: false });
     this.transfers = new Transfers(staging, (data) => this.send(data));
     this.socket.on("message", (packet, binary) => this.receive(packet, binary, onCommand));
+    this.watchSilence();
     this.socket.on("close", () => {
       this.lifetime.abort();
       this.transfers.close();
       for (const exchange of this.pending.values()) exchange.reject(new Error("Fleet disconnected"));
       this.pending.clear();
     });
+  }
+
+  // Counting checks instead of elapsed time keeps a healthy connection after the
+  // computer slept or the main thread was busy: either delay counts as one check,
+  // and bytes that arrived meanwhile are read before the next. Counting bytes
+  // keeps a slow transfer whose current message is still incomplete.
+  private watchSilence() {
+    let stream: Socket | undefined;
+    let seen = 0;
+    let silent = 0;
+    this.socket.once("upgrade", ({ socket }) => {
+      stream = socket;
+      silent = 0;
+    });
+    const check = setInterval(() => {
+      const received = stream?.bytesRead ?? 0;
+      silent = received === seen ? silent + 1 : 0;
+      seen = received;
+      if (silent < (stream ? silentChecksWhenOpen : silentChecksWhenConnecting)) return;
+      console.error(stream ? "Fleet connection: nothing received for 75 seconds" : "Fleet connection: no answer for 10 seconds");
+      this.socket.terminate();
+    }, silenceCheck);
+    this.socket.once("close", () => clearInterval(check));
   }
 
   private receive(packet: RawData, binary: boolean, onCommand: (message: Command, media: MediaLane) => Promise<object>) {
@@ -226,7 +260,7 @@ export class Fleet {
     const known = discovered.filter(({ fleetId }) => fleetId && fleetId === fleet);
     const candidates = this.move ? [this.move.url] :
       [this.hint, binding?.url ?? this.store.state.selectedUrl, ...known.map(({ url }) => url), ...discovered.map(({ url }) => url)];
-    const url = candidates.map((candidate) => {
+    const urls = candidates.map((candidate) => {
       if (!candidate) return undefined;
       try {
         const normalized = new URL(candidate);
@@ -234,7 +268,8 @@ export class Fleet {
       } catch {
         console.error("Invalid runtime service URL");
       }
-    }).find((candidate): candidate is string => !!candidate && !this.tried.has(candidate));
+    });
+    const url = urls.find((candidate): candidate is string => !!candidate && !this.tried.has(candidate));
     if (!url) {
       if (!this.move) this.browse();
       if (!candidates.some(Boolean)) {
@@ -247,6 +282,10 @@ export class Fleet {
     }
 
     this.tried.add(url);
+    // A service can advertise many addresses that this computer cannot reach.
+    // Return to the hint and the last successful location after each of them.
+    const saved = urls.slice(0, 2);
+    if (!saved.includes(url)) for (const location of saved) if (location) this.tried.delete(location);
     this.hooks.status("Connecting to fleet");
     this.dial(url, Boolean(fleet || this.move));
   }
