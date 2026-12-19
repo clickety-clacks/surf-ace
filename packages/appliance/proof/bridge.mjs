@@ -1,6 +1,5 @@
 import { strict as assert } from "node:assert";
 import { registerHooks } from "node:module";
-import { createHash } from "node:crypto";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,11 +31,7 @@ async function fixtureCheckpoint(name) {
   }
 }
 
-function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut, content = viewport) {
-  const width = content.width * 2;
-  const height = content.height * 2;
-  const bgra = Buffer.alloc(width * height * 4, Buffer.from([...color, 0xff]));
-  const pixelSha256 = createHash("sha256").update(bgra).digest("hex");
+function snapshot(windowRef, windowIncarnation, entryId, poppedOut, content = viewport) {
   return {
     windowRef, windowIncarnation, windowTitle: title(windowIncarnation), revision: 1,
     materialization: {
@@ -48,7 +43,7 @@ function snapshot(windowRef, windowIncarnation, entryId, color, poppedOut, conte
     },
     panes: [{
       paneRef: "8", entryId, viewport: content,
-      rendererFrame: { frameId: entryId + "-frame", pixelSha256, width, height, revision: 1 },
+      rendererFrame: { frameId: entryId + "-frame" },
     }],
     selected: poppedOut ? { paneId: 8, paneLineageId: "8", content, overlay: content } : null,
     overlays: [],
@@ -83,9 +78,9 @@ async function capture(bridge, windowRef, entryId, file, revision = 1, nativeTok
 const alive = setInterval(() => {}, 1000);
 process.on("SIGTERM", () => { clearInterval(alive); first.dispose(); replacement.dispose(); });
 
-const a = snapshot("window-a", "fixture-incarnation-a", "fixture-entry-a", [0x90, 0x3c, 0x18], true,
+const a = snapshot("window-a", "fixture-incarnation-a", "fixture-entry-a", true,
   { x: 0, y: 0, width: 640, height: 400 });
-const b = snapshot("window-b", "fixture-incarnation-b", "fixture-entry-b", [0x63, 0xa5, 0x28], true);
+const b = snapshot("window-b", "fixture-incarnation-b", "fixture-entry-b", true);
 await first.applyPresentation(a);
 await observe(first, state => state.phase === "applied");
 const original = await capture(first, a.windowRef, a.panes[0].entryId, "route-a.png");

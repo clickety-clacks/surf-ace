@@ -248,7 +248,7 @@ export class ProductAppliance {
     const capture = await window.bridge.capture(input);
     if (!capture.ok) throw new ApplianceCaptureError(capture.code, capture.message);
     const { geometry } = capture;
-    if (this.windows.get(input.windowRef) !== window || window.snapshot !== projection) {
+    if (this.windows.get(input.windowRef) !== window || window.snapshot.revision !== projection.revision) {
       throw new ApplianceCaptureError("superseded", "The appliance presentation changed during capture");
     }
     const png = nativeImage.createFromBuffer(capture.png);
