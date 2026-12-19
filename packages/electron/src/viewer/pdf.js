@@ -23,9 +23,10 @@ function layout(width, nextPixels) {
   // Pages taller than the pane bring a scrollbar, which takes some of the width.
   if (scrollbarWidth() > bar) fit(width - scrollbarWidth());
   // Keep the same place in the same page across a resize.
-  if (before?.height && before.top < 0) {
+  if (before?.height) {
     const after = anchor.box.getBoundingClientRect();
-    scrollBy(0, after.top - before.top * after.height / before.height);
+    const top = before.top < 0 ? before.top * after.height / before.height : before.top;
+    scrollBy(0, after.top - top);
   }
   drawNear();
 }
