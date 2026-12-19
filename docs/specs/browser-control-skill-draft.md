@@ -33,11 +33,10 @@ saved view; run `snapshot` (or `capture`) to look again before acting.
 
 For canvas, WebGL, maps, or other non-DOM surfaces, take a `capture` first and
 act with viewport-point coordinates (`X,Y` in `click` or `scroll --at X,Y`).
-For an ordinary capture, convert PNG pixel `(px, py)` to viewport points as
-`(px / viewport.scale, py / viewport.scale)`. When a capture includes
-`composition` (Linux appliance compositor), subtract `pixelRect.x` and
-`pixelRect.y`, undo `rotation` about the pixel rectangle, and divide by
-`composition.scale`.
+Convert PNG pixel `(px, py)` to viewport points as
+`(px / viewport.scale, py / viewport.scale)`. The image is always upright.
+When a capture includes `composition` (Linux appliance compositor), its
+`pixelRect` and `rotation` describe the display output, not the image.
 
 `back` and `forward` drive the page's own session history, whereas
 `history ADDRESS back|forward` moves between Surf Ace's committed pane entries.
