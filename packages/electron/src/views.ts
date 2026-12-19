@@ -448,7 +448,8 @@ export class Views {
         return [entry?.entryId, pane.scale, native];
       });
       // Overlay sizes move the overlay rectangles that renderer frames mask.
-      const overlaySizes = [...frame.overlays].map(([id, { identity, controls }]) => [id, identity.size, controls.size]);
+      // Only the appliance composes overlays into a pane's picture.
+      const overlaySizes = this.appliance.configured && [...frame.overlays].map(([id, { identity, controls }]) => [id, identity.size, controls.size]);
       const geometryKey = JSON.stringify([leaves, frame.popOut, local.topologyRevision, displayScale, this.visible(frame), presented, overlaySizes]);
       if (geometryKey !== frame.geometryKey) {
         frame.geometryKey = geometryKey;
