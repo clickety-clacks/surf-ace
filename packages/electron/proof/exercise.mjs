@@ -74,11 +74,14 @@ async function until(operation, matches) {
 
 function testPdf() {
   const page = "0.71 0.31 0.12 rg 0 0 612 792 re f\n1 1 1 rg BT /F1 42 Tf 72 650 Td (A readable Surf Ace PDF) Tj ET";
+  const second = "0.12 0.5 0.31 rg 0 0 612 792 re f\n1 1 1 rg BT /F1 42 Tf 72 650 Td (The second page) Tj ET";
   const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
     `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${second.length} >>\nstream\n${second}\nendstream`,
   ];
   let data = "%PDF-1.4\n";
   const offsets = objects.map((object, index) => {
@@ -242,7 +245,7 @@ productExercise: try {
   if (xdotool) {
     const x = (...args) => exec(xdotool, args);
     const id = (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
-    await x("mousemove", "--window", id, "70", "172", "click", "1", "type", "real terminal input");
+    await x("mousemove", "--window", id, "70", "84", "click", "1", "type", "real terminal input");
     await until(() => typed, (value) => value === "real terminal input");
     await x("windowsize", id, "820", "605");
     await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=820"));
@@ -257,7 +260,7 @@ productExercise: try {
     await until(() => call("list"), (value) => value.windows?.[0]?.panes.length === 1);
     assert.equal((await screenshot("sibling-closed.png", ["206c9e"])).width, resized.width);
     assert.equal(siteLoads, navigations);
-    await x("mousemove", "--window", id, "70", "172", "click", "1", "key", "End", "type", " persists");
+    await x("mousemove", "--window", id, "70", "84", "click", "1", "key", "End", "type", " persists");
     await until(() => typed, (value) => value === "real terminal input persists");
   }
 
@@ -575,6 +578,18 @@ productExercise: try {
         console.log("Done waited for a held local stroke write, then the live delta preceded the frame with the same stroke ID after that write failed.");
         break productExercise;
       }
+
+      const viewer = await debugTarget(({ url }) => url.includes("/pdf.html"));
+      const scrolled = async (expression) => {
+        const { result } = await command(viewer.socket, "Runtime.evaluate", { expression, returnByValue: true });
+        await until(() => call("read", label), ({ viewport }) => Math.abs(viewport.scrollOffset.y - result.value) < 1);
+      };
+      await scrolled("scrollTo(0, document.documentElement.scrollHeight); scrollY");
+      await screenshot("second-pdf-page.png", ["1f804f"]);
+      await scrolled("scrollTo(0, 0); scrollY");
+      await screenshot("first-pdf-page-again.png", ["b54f1f"]);
+      viewer.socket.close();
+      console.log("Scrolling a PDF reached its second page and returned to the first, with matching captures.");
 
       const split = await call("split", label, "--direction", "horizontal");
       assert.equal(split.state, "pending");

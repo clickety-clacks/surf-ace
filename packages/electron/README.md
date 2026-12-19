@@ -33,7 +33,7 @@ Pane content fills the whole pane; there is no header or address bar. Each
 pane shows its window letter and pane number at the bottom right, and its
 controls float at the bottom center: Back and Forward when that history
 exists, the drawing control, and Expand or Restore when the window is split.
-Drag a divider to resize.
+Drag a divider to resize. A PDF is one vertical scroll of its pages.
 Draw freezes the pane viewport and Done commits its frame, strokes and outbox.
 The annotation indicates local save separately from journal delivery.
 

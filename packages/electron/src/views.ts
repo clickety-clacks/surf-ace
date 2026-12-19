@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { crc32, deflateSync } from "node:zlib";
 import { BrowserWindow, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, WebContentsView } from "electron";
 import { current, panes, windowViewId, type CaptureReservation, type Entry, type PresentingSession, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
@@ -33,29 +34,64 @@ const overlayInset = 8;
 const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
 
-type PdfMarker = { value: number; columns: number; rows: number; cellPixels: number };
+// Pixels the PDF viewer expects in the pane: x, y pairs and their sRGB colors.
+type PdfPixels = { width: number; height: number; points: number[]; colors: number[] };
+type PdfPaint = {
+  key: string;
+  requested: boolean;
+  observing: boolean;
+  failed: boolean;
+  image?: NativeImage;
+  next: PromiseWithResolvers<void>;
+  closed: PromiseWithResolvers<void>;
+};
 
-function makePdfMarker(value: number, width: number, height: number, scale: number): PdfMarker {
-  const pixelsWide = Math.round(width * scale);
-  const pixelsHigh = Math.round(height * scale);
-  const columns = Math.min(8, pixelsWide);
-  const rows = Math.min(Math.ceil(16 / columns), pixelsHigh);
-  const cellPixels = Math.min(Math.ceil(3 * scale), Math.floor(pixelsWide / columns), Math.floor(pixelsHigh / rows));
-  return { value, columns, rows, cellPixels };
+function pngChunk(type: string, data: Buffer) {
+  const chunk = Buffer.alloc(data.length + 12);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, "latin1");
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, data.length + 8)), data.length + 8);
+  return chunk;
 }
 
-function hasPdfPage(image: NativeImage, marker: PdfMarker, scaleFactor: number) {
+// Captured pixels are in the display's color space. Electron exposes that
+// space only as the profile chunk of an encoded image.
+function colorProfile(image: NativeImage) {
+  const png = image.crop({ x: 0, y: 0, width: 1, height: 1 }).toPNG();
+  for (let offset = 8; offset + 8 <= png.length;) {
+    const end = offset + png.readUInt32BE(offset) + 12;
+    if (["iCCP", "cICP"].includes(png.toString("latin1", offset + 4, offset + 8))) return png.subarray(offset, end);
+    offset = end;
+  }
+}
+
+async function showsPdfPixels(contents: WebContents, image: NativeImage, expected: PdfPixels, scaleFactor: number) {
   const { width, height } = image.getSize(scaleFactor);
   const pixels = image.toBitmap({ scaleFactor });
-  if (pixels.length !== width * height * 4 || width < marker.columns * marker.cellPixels || height < marker.rows * marker.cellPixels) return false;
-  for (let index = 0; index < marker.columns * marker.rows; index++) {
-    const x = Math.floor((index % marker.columns + 0.5) * marker.cellPixels);
-    const y = Math.floor((Math.floor(index / marker.columns) + 0.5) * marker.cellPixels);
-    const offset = (y * width + x) * 4;
-    const target = marker.value & (1 << index) ? 255 : 0;
-    if (pixels[offset] !== target || pixels[offset + 1] !== target || pixels[offset + 2] !== target) return false;
+  if (pixels.length !== width * height * 4 || width < expected.width || height !== expected.height) return false;
+  const count = expected.points.length / 2;
+  const row = Buffer.alloc(1 + count * 3);
+  for (let index = 0; index < count; index++) {
+    const offset = (expected.points[index * 2 + 1] * width + expected.points[index * 2]) * 4;
+    row[1 + index * 3] = pixels[offset + 2];
+    row[2 + index * 3] = pixels[offset + 1];
+    row[3 + index * 3] = pixels[offset];
   }
-  return true;
+  const profile = colorProfile(image);
+  let colors: ArrayLike<number> = row.subarray(1);
+  if (profile) {
+    const header = Buffer.from([0, 0, 0, 0, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    header.writeUInt32BE(count, 0);
+    const png = Buffer.concat([
+      Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), pngChunk("IHDR", header), profile,
+      pngChunk("IDAT", deflateSync(row)), pngChunk("IEND", Buffer.alloc(0)),
+    ]);
+    colors = await contents.executeJavaScript(`window.pdfColors("${png.toString("base64")}")`) as number[];
+  }
+  // A display that cannot show all of sRGB clips saturated colors.
+  const tolerance = profile ? 64 : 8;
+  return expected.colors.every((color, index) => Math.abs(color - colors[index]) <= tolerance);
 }
 
 type Leaf = { ref: string; rect: Rectangle };
@@ -104,8 +140,7 @@ type PaneView = {
   phase: "loading" | "loaded" | "displayed" | "failed";
   message?: string;
   observing: boolean;
-  pdfPaint?: { key: string; marker: PdfMarker; ready: Promise<void>; finish: () => void; image?: NativeImage; requested: boolean };
-  pdfMarker: number;
+  pdfPaint?: PdfPaint;
   selection: string;
   scrollOffset: { x: number; y: number };
   scale: number;
@@ -742,7 +777,6 @@ export class Views {
     const pane: PaneView = {
       id, ref, view, epoch: 0, documentId: this.nextDocumentId(), unresponsive: false,
       ready: Promise.resolve(), phase: "loading", observing: false, selection: "", scrollOffset: { x: 0, y: 0 },
-      pdfMarker: 0,
       scale: 1, scaleRevision: 0,
     };
     frame.panes.set(ref, pane);
@@ -778,7 +812,7 @@ export class Views {
   }
 
   private invalidatePdf(pane: PaneView) {
-    pane.pdfPaint?.finish();
+    pane.pdfPaint?.closed.resolve();
     pane.pdfPaint = undefined;
   }
 
@@ -790,41 +824,65 @@ export class Views {
     if (pane.pdfPaint?.key !== key) {
       this.invalidatePdf(pane);
       pane.rendererFrame = undefined;
-      const { promise: ready, resolve: finish } = Promise.withResolvers<void>();
-      pane.pdfPaint = { key, marker: makePdfMarker(++pane.pdfMarker, width, height, scale), ready, finish, requested: false };
+      pane.pdfPaint = { key, requested: false, observing: false, failed: false, next: Promise.withResolvers(), closed: Promise.withResolvers() };
     }
     const paint = pane.pdfPaint;
-    if (pane.phase === "loading" || paint.requested) return;
+    if (pane.phase === "loading") return;
+    const needsApplianceFrame = this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision;
+    if (paint.observing || (paint.requested && !needsApplianceFrame)) return;
     paint.requested = true;
-    const requested = { marker: paint.marker, width: width / zoom, pixels: scale * zoom, markSize: paint.marker.cellPixels / (zoom * scale) };
-    const contents = pane.view.webContents;
-    void contents.executeJavaScript(`window.presentPDF(${JSON.stringify(requested)})`).then(async () => {
-      if (pane.pdfPaint !== paint || paint.image || !pane.view.getVisible() || !this.visible(frame)) return;
-      try {
-        const image = await contents.capturePage(undefined, { stayAwake: true });
-        if (pane.pdfPaint === paint && this.acceptPdfFrame(frame, pane, image)) {
-          this.markDisplayed(frame, pane);
-        }
-      } catch {
-        // The frame subscription still owns readiness if readback is unavailable.
+    this.observePdf(frame, pane, paint);
+  }
+
+  private observePdf(frame: Frame, pane: PaneView, paint: PdfPaint) {
+    paint.observing = true;
+    void this.pdfImage(frame, pane, paint).then((image) => {
+      paint.observing = false;
+      if (!image || pane.pdfPaint !== paint) return;
+      if (this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision) {
+        this.observeRendererPixels(frame, pane, image);
+        this.redraw();
       }
-    }).catch((error) => {
-      if (pane.pdfPaint !== paint) return;
-      pane.message = String(error);
-      paint.finish();
+      this.markDisplayed(frame, pane);
     });
   }
 
-  private acceptPdfFrame(frame: Frame, pane: PaneView, image: NativeImage) {
-    const paint = pane.pdfPaint;
-    if (!paint?.requested || image.isEmpty() || !pane.view.getVisible() || !this.visible(frame)) return false;
+  // Returns a frame whose pixels are the pages the viewer has drawn at its
+  // current scroll position, or nothing once this paint is superseded or fails.
+  private async pdfImage(frame: Frame, pane: PaneView, paint: PdfPaint): Promise<NativeImage | undefined> {
+    const contents = pane.view.webContents;
+    const current = () => pane.pdfPaint === paint && !paint.failed && pane.view.getVisible() && this.visible(frame);
+    const closed = paint.closed.promise.then(() => undefined);
+    const { width, scale } = this.viewport(frame, pane);
+    const zoom = contents.getZoomFactor();
+    try {
+      await Promise.race([contents.executeJavaScript(`window.presentPDF(${JSON.stringify({ width: width / zoom, pixels: scale * zoom })})`), closed]);
+      if (!current()) return;
+      while (current()) {
+        // The frame subscription says when to look again. Its own frames can be
+        // offset after a resize, so they stand in only if readback is unavailable.
+        const next = paint.next.promise;
+        const captured = await Promise.race([contents.capturePage(undefined, { stayAwake: true }).catch(() => undefined), closed]);
+        const image = captured && !captured.isEmpty() ? captured : paint.image;
+        const expected: PdfPixels | undefined = await Promise.race([contents.executeJavaScript("window.pdfPaint()"), closed]);
+        if (!current()) return;
+        if (image && expected && this.fillsPane(frame, pane, image) &&
+            await Promise.race([showsPdfPixels(contents, image, expected, scale), closed]) && current()) return image;
+        await Promise.race([next, closed]);
+      }
+    } catch (error) {
+      if (pane.pdfPaint !== paint) return;
+      pane.message = String(error);
+      paint.failed = true;
+      paint.closed.resolve();
+    }
+  }
+
+  private fillsPane(frame: Frame, pane: PaneView, image: NativeImage) {
+    if (image.isEmpty()) return false;
     const viewport = this.viewport(frame, pane);
     const { width, height } = image.getSize(viewport.scale);
-    if (width !== Math.round(viewport.width * viewport.scale) || height !== Math.round(viewport.height * viewport.scale) ||
-      !hasPdfPage(image, paint.marker, viewport.scale)) return false;
-    paint.image = image;
-    paint.finish();
-    return true;
+    return width === Math.round(viewport.width * viewport.scale) && height === Math.round(viewport.height * viewport.scale);
   }
 
   private scalePane(pane: PaneView) {
@@ -899,16 +957,19 @@ export class Views {
       const scale = screen.getDisplayMatching(frame.window.getBounds()).scaleFactor;
       if (width !== Math.round(viewport.width * scale) || height !== Math.round(viewport.height * scale)) return;
       if (entry?.kind === "pdf") {
-        if (!this.acceptPdfFrame(frame, pane, image)) return;
+        const paint = pane.pdfPaint;
+        if (!paint) return;
+        paint.image = image;
+        paint.next.resolve();
+        paint.next = Promise.withResolvers();
+        return;
       }
       if (this.appliance.configured && pane.rendererFrame?.revision !== frame.presentationRevision) {
         this.observeRendererPixels(frame, pane, image);
         this.redraw();
       }
-      if (entry?.kind !== "pdf") {
-        view.webContents.endFrameSubscription();
-        pane.observing = false;
-      }
+      view.webContents.endFrameSubscription();
+      pane.observing = false;
       this.markDisplayed(frame, pane);
     };
     view.webContents.beginFrameSubscription(false, recordFrame);
@@ -1201,11 +1262,12 @@ export class Views {
       const viewport = reservation.viewport;
       const livePdf = pane.entry?.kind === "pdf";
       const pdf = livePdf ? pane.pdfPaint : undefined;
+      let pdfImage: NativeImage | undefined;
       if (livePdf) {
         if (!pdf) throw new Error("The PDF page has no visible presentation");
-        await pdf.ready;
+        pdfImage = await this.pdfImage(frame, pane, pdf);
         requireReservedPresentation();
-        if (!pdf.image || pane.pdfPaint !== pdf || !this.visible(frame)) {
+        if (!pdfImage || pane.pdfPaint !== pdf || !this.visible(frame)) {
           throw new Error(pane.message ?? "The PDF page was not presented in the requested viewport");
         }
       }
@@ -1219,7 +1281,7 @@ export class Views {
               if (!this.visible(frame) || !pane.view.getVisible()) throw new Error("The pane has no visible viewport");
             }
           }
-          const pixels = pdf?.image ?? await pane.view.webContents.capturePage(undefined, { stayAwake: true });
+          const pixels = pdfImage ?? await pane.view.webContents.capturePage(undefined, { stayAwake: true });
           requireReservedPresentation();
           if (!pixels.isEmpty()) this.observeRendererPixels(frame, pane, pixels);
           await this.present();
@@ -1240,8 +1302,8 @@ export class Views {
         };
       }
       let image: NativeImage;
-      if (pdf?.image) {
-        image = pdf.image;
+      if (pdfImage) {
+        image = pdfImage;
       } else {
         image = await pane.view.webContents.capturePage(undefined, { stayAwake: true }).catch((error: Error) => {
           throw new Error("Chromium could not copy the pane frame: " + error.message);
