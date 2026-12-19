@@ -4,16 +4,16 @@ const resource = (path) => new URL(path, location.href).href;
 const docId = new URL(location.href).searchParams.get("id");
 const sheet = document.querySelector("#document");
 const gutter = 12;
-// CSS pixels at the right edge that a scrollbar may cover.
-let scrollbarCover = 16;
 let pages = [];
 let geometry;
+let height = innerHeight;
 let pixels = devicePixelRatio;
 
 // The pages form one vertical scroll. Only those near the viewport keep a canvas.
-function layout(width, nextPixels) {
+function layout(width, nextHeight, nextPixels) {
+  height = nextHeight;
   const next = `${width}/${nextPixels}`;
-  if (geometry === next) return;
+  if (geometry === next) return drawNear();
   geometry = next;
   pixels = nextPixels;
   const anchor = pages.find(({ box }) => box.getBoundingClientRect().bottom > 0);
@@ -47,20 +47,22 @@ function fit(width) {
   }
 }
 
-const visible = (height = innerHeight * pixels) => pages.filter(({ box }) => {
+// The requested height can arrive before the page itself is resized.
+const viewHeight = () => Math.max(innerHeight, height);
+
+const visible = () => pages.filter(({ box }) => {
   const { top, bottom } = box.getBoundingClientRect();
-  return bottom > 0 && top * pixels < height;
+  return bottom > 0 && top < viewHeight();
 });
 
 function drawNear() {
   for (const item of pages) {
     const { top, bottom } = item.box.getBoundingClientRect();
-    if (bottom > -innerHeight && top < 2 * innerHeight) {
+    if (bottom > -viewHeight() && top < 2 * viewHeight()) {
       if (!item.drawing) draw(item);
-    } else if (item.drawing || item.canvas) {
-      item.task?.cancel();
-      item.task = item.drawing = item.canvas = undefined;
-      item.drawn = false;
+    } else if (item.task) {
+      item.task.cancel();
+      item.task = item.drawing = undefined;
       item.box.replaceChildren();
     }
   }
@@ -68,7 +70,6 @@ function drawNear() {
 
 function draw(item) {
   item.task?.cancel();
-  item.drawn = false;
   item.error = undefined;
   const canvas = document.createElement("canvas");
   canvas.width = item.width;
@@ -80,8 +81,6 @@ function draw(item) {
   });
   item.drawing = task.promise.then(() => {
     if (item.task !== task) return;
-    item.canvas = canvas;
-    item.drawn = true;
     item.box.replaceChildren(canvas);
   }, (error) => {
     if (item.task !== task) return;
@@ -90,76 +89,27 @@ function draw(item) {
   });
 }
 
+// PDF.js errors are not plain Errors and lose their message on the way to the app.
+const plain = (error) => new Error(error.message);
+
 async function drawVisible() {
-  await Promise.all(visible().map(({ drawing }) => drawing));
+  const drawings = visible().map(({ drawing }) => drawing);
+  await Promise.all(drawings);
   const failed = visible().find(({ error }) => error);
-  if (failed) throw failed.error;
+  if (failed) throw plain(failed.error);
+  return drawings;
 }
 
-window.presentPDF = (requested) => {
-  scrollbarCover = requested.scrollbar;
-  layout(requested.width, requested.pixels);
-  return drawVisible();
-};
-
-// What the pane must be showing now: the darkest and lightest pixel in each
-// cell of the viewport, taken from the drawn pages. Undefined until all are drawn.
-// Takes the pane's and the captured frame's sizes in device pixels. They differ
-// when the pane's size is fractional, because Chromium then stretches the frame.
-window.pdfPaint = async (pane, frame) => {
-  // A frame already on screen can be ahead of this thread's scroll position.
-  await new Promise(requestAnimationFrame);
-  const shown = visible(pane.height);
-  const failed = shown.find(({ error }) => error);
-  if (failed) throw failed.error;
-  if (!shown.every(({ drawn }) => drawn)) return;
-  let view = new OffscreenCanvas(pane.width, pane.height).getContext("2d", { willReadFrequently: true });
-  view.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
-  view.fillRect(0, 0, pane.width, pane.height);
-  // Match the browser's snapping to whole device pixels, which rounds halves up.
-  const snap = (value) => Math.round(value * pixels + 0.001);
-  for (const { box, canvas } of shown) {
-    const { left, top, right, bottom } = box.getBoundingClientRect();
-    view.drawImage(canvas, snap(left), snap(top), snap(right) - snap(left), snap(bottom) - snap(top));
-  }
-  if (frame.width !== pane.width || frame.height !== pane.height) {
-    const stretched = new OffscreenCanvas(frame.width, frame.height).getContext("2d", { willReadFrequently: true });
-    stretched.imageSmoothingQuality = "high";
-    stretched.drawImage(view.canvas, 0, 0, frame.width, frame.height);
-    view = stretched;
-  }
-  const width = Math.max(1, Math.round(frame.width - scrollbarCover * pixels));
-  const height = frame.height;
-  const { data } = view.getImageData(0, 0, width, height);
-  const cell = Math.max(16, Math.ceil(Math.sqrt(width * height / 4096)));
-  const points = [];
-  const colors = [];
-  for (let top = 0; top < height; top += cell) {
-    for (let left = 0; left < width; left += cell) {
-      let darkest, lightest, low = Infinity, high = -1;
-      for (let y = top; y < Math.min(top + cell, height); y++) {
-        for (let x = left; x < Math.min(left + cell, width); x++) {
-          const offset = (y * width + x) * 4;
-          const light = data[offset] + data[offset + 1] + data[offset + 2];
-          if (light < low) { low = light; darkest = [x, y, offset]; }
-          if (light > high) { high = light; lightest = [x, y, offset]; }
-        }
-      }
-      for (const [x, y, offset] of [darkest, lightest]) {
-        points.push(x, y);
-        colors.push(data[offset], data[offset + 1], data[offset + 2]);
-      }
-    }
-  }
-  return { width, height, stretched: view.canvas.width !== pane.width || view.canvas.height !== pane.height, points, colors };
-};
-
-// Reads an image's pixels as sRGB, converting from its embedded color profile.
-window.pdfColors = async (png) => {
-  const image = await createImageBitmap(await (await fetch("data:image/png;base64," + png)).blob());
-  const view = new OffscreenCanvas(image.width, image.height).getContext("2d", { willReadFrequently: true });
-  view.drawImage(image, 0, 0);
-  return Array.from(view.getImageData(0, 0, image.width, image.height).data).filter((_, index) => index % 4 !== 3);
+// Resolves once every page visible at this size and scroll position is drawn
+// and the browser has had a chance to paint it.
+window.presentPDF = async (requested) => {
+  layout(requested.width, requested.height, requested.pixels);
+  let drawings;
+  do {
+    drawings = await drawVisible();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // Scrolling or resizing meanwhile can bring in other pages.
+  } while (!visible().every(({ drawing }) => drawing && drawings.includes(drawing)));
 };
 
 try {
@@ -184,7 +134,7 @@ try {
   });
   sheet.removeAttribute("role");
   sheet.replaceChildren(...pages.map(({ box }) => box));
-  layout(innerWidth, devicePixelRatio);
+  layout(innerWidth, innerHeight, devicePixelRatio);
   addEventListener("scroll", drawNear, { passive: true });
   // A taller pane can bring pages into view without a scroll or a new page size.
   addEventListener("resize", drawNear);
@@ -192,5 +142,5 @@ try {
   window.pdfResult.resolve();
 } catch (error) {
   sheet.textContent = String(error);
-  window.pdfResult.reject(error);
+  window.pdfResult.reject(plain(error));
 }
