@@ -780,7 +780,7 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
       }
       let view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
       if (!view) {
-        await views.present();
+        await views.presented();
         view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
       }
       if (!view) {
@@ -907,7 +907,7 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
 
     let view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
     if (!view) {
-      await views.present();
+      await views.presented();
       view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
     }
     if (!view) {
@@ -1424,8 +1424,8 @@ async function commitCommand(message: Command, key: string, signature: string, s
           receipt.includeDrawings = args.includeDrawings === true;
           receipt.entryId = current(pane)?.entryId ?? null;
           if (receipt.entryId !== args.entryId) throw new EditError("stale_content", "The requested entry is no longer current", contentFields(pane));
-          await views.present();
           try {
+            await views.presented();
             receipt.captureReservation = views.reserveCapture(pane.ref, receipt.entryId);
           } catch (error) {
             throw new EditError("capture_unavailable", String(error));
@@ -1459,7 +1459,7 @@ async function finishNative(key: string, intent: NativeIntent) {
   let observation: Fields;
   let failure: string | undefined;
   try {
-    await views.present();
+    await views.presented();
     const outcome = await bridge.setNativeTarget(intent);
     observation = { nativeHost: outcome.nativeHost, overlayRegions: outcome.overlayRegions };
     if (outcome.status === "failed") failure = outcome.message ?? "Native target could not launch";

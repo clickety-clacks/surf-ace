@@ -32,6 +32,25 @@ const spacing = 4;
 const overlayInset = 8;
 const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
+// Only time tells a slow page from one that never finishes. Thirty seconds is the wait
+// browser automation tools commonly allow a page.
+const pageLimitMs = 30_000;
+// A window draws its own frame in milliseconds, or never while the compositor is stopped.
+const windowLimitMs = 10_000;
+// Run in a page: settles once the page has painted content of its own.
+const firstPaint = `new Promise(resolve => {
+  if (performance.getEntriesByType('paint').length) return resolve();
+  const observer = new PerformanceObserver(() => { observer.disconnect(); resolve(); });
+  observer.observe({type:'paint',buffered:true});
+})`;
+
+function within<T>(work: Promise<T>, limitMs: number, message: string) {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), limitMs);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
 
 type PdfPaint = {
   key: string;
@@ -413,6 +432,11 @@ export class Views {
       if (painting === this.painting) return;
       painting = this.painting;
     }
+  }
+
+  /** present() for a request: the drawing goes on after the request has given up on it. */
+  presented() {
+    return within(this.present(), windowLimitMs, `The window has not been drawn in ${windowLimitMs / 1000} seconds`);
   }
 
   private async paint(update: number) {
@@ -863,19 +887,18 @@ export class Views {
       url = `${origin}/content.html?id=${encodeURIComponent(entry.entryId)}&kind=${entry.kind}`;
     }
     let stage: "load" | "paint" = "load";
-    pane.ready = (async () => {
-      await contents.loadURL(url);
-      if (entry?.kind === "pdf") {
-        stage = "paint";
-        await contents.executeJavaScript("window.pdfReady");
-      }
-      if (url.startsWith(origin + "/content.html")) await contents.executeJavaScript("window.fileReady");
-      if (pane.epoch !== epoch) return;
+    const viewer = url.startsWith(origin);
+    const ready = Promise.withResolvers<void>();
+    pane.ready = ready.promise;
+    const loaded = () => {
+      if (pane.epoch !== epoch || pane.phase === "loaded" || pane.phase === "displayed") return;
       pane.phase = "loaded";
+      pane.message = undefined;
       if (entry) this.observation({ paneRef: pane.ref, entryId: entry.entryId, phase: "loaded", presentationRevision: frame.presentationRevision });
       this.redraw();
-    })().catch((error) => {
-      if (pane.epoch !== epoch) return;
+    };
+    const failed = (error: unknown) => {
+      if (pane.epoch !== epoch || pane.phase === "loaded" || pane.phase === "displayed") return;
       pane.phase = "failed";
       this.invalidatePdf(pane);
       pane.message = error instanceof Error ? error.message : String(error);
@@ -884,6 +907,37 @@ export class Views {
         presentationRevision: frame.presentationRevision, message: pane.message,
       });
       this.redraw();
+    };
+    // A page can show its content and still wait for something that never arrives. Once it is
+    // overdue, a page that has painted counts as loaded. One that has shown nothing fails, and
+    // still recovers if it paints or finishes later.
+    let painted = false;
+    let overdue = false;
+    const watchPaint = () => {
+      painted = false;
+      void contents.mainFrame.executeJavaScript(firstPaint).then(() => {
+        painted = true;
+        if (overdue) loaded();
+      }).catch(() => {});
+    };
+    if (!viewer) contents.on("did-navigate", watchPaint);
+    const timer = setTimeout(() => {
+      overdue = true;
+      if (painted) loaded();
+      else failed(new Error(`The page has shown nothing after ${pageLimitMs / 1000} seconds and is still loading`));
+      ready.resolve();
+    }, pageLimitMs);
+    void (async () => {
+      await contents.loadURL(url);
+      if (entry?.kind === "pdf") {
+        stage = "paint";
+        await contents.executeJavaScript("window.pdfReady");
+      }
+      if (url.startsWith(origin + "/content.html")) await contents.executeJavaScript("window.fileReady");
+    })().then(loaded, failed).finally(() => {
+      clearTimeout(timer);
+      contents.off("did-navigate", watchPaint);
+      ready.resolve();
     });
   }
 
@@ -914,11 +968,8 @@ export class Views {
     if (entry?.kind !== "pdf") {
       // A static document may have painted before Chromium installs the
       // subscription. Read its actual pixels after the browser's paint event.
-      void view.webContents.executeJavaScript(`new Promise(resolve => {
-        if (performance.getEntriesByType('paint').length) return resolve();
-        const observer = new PerformanceObserver(() => { observer.disconnect(); resolve(); });
-        observer.observe({type:'paint',buffered:true});
-      })`).then(async () => {
+      // Asked of the frame, because WebContents would hold the script until loading stops.
+      void view.webContents.mainFrame.executeJavaScript(firstPaint).then(async () => {
         if (pane.observing && pane.epoch === epoch && this.visible(frame) && view.getVisible()) {
           recordFrame(await view.webContents.capturePage(undefined, { stayAwake: true }));
         }
@@ -1181,12 +1232,20 @@ export class Views {
       if (pane.phase === "failed") throw new Error(pane.message);
       const presentationRevision = frame.presentationRevision;
       const viewport = reservation.viewport;
+      // A page whose script is stuck never draws itself at a new size.
+      const picture = <T>(work: Promise<T>) => within(work, pageLimitMs,
+        `The page is not responding: it has not drawn itself at its current size in ${pageLimitMs / 1000} seconds`);
+      if (this.appliance.configured) {
+        if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
+        await this.appliance.bridge.accepted(frame.ref);
+        requireReservedPresentation();
+      }
       const livePdf = pane.entry?.kind === "pdf";
       const pdf = livePdf ? pane.pdfPaint : undefined;
       let pdfImage: NativeImage | undefined;
       if (livePdf) {
         if (!pdf) throw new Error("The PDF page has no visible presentation");
-        pdfImage = await this.pdfImage(frame, pane, pdf);
+        pdfImage = await picture(this.pdfImage(frame, pane, pdf));
         requireReservedPresentation();
         if (!pdfImage || pane.pdfPaint !== pdf || !this.visible(frame)) {
           throw new Error(pane.message ?? "The PDF page was not presented in the requested viewport");
@@ -1204,24 +1263,23 @@ export class Views {
         requireReservedPresentation();
         return Buffer.from(encoded, "base64");
       };
-      if (this.appliance.configured) {
-        if (!this.appliance.bridge) throw new Error("Appliance capture is unavailable");
+      if (this.appliance.bridge) {
         let page: NativeImage | undefined;
         if (!(pane.entry && "targetId" in pane.entry)) {
-          if (!pdf) {
+          const pixels = pdfImage ?? await picture((async () => {
             while (pane.rendererFrame?.revision !== presentationRevision) {
               await frame.changed.promise;
               requireReservedPresentation();
               if (!this.visible(frame) || !pane.view.getVisible()) throw new Error("The pane has no visible viewport");
             }
-          }
-          const pixels = pdfImage ?? await pane.view.webContents.capturePage(undefined, { stayAwake: true });
+            return pane.view.webContents.capturePage(undefined, { stayAwake: true });
+          })());
           requireReservedPresentation();
           if (this.fillsPane(frame, pane, pixels)) {
             this.recordRendererFrame(frame, pane);
             page = pixels;
           }
-          await this.present();
+          await this.presented();
           requireReservedPresentation();
         }
         const result = await this.appliance.bridge.capture({ windowRef: frame.ref, paneRef, entryId, presentationRevision });
@@ -1243,9 +1301,9 @@ export class Views {
       if (pdfImage) {
         image = pdfImage;
       } else {
-        image = await pane.view.webContents.capturePage(undefined, { stayAwake: true }).catch((error: Error) => {
+        image = await picture(pane.view.webContents.capturePage(undefined, { stayAwake: true }).catch((error: Error) => {
           throw new Error("Chromium could not copy the pane frame: " + error.message);
-        });
+        }));
       }
       requireReservedPresentation();
       if (image.isEmpty()) throw new Error("Chromium returned an empty frame");

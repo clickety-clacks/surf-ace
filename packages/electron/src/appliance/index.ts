@@ -104,6 +104,8 @@ type Status = {
 
 const STATUS_INTERVAL_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 10_000;
+// The compositor answers in milliseconds, or in a second or two when it encodes a large picture.
+const COMPOSITOR_LIMIT_MS = 10_000;
 
 class CompositorConnectionError extends Error {
   constructor(message: string, cause?: unknown) {
@@ -126,7 +128,10 @@ function send(socketPath: string, request: object, signal: AbortSignal): Promise
     const socket = addAbortSignal(signal, createConnection({ path: socketPath }));
     socket.setEncoding("utf8");
     let buffer = "";
-    socket.once("error", (error) => reject(new CompositorConnectionError(error.message, error)));
+    // A stopped compositor still accepts the connection.
+    socket.setTimeout(COMPOSITOR_LIMIT_MS, () => socket.destroy(
+      new Error(`no reply in ${COMPOSITOR_LIMIT_MS / 1000} seconds`)));
+    socket.once("error", (error) => reject(new CompositorConnectionError("The compositor is not answering: " + error.message, error)));
     socket.once("close", () => reject(new CompositorConnectionError("compositor closed before sending a reply")));
     socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (chunk: string) => {
@@ -247,11 +252,27 @@ export class ApplianceBridge {
     return undefined;
   }
 
+  /** Asks the compositor now whether it shows this window, so a capture never trusts an old answer. */
+  async accepted(): Promise<void> {
+    const deadline = performance.now() + COMPOSITOR_LIMIT_MS;
+    for (;;) {
+      const { phase, message } = await this.serial(() => this.reconcile());
+      if (phase === "applied") return;
+      if (phase === "unavailable") throw new Error(message);
+      if (performance.now() >= deadline) {
+        throw new Error("The compositor is not showing this window" + (message ? `: ${message}` : ""));
+      }
+      await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
+    }
+  }
+
   async capture(input: CaptureInput): Promise<ApplianceCapture> {
+    const deadline = performance.now() + COMPOSITOR_LIMIT_MS;
     try {
       for (;;) {
         const capture = await this.serial(() => this.captureFrame(input));
         if (capture) return capture;
+        if (performance.now() >= deadline) throw new Error("The compositor has not drawn this pane");
         await pause(STATUS_INTERVAL_MS, undefined, { signal: this.lifetime.signal });
       }
     } catch (error) {
@@ -271,7 +292,7 @@ export class ApplianceBridge {
     }
     const applied = this.applied;
     if (applied?.snapshot !== snapshot) {
-      if (this.observation.phase === "failed") {
+      if (this.observation.phase === "failed" || this.observation.phase === "unavailable") {
         return { ok: false, code: "capture_unavailable", message: this.observation.message ?? "appliance presentation failed" };
       }
       return undefined;

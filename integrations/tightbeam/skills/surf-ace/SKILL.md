@@ -43,7 +43,11 @@ request before replay. It retains the original target and ID.
 
 Capture gives the exact entry, presentation revision and geometry. A
 pending capture saves to the original path when status obtains the complete
-PNG. Add `--include-drawings` when the image should include the pane's ink.
+PNG. A capture always ends: it is saved, or it fails with the reason, such as
+a page that has shown nothing after 30 seconds or a compositor that does not
+answer. A show that failed because its page had not arrived changes to
+`displayed` if the page arrives later, so check its `status` again.
+Add `--include-drawings` when the image should include the pane's ink.
 Inspect an error's `code`, `message` and available `details` or `stage`.
 
 ## Read annotations

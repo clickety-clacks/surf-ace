@@ -238,6 +238,12 @@ export class ProductAppliance {
     return { status, nativeHost: reply.phase === "failed" ? "failed" : "pending", overlayRegions: "pending", message: reply.message };
   }
 
+  async accepted(windowRef: string) {
+    const window = this.windows.get(windowRef);
+    if (!window) throw new Error("Appliance presentation is unavailable");
+    await window.bridge.accepted();
+  }
+
   async capture(input: { windowRef: string; paneRef: string; entryId: string | null; presentationRevision: number }) {
     const window = this.windows.get(input.windowRef);
     if (!window) throw new Error("Appliance presentation is unavailable");

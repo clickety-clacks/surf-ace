@@ -41,6 +41,14 @@ For appliances, `SURF_ACE_COMPOSITOR_SOCKET` selects the local Unix socket.
 Configured appliance capture requires a matching applied compositor frame.
 Ordinary desktop capture uses Chromium.
 
+Every capture and every press of draw ends. A page that has painted and is
+still loading after 30 seconds counts as loaded. A page that has shown nothing
+by then is reported as failed, and recovers if it arrives later. A page that
+does not draw itself at its current size within 30 seconds fails the capture.
+A compositor that cannot be reached fails it at once. One that gives no reply,
+does not accept the window, or no longer draws it fails each step after
+10 seconds.
+
 ## Component exercise
 
 Build the real fleet service, the public CLI and Electron. Create a
