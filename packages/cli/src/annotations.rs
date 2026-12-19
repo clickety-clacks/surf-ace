@@ -164,7 +164,10 @@ pub fn run(
             } else {
                 json!({"type":"annotation.gap.ack","consumerId":input.consumer,"leaseId":lease,"gapId":input.gap})
             };
-            let reply = expect_type(connection.exchange(request)?, "annotation.acked")?;
+            let reply = connection.exchange(request).map_err(|error| {
+                unanswered(error, "The acknowledgement may have been recorded. Resume this consumer and check ackCursor before acknowledging again")
+            })?;
+            let reply = expect_type(reply, "annotation.acked")?;
             matching_consumer(&reply, input.consumer)?;
             if reply.get("gapId") != input.gap.map(Value::from).as_ref() {
                 return Err(protocol("Acknowledgement does not match the requested gap"));
@@ -182,13 +185,18 @@ pub fn run(
             } else {
                 cursor(expected, true)?
             };
-            let reply = expect_type(
-                connection.exchange(json!({
+            let reply = connection
+                .exchange(json!({
                     "type":"annotation.retire","consumerId":input.consumer,
                     "expectedAckCursor":expected,"discardUnacknowledged":true,
-                }))?,
-                "annotation.retired",
-            )?;
+                }))
+                .map_err(|error| {
+                    unanswered(
+                        error,
+                        "The consumer may have been retired. Repeat this command to make sure",
+                    )
+                })?;
+            let reply = expect_type(reply, "annotation.retired")?;
             matching_consumer(&reply, input.consumer)?;
             output(reply)?;
             Ok(None)
@@ -199,7 +207,10 @@ pub fn run(
             if let Some(value) = input.from {
                 request["fromCursor"] = cursor(value, false)?;
             }
-            let mut reply = expect_type(connection.exchange(request)?, "annotation.watching")?;
+            let reply = connection.exchange(request).map_err(|error| {
+                unanswered(error, "The consumer may have been opened. Use annotations resume, or watch again if it does not exist")
+            })?;
+            let mut reply = expect_type(reply, "annotation.watching")?;
             loop {
                 matching_consumer(&reply, input.consumer)?;
                 let lease = required_id(&reply, "leaseId")?.to_owned();
@@ -250,6 +261,16 @@ pub fn run(
             }
         }
     }
+}
+
+fn unanswered(mut error: Value, advice: &str) -> Value {
+    if interrupted(&error) {
+        let reason = error["message"]
+            .as_str()
+            .unwrap_or("The connection was lost");
+        error["message"] = json!(format!("{reason}. {advice}"));
+    }
+    error
 }
 
 fn interrupted(error: &Value) -> bool {

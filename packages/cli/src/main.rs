@@ -78,7 +78,9 @@ fn as_request_error(request: &Request, error: Value) -> Value {
     match error["code"].as_str() {
         Some("service_unavailable" | "protocol_error" | "transfer_interrupted") => json!({
             "v":1,"type":"result","state":"unknown","controllerId":request.controller_id,
-            "requestId":request.id,"message":error["message"],
+            "requestId":request.id,"message":format!(
+                "{}. The outcome is unknown. Check it with: surf-ace status {}",
+                error["message"].as_str().unwrap_or("The connection was lost"), request.id),
         }),
         _ => {
             let mut error = error;

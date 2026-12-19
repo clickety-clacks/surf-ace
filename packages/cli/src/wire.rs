@@ -8,14 +8,17 @@ use std::{
     env,
     fs::File,
     io::{self, BufReader, Read, Write},
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs},
     path::Path,
+    time::Duration,
 };
 use tungstenite::{
-    client::{connect_with_config, IntoClientRequest},
+    client::{uri_mode, IntoClientRequest},
+    client_tls_with_config,
+    error::UrlError,
     protocol::WebSocketConfig,
-    stream::MaybeTlsStream,
-    Message, WebSocket,
+    stream::{MaybeTlsStream, Mode},
+    HandshakeError, Message, WebSocket,
 };
 use uuid::Uuid;
 
@@ -101,13 +104,164 @@ fn decimal_field(message: &Value, field: &str) -> Result<u64> {
     )
 }
 
+// The service pings every open socket every 30 s, so a live connection receives
+// bytes at least that often. A network that drops packets closes nothing; only
+// this silence reveals it. Allow two missed pings and half an interval of delay.
+// The desktop app uses the same numbers.
+const SILENCE_CHECK: Duration = Duration::from_secs(5);
+const SILENT_CHECKS_WHEN_OPEN: u32 = 15;
+const SILENT_CHECKS_WHEN_CONNECTING: u32 = 3;
+
+/// A socket that fails once nothing has arrived for too long. It counts checks
+/// instead of elapsed time, so a stopped process or a sleeping computer adds one
+/// check at most, and it counts bytes, so a slow transfer is not silence.
+struct Link {
+    tcp: TcpStream,
+    early: VecDeque<u8>,
+    checks: u32,
+    nonblocking: bool,
+    lost: bool,
+}
+
+impl Link {
+    fn connect(host: &str, port: u16) -> io::Result<Option<Self>> {
+        for address in (host, port).to_socket_addrs()? {
+            let limit = SILENCE_CHECK * SILENT_CHECKS_WHEN_CONNECTING;
+            if let Ok(tcp) = TcpStream::connect_timeout(&address, limit) {
+                tcp.set_nodelay(true)?;
+                tcp.set_read_timeout(Some(SILENCE_CHECK))?;
+                tcp.set_write_timeout(Some(SILENCE_CHECK))?;
+                return Ok(Some(Self {
+                    tcp,
+                    early: VecDeque::new(),
+                    checks: SILENT_CHECKS_WHEN_CONNECTING,
+                    nonblocking: false,
+                    lost: false,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn silence(&mut self) -> io::Error {
+        self.lost = true;
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "Nothing arrived from the fleet service for {} seconds",
+                (SILENCE_CHECK * self.checks).as_secs()
+            ),
+        )
+    }
+
+    fn set_nonblocking(&mut self, setting: bool) -> io::Result<()> {
+        self.tcp.set_nonblocking(setting)?;
+        self.nonblocking = setting;
+        Ok(())
+    }
+
+    /// Keep what has arrived while a write waits for room.
+    fn read_early(&mut self) -> io::Result<bool> {
+        let mut bytes = [0; 4096];
+        self.tcp.set_nonblocking(true)?;
+        let received = self.tcp.read(&mut bytes);
+        self.tcp.set_nonblocking(false)?;
+        match received {
+            Ok(0) => Err(io::ErrorKind::ConnectionReset.into()),
+            Ok(count) => {
+                self.early.extend(&bytes[..count]);
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Read for Link {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if !self.early.is_empty() {
+            return self.early.read(buffer);
+        }
+        let mut silent = 0;
+        while !self.lost {
+            match self.tcp.read(buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && !self.nonblocking => {
+                    silent += 1;
+                    if silent == self.checks {
+                        break;
+                    }
+                }
+                result => return result,
+            }
+        }
+        Err(self.silence())
+    }
+}
+
+impl Write for Link {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut silent = 0;
+        while !self.lost {
+            match self.tcp.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && !self.nonblocking => {
+                    silent = if self.read_early()? { 0 } else { silent + 1 };
+                    if silent == self.checks {
+                        break;
+                    }
+                }
+                result => return result,
+            }
+        }
+        Err(self.silence())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+fn open(url: &str) -> std::result::Result<WebSocket<MaybeTlsStream<Link>>, tungstenite::Error> {
+    let config = WebSocketConfig::default()
+        .max_message_size(None)
+        .max_frame_size(None);
+    let request = url.into_client_request()?;
+    let uri = request.uri();
+    let host = uri.host().ok_or(UrlError::NoHostName)?;
+    let port = uri.port_u16().unwrap_or(match uri_mode(uri)? {
+        Mode::Plain => 80,
+        Mode::Tls => 443,
+    });
+    let link = Link::connect(host.trim_matches(['[', ']']), port)?
+        .ok_or_else(|| UrlError::UnableToConnect(uri.to_string()))?;
+    let (mut socket, _) =
+        client_tls_with_config(request, link, Some(config), None).map_err(|error| match error {
+            HandshakeError::Failure(error) => error,
+            HandshakeError::Interrupted(_) => unreachable!("The handshake blocks"),
+        })?;
+    if let Some(link) = link_of(&mut socket) {
+        link.checks = SILENT_CHECKS_WHEN_OPEN;
+    }
+    Ok(socket)
+}
+
+fn link_of(socket: &mut WebSocket<MaybeTlsStream<Link>>) -> Option<&mut Link> {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(link) => Some(link),
+        MaybeTlsStream::Rustls(stream) => Some(&mut stream.sock),
+        _ => None,
+    }
+}
+
 enum Input {
     Text(Value),
     Binary(Vec<u8>),
 }
 
 pub struct Connection {
-    socket: WebSocket<MaybeTlsStream<TcpStream>>,
+    socket: WebSocket<MaybeTlsStream<Link>>,
     inbox: VecDeque<Value>,
     pub fleet: Fleet,
 }
@@ -118,10 +272,7 @@ impl Connection {
     }
 
     pub fn join(url: &str, controller: &str, fleet: Option<&str>) -> Result<Self> {
-        let config = WebSocketConfig::default()
-            .max_message_size(None)
-            .max_frame_size(None);
-        let (socket, _) = connect_with_config(url, Some(config), 0).map_err(transport)?;
+        let socket = open(url).map_err(transport)?;
         let mut connection = Self {
             socket,
             inbox: VecDeque::new(),
@@ -233,12 +384,9 @@ impl Connection {
     }
 
     fn nonblocking(&mut self, setting: bool) -> io::Result<()> {
-        let stream = match self.socket.get_mut() {
-            MaybeTlsStream::Plain(stream) => stream,
-            MaybeTlsStream::Rustls(stream) => &stream.sock,
-            _ => return Err(io::Error::other("Unsupported WebSocket stream")),
-        };
-        stream.set_nonblocking(setting)
+        link_of(&mut self.socket)
+            .ok_or_else(|| io::Error::other("Unsupported WebSocket stream"))?
+            .set_nonblocking(setting)
     }
 
     fn yield_to_control(&mut self) -> Result<()> {
