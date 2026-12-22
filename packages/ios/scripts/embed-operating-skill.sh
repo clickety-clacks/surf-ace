@@ -72,9 +72,17 @@ case "${CI_XCODE_CLOUD:-}" in
     require_token CI_XCODEBUILD_ACTION "$cloud_action"
     if [ -n "$cloud_branch" ]; then require_token CI_BRANCH "$cloud_branch"; fi
     if [ -n "$cloud_git_ref" ]; then require_token CI_GIT_REF "$cloud_git_ref"; fi
-    [ "$cloud_platform" = "iOS" ] || fail "Surf Ace operating skill bundle requires an iOS Xcode Cloud build"
+    case "$cloud_platform" in
+      iOS|visionOS|xrOS) ;;
+      *) fail "Surf Ace operating skill bundle requires an iOS or visionOS Xcode Cloud build" ;;
+    esac
     [ "$cloud_scheme" = "SurfAce" ] || fail "Surf Ace operating skill bundle requires the SurfAce scheme"
     ;;
+esac
+
+case "${PLATFORM_NAME:-}" in
+  xros|xrsimulator) client_platform=visionos ;;
+  *) client_platform=ios ;;
 esac
 
 mkdir -p "$resource_dir"
@@ -96,7 +104,7 @@ cat > "$manifest_tmp" <<EOF
   "appBuildNumber": "$app_build_number",
   "operatingSkill": {
     "asset": "SurfAceOperatingSkill/SKILL.md",
-    "clientPlatforms": ["ios"],
+    "clientPlatforms": ["$client_platform"],
     "publication": "app-bundle",
     "sha256": "$embedded_sha",
     "sourcePath": "integrations/tightbeam/skills/surf-ace/SKILL.md",

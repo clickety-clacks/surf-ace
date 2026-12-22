@@ -849,6 +849,19 @@ test("the iOS app bundle binds the exact skill bytes to its Xcode Cloud build", 
   });
   assert.notEqual(wrongScheme.status, 0);
   assert.match(wrongScheme.stderr, /requires the SurfAce scheme/);
+
+  const visionBuildDir = path.join(root, "Build/Products/Release-xros");
+  const vision = spawnSync("/bin/sh", [scriptPath], {
+    cwd: repository,
+    encoding: "utf8",
+    env: { ...env, TARGET_BUILD_DIR: visionBuildDir, PLATFORM_NAME: "xros", CI_PRODUCT_PLATFORM: "visionOS" },
+  });
+  assert.equal(vision.status, 0, `${vision.stdout}\n${vision.stderr}`);
+  const visionSkillDir = path.join(visionBuildDir, "SurfAce.app/SurfAceOperatingSkill");
+  assert.deepEqual(await fs.readFile(path.join(visionSkillDir, "SKILL.md")), sourceSkill);
+  const visionManifest = JSON.parse(await fs.readFile(path.join(visionSkillDir, "manifest.json"), "utf8"));
+  assert.deepEqual(visionManifest.operatingSkill, { ...manifest.operatingSkill, clientPlatforms: ["visionos"] });
+  assert.equal(visionManifest.xcodeCloudPlatform, "visionOS");
 });
 
 test("a platform manifest cannot be written without the canonical skill asset", async (t) => {
