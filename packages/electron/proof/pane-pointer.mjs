@@ -627,6 +627,7 @@ try {
           const seen = await controls(right, `(() => { const label = document.querySelector(".provenance");
             return { text: label.textContent, visible: !!label.offsetParent && label.getBoundingClientRect().width > 20 }; })()`);
           assert.deepEqual(seen, { text: "Quarterly numbers — Research Desk", visible: true });
+          await controlAt(right, "Font Size");
           await screen("provenance names");
           console.log(`ok html: the navigation pill shows "${seen.text}"`);
         }
