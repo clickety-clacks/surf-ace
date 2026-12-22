@@ -1347,7 +1347,11 @@ async function commitCommand(message: Command, key: string, signature: string, s
             if (!staged) throw new EditError("transfer_interrupted", "Complete file bytes are unavailable");
             await store.adoptAsset(entry.entryId, staged);
           }
-          entry.provenance = { controllerId, requestId };
+          const name = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
+          const friendlyChatName = name(args.friendlyChatName);
+          const providerName = name(args.providerName);
+          entry.provenance = { controllerId, requestId, ...(friendlyChatName !== undefined ? { friendlyChatName } : {}),
+            ...(providerName !== undefined ? { providerName } : {}) };
           editHistory(state, pane, entry);
           Object.assign(receipt, contentFields(pane));
           break;

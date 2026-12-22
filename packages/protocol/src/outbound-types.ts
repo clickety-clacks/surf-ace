@@ -154,9 +154,13 @@ export type NativeDescriptor = {
 export type ShowArgs = {
   kind: "url" | "terminal";
   url: string;
+  friendlyChatName?: string;
+  providerName?: string;
 } | {
   kind: "html" | "markdown" | "pdf" | "image" | "canvas" | "video";
   file: Blob;
+  friendlyChatName?: string;
+  providerName?: string;
 };
 
 export type AgentHello = {

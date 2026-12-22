@@ -12,7 +12,9 @@ type PaneName = PaneAssignment;
 type AssignmentKey = SavedAssignment;
 
 export type FileKind = "html" | "markdown" | "pdf" | "image" | "video" | "canvas";
-export type Entry = { entryId: string; provenance?: { controllerId: string; requestId: string } } & (
+// Provenance names are snapshotted when a show is accepted and never rewritten (DESIGN.md 15.8).
+export type Provenance = { controllerId: string; requestId: string; friendlyChatName?: string; providerName?: string };
+export type Entry = { entryId: string; provenance?: Provenance } & (
   { kind: "url" | "terminal"; url: string } |
   ({ kind: FileKind } & Pick<BlobInfo, "mediaType" | "name">) |
   { kind: "native_app" | "compositor_app"; targetId: string }

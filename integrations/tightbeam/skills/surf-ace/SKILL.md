@@ -23,6 +23,9 @@ surf-ace capture bg114 --out pane.png
 Choose an online pane from the directory. Use its bare number or full
 address. Websites open directly in the pane's browser. Use `--html`,
 `--markdown`, `--image`, `--pdf`, `--video`, or `--canvas` for authored files.
+The pane shows who pushed its content. Name your product with the global
+`--provider NAME` option and the conversation with `--chat NAME` on `show`,
+for example `surf-ace --provider "Tight Beam" show 114 URL --chat "Q3 review"`.
 Use `--terminal URL` on a display that supports terminal content.
 
 Read the returned `state`. `pending` means the action is still in progress.

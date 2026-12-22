@@ -10,6 +10,8 @@ use uuid::Uuid;
 pub struct Options {
     pub root: Option<PathBuf>,
     pub service: Option<String>,
+    /// Provider/product display name for this controller (DESIGN.md 15.8).
+    pub provider: Option<String>,
 }
 
 pub enum Command {
@@ -77,12 +79,24 @@ pub fn parse(args: &[String]) -> Result<(Options, Command)> {
         match flag.as_str() {
             "--state-root" => opts.root = Some(value.into()),
             "--service" => opts.service = Some(value.clone()),
+            "--provider" => opts.provider = Some(value.clone()),
             _ => break,
         }
         tail = rest;
     }
-    let words = tail.iter().map(String::as_str).collect::<Vec<_>>();
-    let command = match words.as_slice() {
+    let mut words = tail.iter().map(String::as_str).collect::<Vec<_>>();
+    // DESIGN.md 15.8: a show's friendly chat name is a per-operation input.
+    let mut chat = None;
+    if words.first() == Some(&"show") {
+        if let Some(at) = words.iter().position(|word| *word == "--chat") {
+            let value = *words
+                .get(at + 1)
+                .ok_or_else(|| usage("Missing --chat value"))?;
+            chat = Some(value.to_owned());
+            words.drain(at..at + 2);
+        }
+    }
+    let mut command = match words.as_slice() {
         [] => return Err(usage("Run surf-ace --help for command syntax")),
         ["--help" | "-h"] => Command::Help(Vec::new()),
         ["help" | "schema", ..] => Command::Help(tail.to_vec()),
@@ -204,6 +218,17 @@ pub fn parse(args: &[String]) -> Result<(Options, Command)> {
             }
         }
     };
+    // Snapshotted into the new history entry when the display accepts the show (DESIGN.md 15.8).
+    if let Command::Pane { action, .. } = &mut command {
+        if action.name == "show" {
+            if let Some(chat) = chat {
+                action.args["friendlyChatName"] = json!(chat);
+            }
+            if let Some(provider) = &opts.provider {
+                action.args["providerName"] = json!(provider);
+            }
+        }
+    }
     Ok((opts, command))
 }
 

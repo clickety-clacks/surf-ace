@@ -771,6 +771,12 @@
             },
             "url": {
               "type": "string"
+            },
+            "friendlyChatName": {
+              "type": "string"
+            },
+            "providerName": {
+              "type": "string"
             }
           },
           "required": [
@@ -794,6 +800,12 @@
             },
             "file": {
               "$ref": "#/$defs/Blob"
+            },
+            "friendlyChatName": {
+              "type": "string"
+            },
+            "providerName": {
+              "type": "string"
             }
           },
           "required": [

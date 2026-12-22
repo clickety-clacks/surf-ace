@@ -53,7 +53,7 @@ function renderControls(state) {
   parts.dock.hidden = !state.minimized;
   parts.annotate.hidden = state.minimized;
   parts.nav.hidden = state.minimized || (!state.back && !state.forward);
-  parts.nav.title = state.provenance;
+  parts.nav.title = state.provenanceName;
   parts.back.hidden = !state.back;
   parts.forward.hidden = !state.forward;
   icon(parts.draw, "draw", "Draw on pane");
