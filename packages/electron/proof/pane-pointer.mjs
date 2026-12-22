@@ -687,6 +687,10 @@ try {
       await mouse.press(point.screen);
       await until("the edited file after Reload", () => sizes.get("reload2"), 10);
       console.log("ok reload: the system mouse pressed Reload and the pane shows the edited file");
+      // A press in the page minimizes the controls again, as the next check expects.
+      const edited = paneAt("reload2", right.origin, sizes.get("reload2"));
+      await mouse.press(edited.free.screen);
+      await mouse.move(left.free.screen);
     });
 
     if (compositor && nativeProgram) {
