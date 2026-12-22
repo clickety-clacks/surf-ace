@@ -220,14 +220,33 @@ try {
   const controls = (pane, expression) => inspect((item) => item.url.includes("/overlay.html") && item.title === titles.get(pane.name), expression);
   /** A pane control on the screen, found by its accessible name. */
   async function controlAt(pane, name) {
-    const found = await until(`${pane.name}: ${name}`, () => controls(pane, `(() => {
+    // The controls are found once they have settled: two readings a moment apart agree.
+    let last;
+    const found = await until(`${pane.name}: ${name}`, async () => {
+      const now = await reading();
+      const same = now && JSON.stringify(now) === JSON.stringify(last);
+      last = now;
+      if (!same) await pause(150);
+      return same && now;
+    }, 10);
+    async function reading() { return controls(pane, `(() => {
       const button = [...document.querySelectorAll("button")].find((item) => item.offsetParent && (item.getAttribute("aria-label") ?? item.textContent) === ${JSON.stringify(name)});
       if (!button) return null;
       const box = button.getBoundingClientRect();
       return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: innerWidth, height: innerHeight, disabled: button.disabled };
-    })()`), 10);
+    })()`); }
+    // The guess comes from the label's size; where the mouse lands in the controls corrects it.
     const place = await controlsAt(pane, found);
-    return { ...pane.at(Math.round(place.x + found.x), Math.round(place.y + found.y)), disabled: found.disabled };
+    const guess = { x: Math.round(place.x + found.x), y: Math.round(place.y + found.y) };
+    await controls(pane, `if (!window.surfAceProof) { window.surfAceProof = true;
+      addEventListener("pointermove", (event) => { window.surfAceSeen = [event.clientX, event.clientY]; }, true); }
+      window.surfAceSeen = null; 1`);
+    await mouse.move(pane.free.screen);
+    await mouse.move(pane.at(guess.x, guess.y).screen);
+    await pause(150);
+    const seen = await controls(pane, "window.surfAceSeen");
+    const point = seen ? { x: Math.round(guess.x + found.x - seen[0]), y: Math.round(guess.y + found.y - seen[1]) } : guess;
+    return { ...pane.at(point.x, point.y), disabled: found.disabled };
   }
   /** The pane's label, from the window page that lays it out: the left or only one, or the right one. */
   async function labelBox(pane) {
@@ -303,7 +322,7 @@ try {
   // In a narrow pane the open controls can reach the Restore toolbar's corner, so its state comes from the controls.
   // Open controls that would reach the label sit above it, so the page must also have that place.
   const barState = (pane) => async () => {
-    const above = pane.at(pane.bar.x, (await labelBox(pane)).y - 8 - 25);
+    const above = pane.at(pane.bar.x, (await labelBox(pane)).y - 8 - 40);
     const [bar, dock] = [await pageHas(pane, pane.bar) && await pageHas(pane, above), await shown(pane, ".dock")];
     return bar && dock ? "minimized" : !bar && !dock ? "open" : `page under the bar ${bar}, Restore toolbar shown ${dock}`;
   };
@@ -598,7 +617,19 @@ try {
     await writeFile(join(out, "long.html"), "<!doctype html><body style='height:6000px'>A long page");
     for (const kind of ["pdf", "markdown", "html"]) {
       await check(kind, async () => {
-        await settled("show", sibling, "--" + kind, join(out, "long." + { pdf: "pdf", markdown: "md", html: "html" }[kind]));
+        // The HTML is pushed with a provider and chat name, which its pane names (DESIGN.md 15.8).
+        const names = kind === "html" ? ["--provider", "Research Desk"] : [];
+        await settled(...names, "show", sibling, "--" + kind, join(out, "long." + { pdf: "pdf", markdown: "md", html: "html" }[kind]),
+          ...(kind === "html" ? ["--chat", "Quarterly numbers"] : []));
+        if (kind === "html") {
+          if (await shown(right, ".dock")) await mouse.press(right.dock.screen);
+          await until("html: the controls open", () => shown(right, ".provenance"), 5);
+          const seen = await controls(right, `(() => { const label = document.querySelector(".provenance");
+            return { text: label.textContent, visible: !!label.offsetParent && label.getBoundingClientRect().width > 20 }; })()`);
+          assert.deepEqual(seen, { text: "Quarterly numbers — Research Desk", visible: true });
+          await screen("provenance names");
+          console.log(`ok html: the navigation pill shows "${seen.text}"`);
+        }
         await scrolled(kind, right, right.underLabel);
         await pause(300);
         await scrolled(kind, right, right.bar);
