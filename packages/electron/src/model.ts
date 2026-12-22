@@ -16,7 +16,7 @@ export type FileKind = "html" | "markdown" | "pdf" | "image" | "video" | "canvas
 export type Provenance = { controllerId: string; requestId: string; friendlyChatName?: string; providerName?: string };
 export type Entry = { entryId: string; provenance?: Provenance } & (
   { kind: "url" | "terminal"; url: string } |
-  ({ kind: FileKind } & Pick<BlobInfo, "mediaType" | "name">) |
+  ({ kind: FileKind; sourcePath?: string } & Pick<BlobInfo, "mediaType" | "name">) |
   { kind: "native_app" | "compositor_app"; targetId: string }
 );
 export type Pane = {
@@ -584,7 +584,7 @@ export class Store {
   }
 }
 
-export function makeEntry(args: { kind?: string; url?: string; file?: BlobInfo }): Entry {
+export function makeEntry(args: { kind?: string; url?: string; file?: BlobInfo; sourcePath?: string }): Entry {
   const entryId = randomUUID();
   const kind = args.kind;
   if ((kind === "url" || kind === "terminal") && typeof args.url === "string") {
@@ -593,7 +593,8 @@ export function makeEntry(args: { kind?: string; url?: string; file?: BlobInfo }
   }
   if (args.file && (kind === "pdf" || kind === "html" || kind === "markdown" ||
       kind === "image" || kind === "video" || kind === "canvas")) {
-    return { entryId, kind, mediaType: args.file.mediaType, name: args.file.name };
+    return { entryId, kind, mediaType: args.file.mediaType, name: args.file.name,
+      ...(args.sourcePath !== undefined ? { sourcePath: args.sourcePath } : {}) };
   }
   throw new Error("Show requires a supported content kind and its URL or file.");
 }

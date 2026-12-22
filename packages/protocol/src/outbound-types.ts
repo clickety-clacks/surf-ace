@@ -161,6 +161,7 @@ export type ShowArgs = {
   file: Blob;
   friendlyChatName?: string;
   providerName?: string;
+  sourcePath?: string;
 };
 
 export type AgentHello = {

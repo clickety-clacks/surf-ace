@@ -806,6 +806,9 @@
             },
             "providerName": {
               "type": "string"
+            },
+            "sourcePath": {
+              "type": "string"
             }
           },
           "required": [

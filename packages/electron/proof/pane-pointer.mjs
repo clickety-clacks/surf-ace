@@ -139,7 +139,7 @@ try {
 
   const app = process.env.SURF_ACE_TEST_ELECTRON_A ?? electron;
   const appArgs = [...(process.env.SURF_ACE_TEST_UNSANDBOXED === "1" ? ["--no-sandbox"] : []),
-    `--user-data-dir=${join(out, "display")}`, ...(app === electron ? [resolve(import.meta.dirname, "..")] : [])];
+    "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${join(out, "display")}`, ...(app === electron ? [resolve(import.meta.dirname, "..")] : [])];
   const env = { ...process.env, SURF_ACE_URL: address };
   if (compositor) {
     env.XDG_RUNTIME_DIR = runtime;
@@ -448,6 +448,46 @@ try {
         await scrolled(kind, right, right.bar);
       });
     }
+
+    // Reload for a file-backed pane (DESIGN.md surf_ace_push sourcePath), pressed with the system
+    // mouse: the button takes the press through the overlay's hit region, also under the compositor.
+    await check("reload", async () => {
+      const file = join(out, "reload.html");
+      const version = async (name) => (await (await fetch(page(name, "2f6c4a"))).text())
+        .replaceAll("location.href", JSON.stringify(page(name, "2f6c4a")));
+      await writeFile(file, await version("reload1"));
+      await settled("show", sibling, "--html", file);
+      const pane = paneAt("reload1", right.origin, await until("the file's page", () => sizes.get("reload1")));
+      // Where Reload is inside the controls view, which sits centered at the bottom of the pane.
+      const [devtools] = (await readFile(join(out, "display", "DevToolsActivePort"), "utf8")).split("\n");
+      const controls = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json())
+        .find(({ url, title }) => url.includes("/overlay.html?part=controls") && title === sibling);
+      const read = async () => {
+        const socket = new WebSocket(controls.webSocketDebuggerUrl);
+        await once(socket, "open");
+        const reply = once(socket, "message");
+        socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { returnByValue: true, expression: `(() => {
+          const button = document.querySelector("button[aria-label=Reload]");
+          const rect = button.getBoundingClientRect();
+          return { hidden: !button.offsetParent, minimized: !!document.querySelector(".dock")?.offsetParent,
+            x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, width: innerWidth, height: innerHeight };
+        })()` } }));
+        const { result: { result: { value } } } = JSON.parse((await reply)[0].data);
+        socket.close();
+        return value;
+      };
+      const reload = await until("the controls open", async () => {
+        const state = await read();
+        if (state.minimized) await mouse.press(pane.dock.screen);
+        return !state.minimized && state;
+      }, 10);
+      assert(!reload.hidden, "Reload is not shown for a file");
+      const point = pane.at(Math.round((pane.width - reload.width) / 2) + reload.x, pane.height - 8 - reload.height + reload.y);
+      await writeFile(file, await version("reload2"));
+      await mouse.press(point.screen);
+      await until("the edited file after Reload", () => sizes.get("reload2"), 10);
+      console.log("ok reload: the system mouse pressed Reload and the pane shows the edited file");
+    });
 
     if (compositor && nativeProgram) {
       await check("native program", async () => {

@@ -13,7 +13,8 @@
     "test": "node --test ./dist/test/*.test.js",
     "test:e2e": "node ./proof/exercise.mjs",
     "test:e2e:pointer": "node ./proof/pane-pointer.mjs",
-    "test:e2e:provenance": "node ./proof/provenance-names.mjs"
+    "test:e2e:provenance": "node ./proof/provenance-names.mjs",
+    "test:e2e:reload": "node ./proof/content-reload.mjs"
   },
   "dependencies": {
     "@surf-ace/protocol": "workspace:*",

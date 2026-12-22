@@ -32,7 +32,12 @@ The saved state and history remain available when control is disconnected.
 Pane content fills the whole pane; there is no header or address bar. Each
 pane shows its window letter and pane number at the bottom right, and its
 controls float at the bottom center: Back and Forward when that history
-exists, the drawing control, and Expand or Restore when the window is split.
+exists, Reload when the visible entry was shown from a file, the drawing
+control, and Expand or Restore when the window is split. Reload reads that
+file again and repaints the entry in place, without a new history entry. It
+works when the display can read the file's path, for example on the same
+computer or a shared folder; otherwise the pane keeps its content and shows
+a notice.
 The name is a picture above the content: it never takes the mouse, so the
 content beneath it gets every click, hover, scroll and drag.
 A press, scroll, selection or followed link in a pane's content minimizes that
@@ -100,7 +105,8 @@ appliance exercises separately verify their actual shipped environments.
 `pnpm test:e2e:pointer /absolute/evidence` drives the app with the system's own
 mouse. It checks that content gets the mouse beneath the window and pane name,
 and that the controls minimize and come back, in one pane, in a split and
-expanded, with drawings and captures. It uses the database, service, CLI,
+expanded, with drawings and captures, and that a press on Reload for a
+file-backed pane reloads it. It uses the database, service, CLI,
 `SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above.
 `SURF_ACE_TEST_MOUSE` is xdotool's path on an isolated X11 display, which also
 needs ImageMagick's `import`, or on macOS the program built by `swiftc
@@ -118,3 +124,14 @@ using `--provider` and `--chat` names, and without them, then checks that the
 pane's controls name the visible entry's own chat and provider after each push
 and after Back and Forward, with `Unknown chat` and `Unknown provider` for an
 unnamed push. It uses the database, service and CLI settings above.
+
+## Reload exercise
+
+`pnpm test:e2e:reload /absolute/evidence` shows local HTML, Markdown and PDF
+files with the real CLI, edits each file and presses the pane's Reload, then
+checks the new content on the display. It also checks that Reload is hidden for
+a website and after Forward onto one, shown again after Back, that Reload
+while drawing replaces nothing and asks to finish the annotation first, and
+that a file the display can no longer read leaves the content in place with a
+notice. It uses the
+database, service and CLI settings above.
