@@ -7,13 +7,32 @@ html, body { margin: 0; overflow: hidden; background: transparent; font-family: 
 [hidden] { display: none !important; }
 
 /* Bottom-center control pills. */
-.controls { display: flex; gap: 8px; align-items: flex-end; }
+/* In a pane too narrow for one row the pills wrap, so every control stays in reach. */
+.controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; align-items: flex-end; }
 .pill { display: flex; gap: 2px; padding: 2px; border-radius: 26px; background: rgba(21, 29, 40, .82); border: 1px solid rgba(255, 255, 255, .2); }
 button { box-sizing: border-box; min-width: 44px; height: 44px; border: 0; border-radius: 22px; padding: 0 10px; background: transparent;
   color: #e9eef6; font: 700 17px Rajdhani, sans-serif; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-button:hover { background: rgba(255, 255, 255, .14); }
-button[aria-pressed="true"] { background: rgba(138, 216, 197, .3); }
+button:hover:not(:disabled) { background: rgba(255, 255, 255, .14); }
+button:disabled { opacity: .4; cursor: default; }
+button[aria-pressed="true"], button[aria-expanded="true"] { background: rgba(138, 216, 197, .3); }
 svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Who pushed the visible entry: "{chat} — {provider}", never wrapping. */
+.controls > * { flex: none; }
+.controls > .nav { flex: 0 1 auto; min-width: 0; align-items: center; min-height: 44px; }
+.nav > button { flex: none; }
+.provenance { display: inline-flex; flex: 1 1 auto; min-width: 0; max-width: 340px; overflow: hidden; padding: 0 12px; color: rgba(238, 244, 255, .86);
+  font: 700 17px Rajdhani, sans-serif; line-height: 1; white-space: nowrap; }
+.provenance bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; white-space: nowrap; }
+.provenance .separator { flex: none; white-space: pre; }
+.provenance.collapsed > * { display: none; }
+.provenance.collapsed::after { content: "…"; }
+.provenance.zero { width: 0; padding: 0; }
+.provenance.zero > * { visibility: hidden; }
+.announcer { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Font Size, with its popover above it. */
+.font { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 
 /* The button that brings minimized controls back. */
 .dock { position: relative; padding: 0; color: #eef4ff; }

@@ -8,11 +8,20 @@ let pages = [];
 let geometry;
 let height = innerHeight;
 let pixels = devicePixelRatio;
+// The pane's content scale (Font Size): pages wider than the pane scroll sideways.
+let contentScale = 1;
+window.surfAceScale = (scale) => {
+  if (scale === contentScale) return;
+  contentScale = scale;
+  if (geometry === undefined) return;
+  geometry = undefined;
+  layout(innerWidth, height, pixels);
+};
 
 // The pages form one vertical scroll. Only those near the viewport keep a canvas.
 function layout(width, nextHeight, nextPixels) {
   height = nextHeight;
-  const next = `${width}/${nextPixels}`;
+  const next = `${width}/${nextPixels}/${contentScale}`;
   if (geometry === next) return drawNear();
   geometry = next;
   pixels = nextPixels;
@@ -35,7 +44,7 @@ const scrollbarWidth = () => innerWidth - document.documentElement.clientWidth;
 
 function fit(width) {
   for (const item of pages) {
-    const scale = Math.min(2, Math.max(1, width - 2 * gutter) / item.size.getViewport({ scale: 1 }).width);
+    const scale = contentScale * Math.min(2, Math.max(1, width - 2 * gutter) / item.size.getViewport({ scale: 1 }).width);
     item.viewport = item.size.getViewport({ scale });
     item.width = Math.ceil(item.viewport.width * pixels);
     item.height = Math.ceil(item.viewport.height * pixels);

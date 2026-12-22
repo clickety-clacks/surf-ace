@@ -13,14 +13,6 @@ export const WEB_VIEW_CONTENT_KINDS = new Set<string>([
   "url", "html", "markdown", "image", "video", "canvas", "terminal",
 ]);
 
-// The visible entry's own provenance (DESIGN.md 15.8): `{chat} — {provider}` and its accessible name.
-function provenanceText(entry?: Entry) {
-  if (!entry?.provenance) return { provenance: "", provenanceName: "" };
-  const chat = entry.provenance.friendlyChatName ?? "Unknown chat";
-  const provider = entry.provenance.providerName ?? "Unknown provider";
-  return { provenance: `${chat} — ${provider}`, provenanceName: `Pushed by ${chat}, using ${provider}` };
-}
-
 export function isWebViewEntry(entry?: Entry): boolean {
   return !!entry && WEB_VIEW_CONTENT_KINDS.has(entry.kind);
 }
@@ -39,6 +31,44 @@ const spacing = 4;
 // Gap between a floating overlay and the pane edge it is anchored to.
 const overlayInset = 8;
 const minimizedControlsInset = 22;
+// Content scale steps (the pane controls' Font Size popover and Cmd/Ctrl +, -, 0).
+const scaleStep = 0.1;
+const scaleMin = 0.5;
+const scaleMax = 2.25;
+const scalableKinds = new Set(["url", "html", "image", "markdown", "pdf", "terminal"]);
+type OverlayAction = "back" | "forward" | "reload" | "draw" | "popOut" | "restore" | "fontSize" | "smaller" | "larger" | "actualSize" |
+  "browserBack" | "browserForward" | "browserReload";
+type ScaleAction = "smaller" | "larger" | "actualSize";
+
+function nextScale(scale: number, action: ScaleAction) {
+  if (action === "actualSize") return 1;
+  const step = action === "larger" ? scaleStep : -scaleStep;
+  return Math.min(scaleMax, Math.max(scaleMin, Math.round((scale + step) * 10) / 10));
+}
+
+// Run in a pane's page: the viewer pages scale their own content; other pages are zoomed.
+const scalePage = (scale: number) => {
+  const page = window as unknown as { surfAceScale?: (scale: number) => void };
+  if (page.surfAceScale) return page.surfAceScale(scale);
+  const root = document.documentElement;
+  if (scale !== 1) {
+    root.style.setProperty("zoom", String(scale), "important");
+    root.dataset.surfAceZoom = "";
+  } else if (root.dataset.surfAceZoom !== undefined) {
+    root.style.removeProperty("zoom");
+    delete root.dataset.surfAceZoom;
+  }
+};
+
+// Cmd (macOS) or Ctrl with +, - or 0, as in a browser.
+function scaleShortcut(input: Electron.Input): ScaleAction | undefined {
+  const modifier = process.platform === "darwin" ? input.meta : input.control;
+  if (input.type !== "keyDown" || !modifier || input.alt) return;
+  if (input.key === "+" || input.key === "=") return "larger";
+  if (input.shift) return;
+  if (input.key === "-") return "smaller";
+  if (input.key === "0") return "actualSize";
+}
 const drawingIdleMs = 8_000;
 const drawingMaxIntervalMs = 30_000;
 // Only time tells a slow page from one that never finishes. Thirty seconds is the wait
@@ -153,6 +183,8 @@ type Frame = {
   presentationRevision: number;
   geometryKey: string;
   popOut?: string;
+  // The pane whose Font Size popover is open; one at a time.
+  fontSize?: string;
   panes: Map<string, PaneView>;
   overlays: Map<string, PaneOverlays>;
   labels: View;
@@ -268,14 +300,30 @@ export class Views {
       found.overlays.controls.size = { width: Math.ceil(width), height: Math.ceil(height), minimized };
       this.redraw();
     });
-    ipcMain.on("surf-ace-overlay-action", (event, action: "back" | "forward" | "reload" | "draw" | "popOut" | "restore") => {
+    ipcMain.on("surf-ace-overlay-action", (event, action: OverlayAction) => {
       const found = this.overlayFor(event.sender);
       if (!found) return;
       const { frame, id, overlays } = found;
       const pane = [...frame.panes.values()].find((candidate) => candidate.id === id);
       const local = this.localWindow(frame.id);
       if (!pane || !local) return;
-      if (action === "restore") {
+      if (action !== "fontSize" && action !== "smaller" && action !== "larger" && action !== "actualSize" && frame.fontSize) {
+        frame.fontSize = undefined;
+        this.redraw();
+      }
+      const history = pane.view.webContents.navigationHistory;
+      if (action === "fontSize") {
+        frame.fontSize = frame.fontSize === id ? undefined : id;
+        this.redraw();
+      } else if (action === "smaller" || action === "larger" || action === "actualSize") {
+        this.scaleContent(frame, pane, action);
+      } else if (action === "browserBack") {
+        if (history.canGoBack()) history.goBack();
+      } else if (action === "browserForward") {
+        if (history.canGoForward()) history.goForward();
+      } else if (action === "browserReload") {
+        pane.view.webContents.reload();
+      } else if (action === "restore") {
         overlays.minimized = false;
         this.redraw();
       } else if (action === "popOut") {
@@ -374,7 +422,18 @@ export class Views {
     const overlays = frame.overlays.get(pane.id);
     if (!overlays || overlays.minimized || this.drawings.has(pane.id) || frame.popOut === pane.ref) return;
     overlays.minimized = true;
+    if (frame.fontSize === pane.id) frame.fontSize = undefined;
     this.redraw();
+  }
+
+  // The Font Size popover and its shortcuts step the pane's content scale, except while drawing.
+  private scaleContent(frame: Frame, pane: PaneView, action: ScaleAction) {
+    const local = this.localWindow(frame.id);
+    const matching = local && panes(local.tree).find(({ blankEntryId }) => blankEntryId === pane.id);
+    if (!local || !matching || this.drawings.has(pane.id) || !pane.entry || !scalableKinds.has(pane.entry.kind)) return;
+    const scale = nextScale(matching.scale, action);
+    if (scale === matching.scale) return;
+    void this.local({ action: "scale", windowRef: local.ref, paneRef: matching.ref, scale }).catch((error) => this.setError(String(error)));
   }
 
   private localWindow(id: string) {
@@ -567,10 +626,16 @@ export class Views {
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
         const minimized = !!frame.overlays.get(pane.id)?.minimized && !draft && frame.popOut !== ref;
+        if (draft && frame.fontSize === pane.id) frame.fontSize = undefined;
+        const history = pane.view.webContents.navigationHistory;
+        const web = entry?.kind === "url";
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
           annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
-          ...provenanceText(entry),
+          // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
+          provenance: entry?.provenance ? { chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
+          scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: Math.max(0, rect.width - 2 * overlayInset),
+          browser: web && !draft ? { back: history.canGoBack(), forward: history.canGoForward() } : null,
           back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
           reload: !!entry && "sourcePath" in entry && entry.sourcePath !== undefined,
@@ -616,7 +681,10 @@ export class Views {
               label.view.setImage(nativeImage.createFromBuffer(Buffer.from(image, "base64"), { scaleFactor: scale }));
             }
             label.size = { width, height };
-            if (update === this.updateNumber) this.placeLabel(label, rect, label.view.getVisible());
+            if (update === this.updateNumber) {
+              this.placeLabel(label, rect, label.view.getVisible());
+              this.placeControls(frame.overlays.get(ref)!, rect, label.view.getVisible());
+            }
           }
         }
       } catch (error) {
@@ -671,6 +739,14 @@ export class Views {
     view.setBackgroundColor("#00000000");
     view.setVisible(false);
     frame.window.contentView.addChildView(view);
+    // After a press on a control, the controls have the keyboard; the scale shortcuts still reach the pane.
+    view.webContents.on("before-input-event", (event, input) => {
+      const scale = scaleShortcut(input);
+      const pane = scale && [...frame.panes.values()].find((candidate) => candidate.id === id);
+      if (!scale || !pane) return;
+      event.preventDefault();
+      this.scaleContent(frame, pane, scale);
+    });
     const controls: Overlay = {
       view, size: { width: 0, height: 0, minimized: false }, queue: Promise.resolve(), ready: Promise.resolve(),
     };
@@ -713,13 +789,20 @@ export class Views {
     this.placeLabel(label, rect, visible);
     controls.latest = JSON.stringify(state);
     this.sendOverlay(controls);
+    this.placeControls(overlays, rect, visible);
+  }
+
+  private placeControls({ label, controls }: PaneOverlays, rect: Rectangle, visible: boolean) {
     const { size } = controls;
     const inset = size.minimized ? minimizedControlsInset : overlayInset;
     const width = Math.min(size.width, Math.max(0, rect.width - 2 * inset));
-    const height = Math.min(size.height, Math.max(0, rect.height - 2 * inset));
-    const shown = visible && width > 0 && height > 0;
     const x = size.minimized ? rect.x + inset : Math.round(rect.x + (rect.width - width) / 2);
-    controls.bounds = shown ? { x, y: rect.y + rect.height - inset - height, width, height } : undefined;
+    // The label is always shown (DESIGN.md 15.1): open controls that would reach it sit above it.
+    const bottom = !size.minimized && label.bounds && x + width > label.bounds.x
+      ? label.bounds.y - overlayInset : rect.y + rect.height - inset;
+    const height = Math.min(size.height, Math.max(0, bottom - rect.y - inset));
+    const shown = visible && width > 0 && height > 0;
+    controls.bounds = shown ? { x, y: bottom - height, width, height } : undefined;
     // Keep the view laid out while hidden so it can measure its content.
     controls.view.setBounds(controls.bounds ?? { x: rect.x, y: rect.y, width: 0, height: 0 });
     controls.view.setVisible(shown);
@@ -834,11 +917,21 @@ export class Views {
     };
     frame.panes.set(ref, pane);
     this.installInput(frame, view.webContents, pane);
-    view.webContents.on("did-finish-load", () => this.scalePane(pane));
+    view.webContents.on("dom-ready", () => {
+      if (pane.entry?.kind !== "terminal") this.scalePane(pane);
+    });
+    view.webContents.on("did-finish-load", () => {
+      if (pane.entry?.kind === "terminal") this.scalePane(pane);
+    });
     view.webContents.on("did-navigate", () => {
       if (frame.panes.get(pane.ref) !== pane) return;
       pane.documentId = this.nextDocumentId();
       this.browserHooks?.onDocumentNavigate?.(view.webContents, pane.ref, pane.documentId);
+      this.redraw();
+    });
+    // Browser Back and Forward follow the page's own history.
+    view.webContents.on("did-navigate-in-page", () => {
+      if (frame.panes.get(pane.ref) === pane) this.redraw();
     });
     view.webContents.on("unresponsive", () => {
       if (frame.panes.get(pane.ref) !== pane) return;
@@ -936,10 +1029,15 @@ export class Views {
     return Math.abs(width - viewport.width * viewport.scale) < 1 && Math.abs(height - viewport.height * viewport.scale) < 1;
   }
 
+  // Each pane scales its own page. Chromium's zoom is shared by every page of an origin,
+  // which would also scale other panes, and the pane controls and labels.
   private scalePane(pane: PaneView) {
     const contents = pane.view.webContents;
-    contents.setZoomFactor(pane.scale);
-    if (pane.entry?.kind !== "terminal" || contents.isLoadingMainFrame()) return;
+    if (pane.entry?.kind !== "terminal") {
+      void contents.executeJavaScript(`(${scalePage})(${JSON.stringify(pane.scale)})`).catch(() => undefined);
+      return;
+    }
+    if (contents.isLoadingMainFrame()) return;
     const revision = ++pane.scaleRevision;
     void contents.executeJavaScript(browserContentScaleScript(pane.scale, "terminal", revision)).catch((error) => {
       if (!contents.isDestroyed() && pane.scaleRevision === revision) console.error("Terminal font scale:", String(error));
@@ -1143,6 +1241,12 @@ export class Views {
       return { action: "deny" };
     });
     contents.on("before-input-event", (event, input) => {
+      const scale = scaleShortcut(input);
+      if (scale) {
+        event.preventDefault();
+        this.scaleContent(frame, pane, scale);
+        return;
+      }
       const modifier = process.platform === "darwin" ? input.meta : input.control;
       if (!modifier || !input.alt || input.type !== "keyDown") return;
       const action = input.key === "ArrowLeft" ? "back" : input.key === "ArrowRight" ? "forward" : undefined;

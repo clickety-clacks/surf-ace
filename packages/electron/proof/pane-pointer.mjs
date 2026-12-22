@@ -1,5 +1,7 @@
 // Drives the real app with the system's own mouse: what is under the window and pane label gets
-// every event (DESIGN.md 15.1), and the pane controls minimize while the content is in use.
+// every event (DESIGN.md 15.1), the pane controls minimize while the content is in use, and the
+// pane controls dropped in the redesign work again: Font Size and its shortcuts, Browser Back,
+// Forward and Reload, and the visible provenance (DESIGN.md 15.3).
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -28,6 +30,8 @@ const config = join(runtime, "compositor.json");
 const rotation = Number(process.env.SURF_ACE_TEST_ROTATION ?? 0);
 const scale = Number(process.env.SURF_ACE_TEST_SCALE ?? 1);
 const children = new Set();
+// Read-only: where the controls are, and what a page shows. Input always comes from the system's mouse and keyboard.
+const debugPort = 9339;
 
 async function until(what, read, seconds = 30) {
   const deadline = performance.now() + seconds * 1000;
@@ -61,6 +65,7 @@ async function stop(child) {
 // Each page reports the events that reach it, and where the mouse was on the screen.
 const events = [];
 const sizes = new Map();
+const loads = [];
 const site = createServer((request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   const name = url.searchParams.get("name");
@@ -75,8 +80,12 @@ const site = createServer((request, response) => {
     });
     return;
   }
+  loads.push(url.search);
   response.writeHead(200, { "content-type": "text/html" });
-  response.end(`<!doctype html><title>${name}</title><body style="margin:0;height:6000px;background:#${url.searchParams.get("color")}"><script>
+  const next = new URLSearchParams(url.searchParams);
+  next.set("step", String(Number(url.searchParams.get("step") ?? 1) + 1));
+  response.end(`<!doctype html><title>${name}</title><body style="margin:0;height:6000px;background:#${url.searchParams.get("color")}">
+    <a href="?${next}" style="position:fixed;left:20px;top:20px;width:120px;height:50px;background:#fff">next</a><script>
     let last = Promise.resolve();
     const send = (body) => last = last.then(() => fetch(location.href, { method: "POST", body: JSON.stringify(body) }));
     const size = () => send({ type: "size", width: innerWidth, height: innerHeight });
@@ -139,7 +148,7 @@ try {
 
   const app = process.env.SURF_ACE_TEST_ELECTRON_A ?? electron;
   const appArgs = [...(process.env.SURF_ACE_TEST_UNSANDBOXED === "1" ? ["--no-sandbox"] : []),
-    "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${join(out, "display")}`, ...(app === electron ? [resolve(import.meta.dirname, "..")] : [])];
+    "--remote-debugging-address=127.0.0.1", `--remote-debugging-port=${debugPort}`, `--user-data-dir=${join(out, "display")}`, ...(app === electron ? [resolve(import.meta.dirname, "..")] : [])];
   const env = { ...process.env, SURF_ACE_URL: address };
   if (compositor) {
     env.XDG_RUNTIME_DIR = runtime;
@@ -194,6 +203,59 @@ try {
     },
   };
 
+  /** Evaluates in the first page that matches; the result as a value. */
+  async function inspect(match, expression) {
+    const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+    const target = list.find((item) => item.type === "page" && match(item));
+    if (!target) return undefined;
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    const reply = new Promise((resolve) => { socket.onmessage = ({ data }) => resolve(JSON.parse(data)); });
+    socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+    const { result } = await reply;
+    socket.close();
+    return result?.result?.value;
+  }
+  const titles = new Map();
+  const controls = (pane, expression) => inspect((item) => item.url.includes("/overlay.html") && item.title === titles.get(pane.name), expression);
+  /** A pane control on the screen, found by its accessible name. */
+  async function controlAt(pane, name) {
+    const found = await until(`${pane.name}: ${name}`, () => controls(pane, `(() => {
+      const button = [...document.querySelectorAll("button")].find((item) => item.offsetParent && (item.getAttribute("aria-label") ?? item.textContent) === ${JSON.stringify(name)});
+      if (!button) return null;
+      const box = button.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: innerWidth, height: innerHeight, disabled: button.disabled };
+    })()`), 10);
+    const place = await controlsAt(pane, found);
+    return { ...pane.at(Math.round(place.x + found.x), Math.round(place.y + found.y)), disabled: found.disabled };
+  }
+  /** The pane's label, from the window page that lays it out: the left or only one, or the right one. */
+  async function labelBox(pane) {
+    const boxes = await inspect((item) => item.url.includes("/chrome.html"), `[...document.querySelectorAll("#labels .label")]
+      .filter((node) => !node.hidden).map((node) => node.getBoundingClientRect()).sort((a, b) => a.x - b.x)
+      .map((box) => ({ width: Math.ceil(box.width), height: Math.ceil(box.height) }))`);
+    const { width, height } = titles.get(pane.name) === titles.get("sibling") ? boxes.at(-1) : boxes[0];
+    return { x: pane.width - 8 - width, y: pane.height - 8 - height, width, height };
+  }
+  /** Where the controls are in the pane: bottom center, or above the label when they would reach it. */
+  async function controlsAt(pane, { width, height }) {
+    const label = await labelBox(pane);
+    const x = Math.round((pane.width - width) / 2);
+    return { x, y: (x + width > label.x ? label.y - 8 : pane.height - 8) - height };
+  }
+  /** Where an element of the controls is on the screen. */
+  async function placeOf(pane, selector) {
+    const found = await controls(pane, `(() => {
+      const box = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+      return box && { x: box.x + box.width / 2, y: box.y + box.height / 2, width: innerWidth, height: innerHeight };
+    })()`);
+    assert(found, `${pane.name}: ${selector} is not in the controls`);
+    const place = await controlsAt(pane, found);
+    return pane.at(Math.round(place.x + found.x), Math.round(place.y + found.y));
+  }
+  const shown = (pane, selector) => controls(pane, `!!document.querySelector(${JSON.stringify(selector)})?.offsetParent`);
+  const key = (name) => mac ? tool("key", name) : tool("key", `ctrl+${name}`);
+
   // Finds the page on the screen by moving over it.
   async function locate(name) {
     const wide = output && (rotation % 180 ? output.height : output.width) / scale;
@@ -215,7 +277,8 @@ try {
     const at = (x, y) => ({ x, y, name, screen: { x: origin.x + x, y: origin.y + y } });
     return {
       name, origin, width, height, digit, at,
-      free: at(Math.round(width * 0.3), Math.round(height * 0.3)),
+      // Clear of the link at the top left and of open controls, which can sit above the label.
+      free: at(Math.round(width * 0.3), Math.round(height * 0.2)),
       underLabel: at(Math.round(width - 8 - digit * 0.25), Math.round(height - 8 - digit * 0.45)),
       underNotice: at(width - 8 - 30, Math.round(height - 8 - digit - 4 - 12)),
       bar: at(Math.round(width / 2), height - 33),
@@ -236,9 +299,13 @@ try {
     await arrives(since, pane.free, "pointermove", "over the open page");
     return reached(since, point, "pointermove");
   }
+  // Minimized, the bar's place belongs to the page and Restore toolbar is shown; open, the controls cover it.
+  // In a narrow pane the open controls can reach the Restore toolbar's corner, so its state comes from the controls.
+  // Open controls that would reach the label sit above it, so the page must also have that place.
   const barState = (pane) => async () => {
-    const [bar, dock] = [await pageHas(pane, pane.bar), await pageHas(pane, pane.dock)];
-    return bar && !dock ? "minimized" : !bar && dock ? "open" : `bar ${bar}, dock ${dock}`;
+    const above = pane.at(pane.bar.x, (await labelBox(pane)).y - 8 - 25);
+    const [bar, dock] = [await pageHas(pane, pane.bar) && await pageHas(pane, above), await shown(pane, ".dock")];
+    return bar && dock ? "minimized" : !bar && !dock ? "open" : `page under the bar ${bar}, Restore toolbar shown ${dock}`;
   };
   async function bar(pane, expected, what) {
     const read = barState(pane);
@@ -306,6 +373,7 @@ try {
     }
   }
 
+  titles.set("web", label);
   await settled("show", label, page("web", "206c9e"));
   const web = await locate("web");
   console.log(`web pane ${web.width}x${web.height} at ${web.origin.x},${web.origin.y}`);
@@ -340,9 +408,96 @@ try {
   });
   await check("label", () => underLabel(web));
 
+  // The page's scale as drawn: its 6000px tall body on the screen.
+  const sitePage = (item) => item.url.startsWith(`http://127.0.0.1:${site.address().port}/?name=web`);
+  const webScale = async () => Math.round(await inspect(sitePage, "document.body.getBoundingClientRect().height") / 60) / 100;
+  const scaleIs = (read, expected, what) => until(`${what}: scale ${expected}`, async () => await read() === expected, 5);
+  const resetText = () => controls(web, `document.querySelector('[aria-label^="Reset font size"]').textContent`);
+
+  // DESIGN.md 15.3: the navigation pill shows the visible entry's "{chat} — {provider}", named
+  // "Pushed by {chat}, using {provider}". Pushes carry neither name, so both fall back.
+  await check("provenance", async () => {
+    await restore(web);
+    const seen = await controls(web, `(() => {
+      const label = document.querySelector(".provenance");
+      return { text: label.textContent, name: label.getAttribute("aria-label"), width: label.getBoundingClientRect().width, visible: !!label.offsetParent };
+    })()`);
+    assert(seen.visible && seen.width > 20, `the provenance is not shown: ${JSON.stringify(seen)}`);
+    assert.equal(seen.text, "Unknown chat — Unknown provider");
+    assert.equal(seen.name, "Pushed by \u2068Unknown chat\u2069, using \u2068Unknown provider\u2069");
+    const at = await placeOf(web, ".provenance");
+    await mouse.move(web.free.screen);
+    assert(!plain(await screen("provenance"), spread(at.screen, 12).map(device)), "the provenance is not on the screen");
+    console.log(`ok web: the navigation pill shows "${seen.text}"`);
+  });
+
+  // The Font Size control scales the pane's content: its popover's Increase, Decrease and Reset.
+  await check("font size", async () => {
+    await restore(web);
+    await mouse.press((await controlAt(web, "Font Size")).screen);
+    await until("the Font Size popover", () => shown(web, ".popover"), 5);
+    assert.equal(await resetText(), "100");
+    await mouse.press((await controlAt(web, "Increase font size")).screen);
+    await scaleIs(webScale, 1.1, "Increase font size");
+    await until("Reset showing 110", async () => await resetText() === "110", 5);
+    await screen("font size");
+    const decrease = await controlAt(web, "Decrease font size");
+    await mouse.press(decrease.screen);
+    await scaleIs(webScale, 1, "Decrease font size");
+    await mouse.press(decrease.screen);
+    await scaleIs(webScale, 0.9, "Decrease font size again");
+    await until("Reset showing 90", async () => await resetText() === "90", 5);
+    await mouse.press((await controlAt(web, "Reset font size, 90%")).screen);
+    await scaleIs(webScale, 1, "Reset font size");
+    await mouse.press((await controlAt(web, "Font Size")).screen);
+    await until("the popover closed", async () => !await shown(web, ".popover"), 5);
+    console.log("ok web: Font Size opens its popover, and Increase, Decrease and Reset scale the page");
+  });
+
+  // Cmd (macOS) or Ctrl with +, - and 0 scale the pane that has the keyboard. Minimizing closes the popover.
+  await check("font size shortcuts", async () => {
+    await restore(web);
+    await mouse.press((await controlAt(web, "Font Size")).screen);
+    await until("the Font Size popover", () => shown(web, ".popover"), 5);
+    await mouse.press(web.free.screen);
+    await bar(web, "minimized", "after a press with the popover open");
+    for (const [name, expected] of [["equal", 1.1], ["equal", 1.2], ["minus", 1.1], ["0", 1]]) {
+      await key(name);
+      await scaleIs(webScale, expected, `${mac ? "Cmd" : "Ctrl"} ${name}`);
+    }
+    await restore(web);
+    assert(!await shown(web, ".popover"), "the popover stayed open through minimizing");
+    console.log("ok web: the font size shortcuts scale the page; minimizing closed the popover");
+  });
+
+  // Browser Back, Forward and Reload follow the web page's own history.
+  await check("browser navigation", async () => {
+    await restore(web);
+    const where = async () => (await inspect(sitePage, "location.search")) ?? "";
+    assert((await controlAt(web, "Browser Back")).disabled, "Browser Back is enabled before the page has history");
+    assert((await controlAt(web, "Browser Forward")).disabled, "Browser Forward is enabled before the page has history");
+    await mouse.press(web.at(80, 45).screen);
+    await until("the linked page", async () => (await where()).includes("step=2"), 10);
+    await restore(web);
+    // A page that restores its scroll position on Back or Forward has been scrolled, which minimizes the controls, as it did before the redesign.
+    const enabled = async (name) => {
+      await restore(web);
+      return until(`${name} enabled`, async () => { const found = await controlAt(web, name); return !found.disabled && found; }, 10);
+    };
+    await mouse.press((await enabled("Browser Back")).screen);
+    await until("Browser Back", async () => !(await where()).includes("step=2"), 10);
+    await mouse.press((await enabled("Browser Forward")).screen);
+    await until("Browser Forward", async () => (await where()).includes("step=2"), 10);
+    const before = loads.filter((search) => search.includes("step=2")).length;
+    await restore(web);
+    await mouse.press((await controlAt(web, "Browser Reload")).screen);
+    await until("Browser Reload", () => loads.filter((search) => search.includes("step=2")).length > before, 10);
+    console.log("ok web: Browser Back, Forward and Reload");
+  });
+
   await check("drawing", async () => {
     await restore(web).catch(() => {});
-    await mouse.press(web.bar.screen);
+    await mouse.press((await controlAt(web, "Draw on pane")).screen);
     const since = events.length;
     // The drawing has the pane once the page stops seeing the mouse.
     await until("drawing opened", async () => {
@@ -359,7 +514,7 @@ try {
     await mouse.up(web.underLabel.screen);
     await labelShown(web, "drawing");
     // Draw, then Done beside it.
-    await mouse.press(web.at(web.bar.x + 24, web.bar.y).screen);
+    await mouse.press((await controlAt(web, "Done")).screen);
     const { annotation } = await until("the drawing was delivered", async () => {
       const read = await call("read", label);
       return read.annotation?.delivery === "delivered" && read;
@@ -392,6 +547,7 @@ try {
       return found.length === 2 && found;
     });
     const sibling = `${window.windowLabel}${panes.find((pane) => pane.paneId !== window.panes[0].paneId).paneLabel}`;
+    titles.set("sibling", sibling);
     await settled("show", sibling, page("sibling", "7a4a20"));
     const narrow = await until("the split page", () => sizes.get("web").width < web.width && sizes.get("web"));
     const left = paneAt("web", web.origin, narrow);
@@ -411,9 +567,9 @@ try {
     });
     await check("pop-out", async () => {
       await restore(left);
-      await mouse.press(left.at(left.bar.x + 29, left.bar.y).screen);
+      await mouse.press((await controlAt(left, "Expand pane")).screen);
       await until("the pane popped out", () => sizes.get("web").width === web.width);
-      const expand = web.at(web.bar.x + 29, web.bar.y);
+      const expand = await controlAt(web, "Restore pane layout");
       await mouse.press(web.free.screen);
       await mouse.wheel(web.free.screen);
       await until("the wheel in the expanded pane", () => events.at(-1)?.type === "scroll", 5);
@@ -446,6 +602,38 @@ try {
         await scrolled(kind, right, right.underLabel);
         await pause(300);
         await scrolled(kind, right, right.bar);
+        // Each pane has its own scale: the shortcut scales this one and leaves the other.
+        const [match, measure] = {
+          pdf: [(item) => item.url.includes("/pdf.html"), "document.querySelector('.page').getBoundingClientRect().width"],
+          markdown: [(item) => item.url.includes("kind=markdown"), "parseFloat(getComputedStyle(document.querySelector('article')).fontSize)"],
+          html: [(item) => item.url.startsWith("surf-view://document/"), "document.body.getBoundingClientRect().height"],
+        }[kind];
+        const size = () => inspect(match, measure);
+        const normal = await until(`${kind} measured`, size, 10);
+        await mouse.press(right.free.screen);
+        await key("equal");
+        await until(`${kind}: ${mac ? "Cmd" : "Ctrl"} + scales it`, async () => Math.abs(await size() / normal - 1.1) < 0.02, 10);
+        assert.equal(await webScale(), 1, "the other pane's scale changed");
+        await key("0");
+        await until(`${kind}: back to its normal size`, async () => await size() === normal, 10);
+        console.log(`ok ${kind}: scaled by the shortcut, alone`);
+        // Leave the mouse elsewhere: the next check moves to where it pressed.
+        await mouse.move(left.free.screen);
+      });
+    }
+    if (process.env.SURF_ACE_TEST_TTYD) {
+      await check("terminal", async () => {
+        start(process.env.SURF_ACE_TEST_TTYD, ["-p", "7682", "-i", "127.0.0.1", "-W", "sh"], process.env, "ttyd.log");
+        await settled("show", sibling, "--terminal", "http://127.0.0.1:7682/");
+        const terminal = (item) => item.url.startsWith("http://127.0.0.1:7682");
+        const size = () => inspect(terminal, "window.term?.options.fontSize");
+        const normal = await until("the terminal", size, 20);
+        await mouse.press(right.free.screen);
+        await key("equal");
+        await until(`terminal: ${mac ? "Cmd" : "Ctrl"} + scales its font`, async () => await size() > normal, 10);
+        await key("0");
+        await until("terminal: back to its normal font", async () => await size() === normal, 10);
+        console.log("ok terminal: scaled by the shortcut");
       });
     }
 
@@ -458,31 +646,12 @@ try {
       await writeFile(file, await version("reload1"));
       await settled("show", sibling, "--html", file);
       const pane = paneAt("reload1", right.origin, await until("the file's page", () => sizes.get("reload1")));
-      // Where Reload is inside the controls view, which sits centered at the bottom of the pane.
-      const [devtools] = (await readFile(join(out, "display", "DevToolsActivePort"), "utf8")).split("\n");
-      const controls = (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json())
-        .find(({ url, title }) => url.includes("/overlay.html?part=controls") && title === sibling);
-      const read = async () => {
-        const socket = new WebSocket(controls.webSocketDebuggerUrl);
-        await once(socket, "open");
-        const reply = once(socket, "message");
-        socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { returnByValue: true, expression: `(() => {
-          const button = document.querySelector("button[aria-label=Reload]");
-          const rect = button.getBoundingClientRect();
-          return { hidden: !button.offsetParent, minimized: !!document.querySelector(".dock")?.offsetParent,
-            x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, width: innerWidth, height: innerHeight };
-        })()` } }));
-        const { result: { result: { value } } } = JSON.parse((await reply)[0].data);
-        socket.close();
-        return value;
-      };
-      const reload = await until("the controls open", async () => {
-        const state = await read();
-        if (state.minimized) await mouse.press(pane.dock.screen);
-        return !state.minimized && state;
+      titles.set("reload1", sibling);
+      await until("the controls open", async () => {
+        if (await shown(pane, ".dock")) await mouse.press(pane.dock.screen);
+        return shown(pane, ".nav");
       }, 10);
-      assert(!reload.hidden, "Reload is not shown for a file");
-      const point = pane.at(Math.round((pane.width - reload.width) / 2) + reload.x, pane.height - 8 - reload.height + reload.y);
+      const point = await controlAt(pane, "Reload");
       await writeFile(file, await version("reload2"));
       await mouse.press(point.screen);
       await until("the edited file after Reload", () => sizes.get("reload2"), 10);
@@ -513,6 +682,13 @@ try {
         const after = (await lines()).filter((line) => line.startsWith("primary pressed")).length;
         console.log(`ok native program: the mouse under the label; a press on Restore toolbar reached ${after === before ? "the pane" : "the program"}`);
         assert.equal(after, before, "Restore toolbar over a native program");
+        await mouse.press((await controlAt(right, "Font Size")).screen);
+        await until("the Font Size popover over the native program", () => shown(right, ".popover"), 5);
+        await mouse.press((await controlAt(right, "Font Size")).screen);
+        await until("the popover closed", async () => !await shown(right, ".popover"), 5);
+        const later = (await lines()).filter((line) => line.startsWith("primary pressed")).length;
+        assert.equal(later, before, "Font Size over a native program");
+        console.log("ok native program: Font Size works over it");
       });
     }
   });

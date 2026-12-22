@@ -9,6 +9,10 @@ const args = new URL(location.href).searchParams;
 const kind = args.get("kind");
 const url = "/assets/" + encodeURIComponent(args.get("id") ?? "");
 host.classList.add("content-" + kind);
+// The pane's content scale (Font Size): larger text and pictures, as before the redesign.
+(window as unknown as { surfAceScale: (scale: number) => void }).surfAceScale = (scale) => {
+  document.documentElement.style.setProperty("--surf-ace-content-scale", String(scale));
+};
 
 async function response() {
   const result = await fetch(url);
