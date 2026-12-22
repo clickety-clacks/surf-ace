@@ -41,6 +41,11 @@ Font Size opens Decrease, Increase and Reset, which shows the percentage.
 Cmd on macOS, or Ctrl elsewhere, with +, - and 0 does the same for the pane
 with the keyboard. Each pane keeps its own scale, from 50% to 225%, for web
 pages, HTML, Markdown, images, PDFs and terminals.
+Cmd-[ and Cmd-] (Ctrl elsewhere) go Back and Forward. Outside a page's own
+typing, for example after pressing a control or while drawing, A starts
+drawing and D finishes it like Done. While a pane is drawn on, Back, Forward,
+Reload and the browser controls leave it as it is and say "Finish annotation
+(Done) to navigate".
 Reload reads that file again and repaints the entry in place, without a new
 history entry. It works when the display can read the file's path, for example
 on the same computer or a shared folder; otherwise the pane keeps its content
@@ -114,8 +119,8 @@ mouse and keyboard. It checks that content gets the mouse beneath the window
 and pane name, and that the controls minimize and come back, in one pane, in a
 split and expanded, with drawings and captures, and that a press on Reload for a file-backed pane
 reloads it. It also checks who pushed the
-content, Font Size and its keys on each kind of content, and Browser Back,
-Forward and Reload. Set `SURF_ACE_TEST_TTYD` to a ttyd binary to include a
+content, Font Size and its keys on each kind of content, Browser Back,
+Forward and Reload, navigation while drawing, and the A, D, Cmd-[ and Cmd-] keys. Set `SURF_ACE_TEST_TTYD` to a ttyd binary to include a
 terminal. It uses the database, service, CLI,
 `SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above.
 `SURF_ACE_TEST_MOUSE` is xdotool's path on an isolated X11 display, which also

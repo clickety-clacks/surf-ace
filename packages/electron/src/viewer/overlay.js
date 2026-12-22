@@ -151,9 +151,12 @@ function renderControls(state) {
     const name = text.pushedBy(isolate(chat), isolate(provider));
     parts.provenance.setAttribute("aria-label", name);
     parts.nav.title = text.pushedBy(chat, provider);
-    // Back and Forward announce the provenance they reach.
-    if (announced !== undefined && announced !== name) parts.announcer.textContent = name;
-    announced = name;
+    // Back and Forward announce the provenance they reach, also between entries with the same names.
+    if (announced !== undefined && announced !== state.provenance.entry) {
+      parts.announcer.textContent = "";
+      setTimeout(() => { parts.announcer.textContent = name; }, 50);
+    }
+    announced = state.provenance.entry;
   }
   parts.font.hidden = state.minimized;
   parts.popover.hidden = !state.fontSize;

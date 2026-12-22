@@ -185,6 +185,8 @@ type Frame = {
   popOut?: string;
   // The pane whose Font Size popover is open; one at a time.
   fontSize?: string;
+  // The pane the keyboard last acted on, for shortcuts typed outside any pane's content.
+  keyboard?: string;
   panes: Map<string, PaneView>;
   overlays: Map<string, PaneOverlays>;
   labels: View;
@@ -307,22 +309,18 @@ export class Views {
       const pane = [...frame.panes.values()].find((candidate) => candidate.id === id);
       const local = this.localWindow(frame.id);
       if (!pane || !local) return;
+      frame.keyboard = pane.id;
       if (action !== "fontSize" && action !== "smaller" && action !== "larger" && action !== "actualSize" && frame.fontSize) {
         frame.fontSize = undefined;
         this.redraw();
       }
-      const history = pane.view.webContents.navigationHistory;
       if (action === "fontSize") {
         frame.fontSize = frame.fontSize === id ? undefined : id;
         this.redraw();
       } else if (action === "smaller" || action === "larger" || action === "actualSize") {
         this.scaleContent(frame, pane, action);
-      } else if (action === "browserBack") {
-        if (history.canGoBack()) history.goBack();
-      } else if (action === "browserForward") {
-        if (history.canGoForward()) history.goForward();
-      } else if (action === "browserReload") {
-        pane.view.webContents.reload();
+      } else if (action === "back" || action === "forward" || action === "browserBack" || action === "browserForward" || action === "browserReload") {
+        this.step(frame, pane, action);
       } else if (action === "restore") {
         overlays.minimized = false;
         this.redraw();
@@ -330,7 +328,7 @@ export class Views {
         frame.popOut = frame.popOut === pane.ref ? undefined : pane.ref;
         this.redraw();
       } else if (action === "draw") {
-        void frame.window.webContents.executeJavaScript(`toggleDrawing(${JSON.stringify(id)})`).catch((error) => this.setError(String(error)));
+        this.toggleDrawing(frame, id);
       } else {
         const matching = panes(local.tree).find(({ blankEntryId }) => blankEntryId === id);
         if (matching) void this.local({ action, windowRef: local.ref, paneRef: matching.ref }).catch((error) => this.setError(String(error)));
@@ -427,6 +425,60 @@ export class Views {
   }
 
   // The Font Size popover and its shortcuts step the pane's content scale, except while drawing.
+  private toggleDrawing(frame: Frame, id: string) {
+    void frame.window.webContents.executeJavaScript(`toggleDrawing(${JSON.stringify(id)})`).catch((error) => this.setError(String(error)));
+  }
+
+  // Pane history and the web page's own history. While the pane is being drawn on, the content stays and
+  // the pane says why (DESIGN.md 15.4, 15.6), as Reload does.
+  private step(frame: Frame, pane: PaneView, action: "back" | "forward" | "browserBack" | "browserForward" | "browserReload") {
+    if (this.drawings.has(pane.id)) {
+      pane.notice = "Finish annotation (Done) to navigate";
+      this.redraw();
+      return;
+    }
+    const history = pane.view.webContents.navigationHistory;
+    if (action === "browserBack") {
+      if (history.canGoBack()) history.goBack();
+    } else if (action === "browserForward") {
+      if (history.canGoForward()) history.goForward();
+    } else if (action === "browserReload") {
+      pane.view.webContents.reload();
+    } else {
+      const local = this.localWindow(frame.id);
+      const matching = local && panes(local.tree).find(({ blankEntryId }) => blankEntryId === pane.id);
+      if (local && matching) void this.local({ action, windowRef: local.ref, paneRef: matching.ref }).catch((error) => this.setError(String(error)));
+    }
+  }
+
+  // DESIGN.md 15.2 keyboard defaults, as before the redesign: Cmd-[ and Cmd-] (Ctrl elsewhere) go Back and
+  // Forward; A enters annotation and D finishes it (Done) where the content does not own typing.
+  private shortcut(frame: Frame, pane: PaneView | undefined, input: Electron.Input, typing: boolean) {
+    if (input.type !== "keyDown" || !pane) return false;
+    const modifier = process.platform === "darwin" ? input.meta : input.control;
+    if (modifier && !input.alt && !input.shift && (input.key === "[" || input.key === "]")) {
+      // Ctrl-[ is Escape to a terminal program.
+      if (process.platform !== "darwin" && pane.entry?.kind === "terminal") return false;
+      this.step(frame, pane, input.key === "[" ? "back" : "forward");
+      return true;
+    }
+    if (typing || input.meta || input.control || input.alt) return false;
+    const key = input.key.toLowerCase();
+    const drawing = this.drawings.has(pane.id);
+    if ((key === "a" && !drawing) || (key === "d" && drawing)) {
+      this.toggleDrawing(frame, pane.id);
+      return true;
+    }
+    return false;
+  }
+
+  // Outside any pane's content: the pane being drawn on, else the one the keyboard last acted on.
+  private keyboardPane(frame: Frame) {
+    const all = [...frame.panes.values()];
+    return all.find((pane) => this.drawings.has(pane.id)) ?? all.find((pane) => pane.id === frame.keyboard) ??
+      (all.length === 1 ? all[0] : undefined);
+  }
+
   private scaleContent(frame: Frame, pane: PaneView, action: ScaleAction) {
     const local = this.localWindow(frame.id);
     const matching = local && panes(local.tree).find(({ blankEntryId }) => blankEntryId === pane.id);
@@ -633,9 +685,9 @@ export class Views {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
           annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
-          provenance: entry?.provenance ? { chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
+          provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
           scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: Math.max(0, rect.width - 2 * overlayInset),
-          browser: web && !draft ? { back: history.canGoBack(), forward: history.canGoForward() } : null,
+          browser: web ? { back: history.canGoBack(), forward: history.canGoForward() } : null,
           back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
           reload: !!entry && "sourcePath" in entry && entry.sourcePath !== undefined,
@@ -741,11 +793,16 @@ export class Views {
     frame.window.contentView.addChildView(view);
     // After a press on a control, the controls have the keyboard; the scale shortcuts still reach the pane.
     view.webContents.on("before-input-event", (event, input) => {
+      const pane = [...frame.panes.values()].find((candidate) => candidate.id === id);
+      if (!pane) return;
+      frame.keyboard = pane.id;
       const scale = scaleShortcut(input);
-      const pane = scale && [...frame.panes.values()].find((candidate) => candidate.id === id);
-      if (!scale || !pane) return;
-      event.preventDefault();
-      this.scaleContent(frame, pane, scale);
+      if (scale) {
+        event.preventDefault();
+        this.scaleContent(frame, pane, scale);
+      } else if (this.shortcut(frame, pane, input, false)) {
+        event.preventDefault();
+      }
     });
     const controls: Overlay = {
       view, size: { width: 0, height: 0, minimized: false }, queue: Promise.resolve(), ready: Promise.resolve(),
@@ -1235,16 +1292,28 @@ export class Views {
       }
       Menu.buildFromTemplate(items).popup({ window: frame.window });
     });
-    if (!pane) return;
+    if (!pane) {
+      // The window itself has the keyboard while a pane is drawn on.
+      contents.on("before-input-event", (event, input) => {
+        if (this.shortcut(frame, this.keyboardPane(frame), input, false)) event.preventDefault();
+      });
+      return;
+    }
     contents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith("https://") || url.startsWith("http://")) void shell.openExternal(url);
       return { action: "deny" };
     });
     contents.on("before-input-event", (event, input) => {
+      frame.keyboard = pane.id;
       const scale = scaleShortcut(input);
       if (scale) {
         event.preventDefault();
         this.scaleContent(frame, pane, scale);
+        return;
+      }
+      // The page owns ordinary typing, so only the modified shortcuts apply here.
+      if (this.shortcut(frame, pane, input, true)) {
+        event.preventDefault();
         return;
       }
       const modifier = process.platform === "darwin" ? input.meta : input.control;
@@ -1252,9 +1321,7 @@ export class Views {
       const action = input.key === "ArrowLeft" ? "back" : input.key === "ArrowRight" ? "forward" : undefined;
       if (!action) return;
       event.preventDefault();
-      const local = this.localWindow(frame.id);
-      const matching = local && panes(local.tree).find(({ blankEntryId }) => blankEntryId === pane.id);
-      if (local && matching) void this.local({ action, windowRef: local.ref, paneRef: matching.ref }).catch((error) => this.setError(String(error)));
+      this.step(frame, pane, action);
     });
   }
 

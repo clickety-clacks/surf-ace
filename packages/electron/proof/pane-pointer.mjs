@@ -274,6 +274,8 @@ try {
   }
   const shown = (pane, selector) => controls(pane, `!!document.querySelector(${JSON.stringify(selector)})?.offsetParent`);
   const key = (name) => mac ? tool("key", name) : tool("key", `ctrl+${name}`);
+  /** A key with no modifier. */
+  const type = (name) => mac ? tool("type", name) : tool("key", name);
 
   // Finds the page on the screen by moving over it.
   async function locate(name) {
@@ -682,6 +684,85 @@ try {
       }
       await mouse.move(left.free.screen);
       console.log("ok sibling: real names in the pill, named for assistive technology, truncated when long, and following Back and Forward");
+    });
+
+    // DESIGN.md 15.4, 15.6: while a pane is drawn on, Back, Forward, Cmd-[ and the browser controls leave its content
+    // and drawing in place and say "Finish annotation (Done) to navigate". DESIGN.md 15.2: A enters annotation and D
+    // finishes it. DESIGN.md 15.3, 15.8: Back to another entry with the same names is announced too.
+    await check("navigation while drawing", async () => {
+      const blocked = "Finish annotation (Done) to navigate";
+      const noticeOf = async (pane) => {
+        const notices = await inspect((item) => item.url.includes("/chrome.html"), `[...document.querySelectorAll("#labels .label")]
+          .filter((node) => !node.hidden).sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)
+          .map((node) => node.querySelector(".notice").textContent)`);
+        return titles.get(pane.name) === titles.get("sibling") ? notices.at(-1) : notices[0];
+      };
+      const drawing = (pane) => controls(pane, `[...document.querySelectorAll("button")].some((item) => item.textContent === "Done" && !!item.offsetParent)`);
+      const open = async (pane) => {
+        if (await shown(pane, ".dock")) await mouse.press(pane.dock.screen);
+        return shown(pane, ".provenance");
+      };
+      const entryName = () => controls(right, `document.querySelector(".provenance").getAttribute("aria-label")`);
+      // A new last entry with the same names as the last one, the long-named HTML.
+      const long = "A very long chat name that goes on about the quarterly numbers for every region and every product line";
+      const same = `Pushed by \u2068${long}\u2069, using \u2068Research Desk\u2069`;
+      await settled("--provider", "Research Desk", "show", sibling, "--markdown", join(out, "long.md"), "--chat", long);
+      const isMarkdown = async () => !!(await inspect((item) => item.url.includes("kind=markdown"), "1"));
+      await until("the markdown entry", isMarkdown, 10);
+      await controls(right, `window.surfAceSpoken = []; new MutationObserver(() => { const text = document.querySelector(".announcer").textContent;
+        if (text) surfAceSpoken.push(text); }).observe(document.querySelector(".announcer"), { childList: true, characterData: true, subtree: true }); 1`);
+
+      // Draw, with a stroke, then try every way back.
+      await until("the controls open", () => open(right), 10);
+      await mouse.press((await controlAt(right, "Draw on pane")).screen);
+      await until("drawing", () => drawing(right), 10);
+      await mouse.down(right.at(right.free.x, right.free.y + 40).screen);
+      await mouse.move(right.at(right.free.x + 60, right.free.y + 70).screen);
+      await mouse.up(right.at(right.free.x + 60, right.free.y + 70).screen);
+      await mouse.press((await controlAt(right, "Back")).screen);
+      await until(`the pane says "${blocked}"`, async () => await noticeOf(right) === blocked, 5);
+      await key("bracketleft");
+      await pause(1000);
+      assert(await drawing(right), "the drawing ended");
+      assert(await isMarkdown(), "Back replaced the content while drawing");
+      console.log("ok sibling: Back and Cmd-[ while drawing keep the content and the drawing, and say why");
+
+      // D is Done; the stroke is kept. Then Cmd-[ goes Back, and the same names are announced.
+      await type("d");
+      await until("Done by D", async () => !await drawing(right), 5);
+      const saved = await controls(right, `document.querySelector("button[aria-label='Draw on pane']").title`);
+      assert.notEqual(saved, "Draw on pane", "the stroke was not kept");
+      await key("bracketleft");
+      await until("Back after Done", async () => !await isMarkdown(), 10);
+      assert.equal(await entryName(), same);
+      await until("the same names announced", async () => (await controls(right, "surfAceSpoken")).includes(same), 5);
+      console.log(`ok sibling: D finished the drawing (${saved}); Cmd-[ then went Back, announced with the same names`);
+
+      // A enters annotation from the controls, and D leaves it.
+      await until("the controls open", () => open(right), 10);
+      await controlAt(right, "Font Size");
+      await mouse.press((await controlAt(right, "Font Size")).screen);
+      await mouse.press((await controlAt(right, "Font Size")).screen);
+      await type("a");
+      await until("drawing by A", () => drawing(right), 5);
+      await type("d");
+      await until("Done by D", async () => !await drawing(right), 5);
+      console.log("ok sibling: A entered annotation and D finished it");
+
+      // The web page's own Reload waits too.
+      await until("the controls open", () => open(left), 10);
+      await mouse.press((await controlAt(left, "Draw on pane")).screen);
+      await until("drawing", () => drawing(left), 10);
+      const loaded = loads.length;
+      await mouse.press((await controlAt(left, "Browser Reload")).screen);
+      await until(`the web pane says "${blocked}"`, async () => await noticeOf(left) === blocked, 5);
+      await pause(1000);
+      assert.equal(loads.length, loaded, "Browser Reload reloaded the page while drawing");
+      assert(await drawing(left), "the drawing ended");
+      await mouse.press((await controlAt(left, "Done")).screen);
+      await until("Done", async () => !await drawing(left), 5);
+      await mouse.move(left.free.screen);
+      console.log("ok web: Browser Reload while drawing keeps the page and says why");
     });
 
     if (process.env.SURF_ACE_TEST_TTYD) {
