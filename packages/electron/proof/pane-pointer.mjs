@@ -653,6 +653,37 @@ try {
         await mouse.move(left.free.screen);
       });
     }
+    // DESIGN.md 15.3, 15.8: with real names, the pill's accessible name is "Pushed by {chat}, using {provider}", a long
+    // name is truncated rather than wrapped, and Back and Forward show each entry's own names.
+    await check("provenance names", async () => {
+      const long = "A very long chat name that goes on about the quarterly numbers for every region and every product line";
+      await settled("--provider", "Research Desk", "show", sibling, "--html", join(out, "long.html"), "--chat", long);
+      const open = async () => {
+        if (await shown(right, ".dock")) await mouse.press(right.dock.screen);
+        return shown(right, ".provenance");
+      };
+      const label = () => controls(right, `(() => { const label = document.querySelector(".provenance"), chat = label.querySelector("bdi");
+        return { text: label.textContent, name: label.getAttribute("aria-label"), visible: !!label.offsetParent,
+          truncated: label.classList.contains("collapsed") || chat.scrollWidth > chat.clientWidth }; })()`);
+      const shows = (text) => until(`the pill shows "${text}"`, async () => (await label()).text === text, 10);
+      await until("the controls open", open, 10);
+      await shows(`${long} — Research Desk`);
+      const seen = await label();
+      assert(seen.visible, "the provenance is not shown");
+      assert.equal(seen.name, `Pushed by \u2068${long}\u2069, using \u2068Research Desk\u2069`);
+      assert(seen.truncated, "the long chat name is not truncated");
+      for (const [button, text] of [["Back", "Quarterly numbers — Research Desk"], ["Back", "Unknown chat — Unknown provider"],
+        ["Forward", "Quarterly numbers — Research Desk"]]) {
+        await until("the controls open", open, 10);
+        await mouse.press((await controlAt(right, button)).screen);
+        await shows(text);
+        assert.equal((await label()).name, text.startsWith("Unknown") ? "Pushed by \u2068Unknown chat\u2069, using \u2068Unknown provider\u2069"
+          : "Pushed by \u2068Quarterly numbers\u2069, using \u2068Research Desk\u2069");
+      }
+      await mouse.move(left.free.screen);
+      console.log("ok sibling: real names in the pill, named for assistive technology, truncated when long, and following Back and Forward");
+    });
+
     if (process.env.SURF_ACE_TEST_TTYD) {
       await check("terminal", async () => {
         start(process.env.SURF_ACE_TEST_TTYD, ["-p", "7682", "-i", "127.0.0.1", "-W", "sh"], process.env, "ttyd.log");
