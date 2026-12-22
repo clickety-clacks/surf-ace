@@ -1759,11 +1759,7 @@ private extension View {
     @ViewBuilder
     func surfAceSpatialIdentityDepthOffset() -> some View {
         #if os(visionOS)
-        if Bundle.main.bundleIdentifier == SurfAceSpatialIdentityLayout.bundleIdentifier {
-            self.offset(z: SurfAceSpatialIdentityLayout.depthOffset)
-        } else {
-            self
-        }
+        self.offset(z: SurfAceSpatialIdentityLayout.depthOffset)
         #else
         self
         #endif
@@ -1772,11 +1768,7 @@ private extension View {
     @ViewBuilder
     func surfAceSpatialChromeDepthOffset() -> some View {
         #if os(visionOS)
-        if Bundle.main.bundleIdentifier == SurfAceSpatialIdentityLayout.bundleIdentifier {
-            self.offset(z: SurfAceSpatialChromeDepthLayout.depthOffset)
-        } else {
-            self
-        }
+        self.offset(z: SurfAceSpatialChromeDepthLayout.depthOffset)
         #else
         self
         #endif
