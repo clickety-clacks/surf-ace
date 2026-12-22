@@ -31,13 +31,25 @@ Author HTML, PDF, Markdown, image, canvas and video use the packaged viewers.
 The saved state and history remain available when control is disconnected.
 Pane content fills the whole pane; there is no header or address bar. Each
 pane shows its window letter and pane number at the bottom right, and its
-controls float at the bottom center: Back and Forward when that history
-exists, Reload when the visible entry was shown from a file, the drawing
-control, and Expand or Restore when the window is split. Reload reads that
-file again and repaints the entry in place, without a new history entry. It
-works when the display can read the file's path, for example on the same
-computer or a shared folder; otherwise the pane keeps its content and shows
-a notice.
+controls float at the bottom center: Browser Back, Browser Forward and Browser
+Reload for a web page; Back and Forward when that history exists, beside who
+pushed the content ("{chat} — {provider}"); Reload when the visible entry
+was shown from a file; Font Size; the drawing control; and
+Expand or Restore when the window is split. In a narrow pane the controls wrap,
+and open controls that would reach the name sit above it.
+Font Size opens Decrease, Increase and Reset, which shows the percentage.
+Cmd on macOS, or Ctrl elsewhere, with +, - and 0 does the same for the pane
+with the keyboard. Each pane keeps its own scale, from 50% to 225%, for web
+pages, HTML, Markdown, images, PDFs and terminals.
+Cmd-[ and Cmd-] (Super-[ and Super-] elsewhere) go Back and Forward. Outside a page's own
+typing, for example after pressing a control or while drawing, A starts
+drawing and D finishes it like Done. While a pane is drawn on, Back, Forward,
+Reload and the browser controls leave it as it is and say "Finish annotation
+(Done) to navigate".
+Reload reads that file again and repaints the entry in place, without a new
+history entry. It works when the display can read the file's path, for example
+on the same computer or a shared folder; otherwise the pane keeps its content
+and shows a notice.
 The name is a picture above the content: it never takes the mouse, so the
 content beneath it gets every click, hover, scroll and drag.
 A press, scroll, selection or followed link in a pane's content minimizes that
@@ -103,10 +115,13 @@ appliance exercises separately verify their actual shipped environments.
 ## Mouse exercise
 
 `pnpm test:e2e:pointer /absolute/evidence` drives the app with the system's own
-mouse. It checks that content gets the mouse beneath the window and pane name,
-and that the controls minimize and come back, in one pane, in a split and
-expanded, with drawings and captures, and that a press on Reload for a
-file-backed pane reloads it. It uses the database, service, CLI,
+mouse and keyboard. It checks that content gets the mouse beneath the window
+and pane name, and that the controls minimize and come back, in one pane, in a
+split and expanded, with drawings and captures, and that a press on Reload for a file-backed pane
+reloads it. It also checks who pushed the
+content, Font Size and its keys on each kind of content, Browser Back,
+Forward and Reload, navigation while drawing, and the A, D, Cmd-[ and Cmd-] keys. Set `SURF_ACE_TEST_TTYD` to a ttyd binary to include a
+terminal. It uses the database, service, CLI,
 `SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above.
 `SURF_ACE_TEST_MOUSE` is xdotool's path on an isolated X11 display, which also
 needs ImageMagick's `import`, or on macOS the program built by `swiftc

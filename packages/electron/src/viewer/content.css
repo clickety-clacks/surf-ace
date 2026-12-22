@@ -1,8 +1,9 @@
-:root { font: 16px system-ui, sans-serif; color: #243247; background: #fff; }
+:root { --surf-ace-content-scale: 1; font: calc(16px * var(--surf-ace-content-scale)) system-ui, sans-serif; color: #243247; background: #fff; }
 body { margin: 0; }
 main { min-height: 100vh; }
 main.content-image, main.content-video { display: grid; place-items: center; background: #1e2736; }
 img, video { display: block; max-width: 100%; max-height: 100vh; object-fit: contain; }
+img { max-width: calc(100% * var(--surf-ace-content-scale)); max-height: calc(100vh * var(--surf-ace-content-scale)); }
 article { max-width: 72ch; margin: auto; padding: 1rem 1.5rem; }
 pre { overflow: auto; background: #f3f5f9; padding: .75rem; }
 table { border-collapse: collapse; }
