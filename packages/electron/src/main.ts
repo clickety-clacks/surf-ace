@@ -377,7 +377,34 @@ function savedLocalNativeClose(window: LocalWindow): LocalEdit | undefined {
   if (pane) return { action: "close", windowRef: window.ref, paneRef: pane.ref };
 }
 
+// DESIGN.md surf_ace_push sourcePath: Reload re-reads the file a visible entry was shown from and
+// repaints it in place. It adds no history entry. A file the display cannot read leaves the content
+// as it was and says so on the pane (DESIGN.md 15.4).
+async function reloadFromSource(windowRef: string, paneRef: string) {
+  const found = locate(store.state, windowRef, paneRef);
+  const entry = found && current(found.pane);
+  if (!entry || !("sourcePath" in entry) || entry.sourcePath === undefined) return;
+  // Content replacement waits for Done while the pane is being drawn on (DESIGN.md 15.4, 15.6).
+  const blocked = () => views.drawing(paneRef) && (views.paneNotice(paneRef, "Finish annotation (Done) to navigate"), true);
+  if (blocked()) return;
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(entry.sourcePath);
+  } catch (error) {
+    views.paneNotice(paneRef, `Could not reload ${entry.sourcePath} · ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const written = await windowEdit(windowRef, () => store.order(async () => {
+    const now = locate(store.state, windowRef, paneRef);
+    if (!now || current(now.pane)?.entryId !== entry.entryId || blocked()) return false;
+    await store.writeAsset(entry.entryId, bytes);
+    return true;
+  }));
+  if (written) views.repaint(paneRef, entry.entryId);
+}
+
 async function localEdit(edit: LocalEdit) {
+  if (edit.action === "reload") return reloadFromSource(edit.windowRef, edit.paneRef);
   const requested = edit;
   let resumeBeforeRequested = false;
   let entry: Entry | undefined;
@@ -1342,6 +1369,7 @@ async function commitCommand(message: Command, key: string, signature: string, s
           const entry = makeEntry({
             kind: String(args.kind), url: typeof args.url === "string" ? args.url : undefined,
             file: args.file as BlobDescriptor | undefined,
+            sourcePath: typeof args.sourcePath === "string" ? args.sourcePath : undefined,
           });
           if ("mediaType" in entry) {
             if (!staged) throw new EditError("transfer_interrupted", "Complete file bytes are unavailable");

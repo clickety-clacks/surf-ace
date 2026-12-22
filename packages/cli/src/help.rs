@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("list", "list", "Read the selected fleet directory"),
     ("fleet switch", "fleet switch --to URL --expect-fleet FLEET_ID", "Select another fleet after confirming its identity"),
-    ("show", "show ADDRESS URL | show ADDRESS --html|--markdown|--pdf|--image|--video|--canvas FILE | show ADDRESS --terminal URL [--chat NAME]", "Commit a website, authored file, or supported terminal target; the pane shows who pushed it as the --chat name and the --provider product name"),
+    ("show", "show ADDRESS URL | show ADDRESS --html|--markdown|--pdf|--image|--video|--canvas FILE | show ADDRESS --terminal URL [--chat NAME]", "Commit a website, authored file, or supported terminal target; the pane shows who pushed it as the --chat name and the --provider product name; a file show also sends the file's absolute path, which the display's Reload reads again"),
     ("status", "status REQUEST_ID", "Read a receipt in its original fleet"),
     ("retry", "retry REQUEST_ID", "Reconcile and replay a confirmed uncommitted request using its original identity"),
     ("requests", "requests", "Find saved request IDs, including after interruption before output"),

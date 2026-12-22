@@ -31,7 +31,7 @@ export type LocalEdit =
   { action: "split"; windowRef: string; paneRef: string; direction?: "horizontal" | "vertical" } |
   { action: "resize"; windowRef: string; paneRef: string; splitId: string; weights: number[] } |
   { action: "scale"; windowRef: string; paneRef: string; scale: number } |
-  { action: "close" | "back" | "forward" | "pdf" | "clear"; windowRef: string; paneRef: string } |
+  { action: "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
   { action: "url"; windowRef: string; paneRef: string; url: string };
 
 const origin = "surf-view://app";
@@ -115,6 +115,8 @@ type PaneView = {
   ready: Promise<void>;
   phase: "loading" | "loaded" | "displayed" | "failed";
   message?: string;
+  // A notice about a local action on this pane; it lasts until the pane shows other content.
+  notice?: string;
   observing: boolean;
   pdfPaint?: PdfPaint;
   selection: string;
@@ -266,7 +268,7 @@ export class Views {
       found.overlays.controls.size = { width: Math.ceil(width), height: Math.ceil(height), minimized };
       this.redraw();
     });
-    ipcMain.on("surf-ace-overlay-action", (event, action: "back" | "forward" | "draw" | "popOut" | "restore") => {
+    ipcMain.on("surf-ace-overlay-action", (event, action: "back" | "forward" | "reload" | "draw" | "popOut" | "restore") => {
       const found = this.overlayFor(event.sender);
       if (!found) return;
       const { frame, id, overlays } = found;
@@ -327,6 +329,33 @@ export class Views {
 
   setStatus(status: string) {
     this.status = status;
+    this.redraw();
+  }
+
+  // A non-blocking notice on one pane; the next content change clears it (DESIGN.md 15.4).
+  paneNotice(paneRef: string, message: string) {
+    for (const frame of this.frames.values()) {
+      const pane = frame.panes.get(paneRef);
+      if (pane) pane.notice = message;
+    }
+    this.redraw();
+  }
+
+  // Whether the pane is in annotation mode, between Draw and Done.
+  drawing(paneRef: string) {
+    for (const frame of this.frames.values()) {
+      const pane = frame.panes.get(paneRef);
+      if (pane && this.drawings.has(pane.id)) return true;
+    }
+    return false;
+  }
+
+  // Paints the visible entry again from its saved file, keeping its place in history.
+  repaint(paneRef: string, entryId: string) {
+    for (const frame of this.frames.values()) {
+      const pane = frame.panes.get(paneRef);
+      if (pane?.entry?.entryId === entryId) this.navigate(frame, pane, pane.entry);
+    }
     this.redraw();
   }
 
@@ -544,10 +573,11 @@ export class Views {
           ...provenanceText(entry),
           back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
+          reload: !!entry && "sourcePath" in entry && entry.sourcePath !== undefined,
         });
         const identity = {
           windowLabel: windowName?.windowLabel, paneLabel: label, fontSize: Math.min(rect.width, rect.height) / 4,
-          connection: this.connection(), notice: [this.error || (this.connection() === "ok" ? "" : this.status), pane.message]
+          connection: this.connection(), notice: [this.error || (this.connection() === "ok" ? "" : this.status), pane.message, pane.notice]
             .filter(Boolean).join(" · "),
         };
         return { ref: pane.id, rect, hidden, drawing: draft?.frame.frameId, label: identity };
@@ -928,6 +958,7 @@ export class Views {
     pane.unresponsive = false;
     pane.phase = "loading";
     pane.message = undefined;
+    pane.notice = undefined;
     pane.selection = "";
     pane.scrollOffset = { x: 0, y: 0 };
     this.browserHooks?.onDocumentNavigate?.(contents, pane.ref, pane.documentId);

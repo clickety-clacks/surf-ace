@@ -359,6 +359,9 @@ fn run_pane(
             .spool(request.id, &source.path, source.media_type)
             .map_err(local)?;
         action.args["file"] = json!(blob);
+        // DESIGN.md surf_ace_push sourcePath: the display's Reload re-reads this file.
+        let source_path = std::path::absolute(&source.path).map_err(local)?;
+        action.args["sourcePath"] = json!(source_path.to_string_lossy());
     }
     request.args = action.args;
     if matches!(request.action.as_str(), "target.register" | "target.apply") {

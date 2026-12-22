@@ -26,6 +26,8 @@ address. Websites open directly in the pane's browser. Use `--html`,
 The pane shows who pushed its content. Name your product with the global
 `--provider NAME` option and the conversation with `--chat NAME` on `show`,
 for example `surf-ace --provider "Tight Beam" show 114 URL --chat "Q3 review"`.
+A file show also sends the file's absolute path. When the display can read
+that path, its Reload button reads the edited file again.
 Use `--terminal URL` on a display that supports terminal content.
 
 Read the returned `state`. `pending` means the action is still in progress.
