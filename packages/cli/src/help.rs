@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("list", "list", "Read the selected fleet directory"),
     ("fleet switch", "fleet switch --to URL --expect-fleet FLEET_ID", "Select another fleet after confirming its identity"),
-    ("show", "show ADDRESS URL | show ADDRESS --html|--markdown|--pdf|--image|--video|--canvas FILE | show ADDRESS --terminal URL", "Commit a website, authored file, or supported terminal target"),
+    ("show", "show ADDRESS URL | show ADDRESS --html|--markdown|--pdf|--image|--video|--canvas FILE | show ADDRESS --terminal URL [--chat NAME]", "Commit a website, authored file, or supported terminal target; the pane shows who pushed it as the --chat name and the --provider product name"),
     ("status", "status REQUEST_ID", "Read a receipt in its original fleet"),
     ("retry", "retry REQUEST_ID", "Reconcile and replay a confirmed uncommitted request using its original identity"),
     ("requests", "requests", "Find saved request IDs, including after interruption before output"),
@@ -72,7 +72,7 @@ pub fn document(words: &[String]) -> Result<Value> {
     let global = json!({
         "binary":"surf-ace",
         "version":env!("SURF_ACE_BUILD_VERSION"),
-        "options":["--service URL","--state-root DIR"],
+        "options":["--service URL","--state-root DIR","--provider NAME"],
         "environment":["SURF_ACE_URL"],
         "address":"Pane number or full address",
         "cursor":"ann1:EPOCH:SEQ",

@@ -17,6 +17,9 @@ from `SURF_ACE_URL` or `--service URL`. The first session binds its state
 root to the selected fleet. Use the same `--state-root DIR` for requests,
 capture output recovery and annotation consumer operations. Without it,
 the CLI uses the platform's local data directory under `surf-ace`.
+`--provider NAME` gives the product name and `show ... --chat NAME` the
+conversation name that the display shows as the content's provenance. Each
+history entry keeps the names it was shown with.
 
 A hint can locate the same fleet at a new address. To deliberately select
 another fleet, use `fleet switch --to URL --expect-fleet FLEET_ID` with the

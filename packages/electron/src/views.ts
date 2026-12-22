@@ -13,6 +13,14 @@ export const WEB_VIEW_CONTENT_KINDS = new Set<string>([
   "url", "html", "markdown", "image", "video", "canvas", "terminal",
 ]);
 
+// The visible entry's own provenance (DESIGN.md 15.8): `{chat} — {provider}` and its accessible name.
+function provenanceText(entry?: Entry) {
+  if (!entry?.provenance) return { provenance: "", provenanceName: "" };
+  const chat = entry.provenance.friendlyChatName ?? "Unknown chat";
+  const provider = entry.provenance.providerName ?? "Unknown provider";
+  return { provenance: `${chat} — ${provider}`, provenanceName: `Pushed by ${chat}, using ${provider}` };
+}
+
 export function isWebViewEntry(entry?: Entry): boolean {
   return !!entry && WEB_VIEW_CONTENT_KINDS.has(entry.kind);
 }
@@ -533,7 +541,7 @@ export class Views {
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
           annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
-          provenance: entry?.provenance?.controllerId ?? "",
+          ...provenanceText(entry),
           back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
         });

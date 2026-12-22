@@ -110,3 +110,11 @@ Linux compositor, set `SURF_ACE_TEST_COMPOSITOR` to its path and
 `SURF_ACE_TEST_NATIVE` to the appliance's built proof window.
 `SURF_ACE_TEST_ROTATION` and `SURF_ACE_TEST_SCALE` select the output's rotation
 in degrees and its scale.
+
+## Provenance exercise
+
+`pnpm test:e2e:provenance /absolute/evidence` shows content with the real CLI
+using `--provider` and `--chat` names, and without them, then checks that the
+pane's controls name the visible entry's own chat and provider after each push
+and after Back and Forward, with `Unknown chat` and `Unknown provider` for an
+unnamed push. It uses the database, service and CLI settings above.

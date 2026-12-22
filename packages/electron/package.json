@@ -12,7 +12,8 @@
     "start": "pnpm run build && electron .",
     "test": "node --test ./dist/test/*.test.js",
     "test:e2e": "node ./proof/exercise.mjs",
-    "test:e2e:pointer": "node ./proof/pane-pointer.mjs"
+    "test:e2e:pointer": "node ./proof/pane-pointer.mjs",
+    "test:e2e:provenance": "node ./proof/provenance-names.mjs"
   },
   "dependencies": {
     "@surf-ace/protocol": "workspace:*",
