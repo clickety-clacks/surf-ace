@@ -276,6 +276,10 @@ try {
   const key = (name) => mac ? tool("key", name) : tool("key", `ctrl+${name}`);
   /** A key with no modifier. */
   const type = (name) => mac ? tool("type", name) : tool("key", name);
+  /** A key with Meta: Command on macOS, Super elsewhere. */
+  const meta = (name) => mac ? tool("key", name) : tool("key", `super+${name}`);
+  /** Back by Cmd (macOS) or Ctrl with Alt and the left arrow. */
+  const altBack = () => mac ? tool("altkey", "left") : tool("key", "ctrl+alt+Left");
 
   // Finds the page on the screen by moving over it.
   async function locate(name) {
@@ -713,30 +717,52 @@ try {
         if (text) surfAceSpoken.push(text); }).observe(document.querySelector(".announcer"), { childList: true, characterData: true, subtree: true }); 1`);
 
       // Draw, with a stroke, then try every way back.
+      const start = right.at(right.free.x, right.free.y + 40), end = right.at(right.free.x + 60, right.free.y + 70);
+      // Stroke-coloured pixels on the open drawing.
+      const ink = () => inspect((item) => item.url.includes("/chrome.html"), `(() => {
+        const canvas = document.querySelector("canvas.drawing");
+        if (!canvas) return 0;
+        const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+        let count = 0;
+        for (let index = 0; index < data.length; index += 4) {
+          if (Math.abs(data[index] - 242) < 24 && Math.abs(data[index + 1] - 101) < 24 && Math.abs(data[index + 2] - 76) < 24) count++;
+        }
+        return count;
+      })()`);
       await until("the controls open", () => open(right), 10);
       await mouse.press((await controlAt(right, "Draw on pane")).screen);
       await until("drawing", () => drawing(right), 10);
-      await mouse.down(right.at(right.free.x, right.free.y + 40).screen);
-      await mouse.move(right.at(right.free.x + 60, right.free.y + 70).screen);
-      await mouse.up(right.at(right.free.x + 60, right.free.y + 70).screen);
+      await mouse.move(start.screen);
+      await mouse.down(start.screen);
+      await mouse.move(right.at(right.free.x + 30, right.free.y + 55).screen);
+      await mouse.move(end.screen);
+      await mouse.up(end.screen);
+      const inked = await until("the stroke on the drawing", async () => { const count = await ink(); return count > 20 && count; }, 5);
+      // The drawing has the keyboard after the stroke.
+      await altBack();
+      await until(`the pane says "${blocked}" after Alt+Left`, async () => await noticeOf(right) === blocked, 5);
+      await meta("bracketleft");
       await mouse.press((await controlAt(right, "Back")).screen);
-      await until(`the pane says "${blocked}"`, async () => await noticeOf(right) === blocked, 5);
-      await key("bracketleft");
+      await meta("bracketleft");
       await pause(1000);
       assert(await drawing(right), "the drawing ended");
       assert(await isMarkdown(), "Back replaced the content while drawing");
-      console.log("ok sibling: Back and Cmd-[ while drawing keep the content and the drawing, and say why");
+      assert((await ink()) >= inked, "the stroke was lost");
+      console.log("ok sibling: Alt+Left, Cmd-[ and Back while drawing keep the content and the stroke, and say why");
 
       // D is Done; the stroke is kept. Then Cmd-[ goes Back, and the same names are announced.
       await type("d");
       await until("Done by D", async () => !await drawing(right), 5);
-      const saved = await controls(right, `document.querySelector("button[aria-label='Draw on pane']").title`);
-      assert.notEqual(saved, "Draw on pane", "the stroke was not kept");
-      await key("bracketleft");
+      const file = join(out, "drawn-markdown.png");
+      const { width } = await settled("capture", sibling, "--out", file, "--include-drawings");
+      const picture = pixelEvidence.decodePng(await readFile(file));
+      const [x, y] = [right.free.x + 30, right.free.y + 55].map((value) => Math.round(value * width / right.width));
+      assert(!plain(picture, spread({ x, y }, 8).map((point) => [point.x, point.y])), "the saved drawing has no stroke");
+      await meta("bracketleft");
       await until("Back after Done", async () => !await isMarkdown(), 10);
       assert.equal(await entryName(), same);
       await until("the same names announced", async () => (await controls(right, "surfAceSpoken")).includes(same), 5);
-      console.log(`ok sibling: D finished the drawing (${saved}); Cmd-[ then went Back, announced with the same names`);
+      console.log("ok sibling: D finished the drawing with its stroke; Cmd-[ then went Back, announced with the same names");
 
       // A enters annotation from the controls, and D leaves it.
       await until("the controls open", () => open(right), 10);

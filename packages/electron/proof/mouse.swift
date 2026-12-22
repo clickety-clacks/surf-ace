@@ -1,14 +1,14 @@
 // The macOS mouse for pane-pointer.mjs: mouse move|down|drag|up|scroll X Y, mouse key equal|minus|0|bracketleft|bracketright
-// (with Command), or mouse type a|d (no modifier)
+// (with Command), mouse altkey left (with Command and Option), or mouse type a|d (no modifier)
 import CoreGraphics
 import Foundation
 
 let arguments = CommandLine.arguments
-if arguments[1] == "key" || arguments[1] == "type" {
-  let codes: [String: CGKeyCode] = ["equal": 0x18, "minus": 0x1B, "0": 0x1D, "bracketleft": 0x21, "bracketright": 0x1E, "a": 0x00, "d": 0x02]
+if arguments[1] == "key" || arguments[1] == "altkey" || arguments[1] == "type" {
+  let codes: [String: CGKeyCode] = ["equal": 0x18, "minus": 0x1B, "0": 0x1D, "bracketleft": 0x21, "bracketright": 0x1E, "a": 0x00, "d": 0x02, "left": 0x7B]
   for down in [true, false] {
     let event = CGEvent(keyboardEventSource: nil, virtualKey: codes[arguments[2]]!, keyDown: down)!
-    event.flags = arguments[1] == "key" ? .maskCommand : []
+    event.flags = arguments[1] == "key" ? .maskCommand : arguments[1] == "altkey" ? [.maskCommand, .maskAlternate] : []
     event.post(tap: .cghidEventTap)
     usleep(30_000)
   }

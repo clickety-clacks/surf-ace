@@ -41,7 +41,7 @@ Font Size opens Decrease, Increase and Reset, which shows the percentage.
 Cmd on macOS, or Ctrl elsewhere, with +, - and 0 does the same for the pane
 with the keyboard. Each pane keeps its own scale, from 50% to 225%, for web
 pages, HTML, Markdown, images, PDFs and terminals.
-Cmd-[ and Cmd-] (Ctrl elsewhere) go Back and Forward. Outside a page's own
+Cmd-[ and Cmd-] (Super-[ and Super-] elsewhere) go Back and Forward. Outside a page's own
 typing, for example after pressing a control or while drawing, A starts
 drawing and D finishes it like Done. While a pane is drawn on, Back, Forward,
 Reload and the browser controls leave it as it is and say "Finish annotation

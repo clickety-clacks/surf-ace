@@ -261,6 +261,8 @@ export class Views {
     }) => {
       const frame = this.frames.get(input.windowRef);
       if (frame?.window.webContents !== event.sender) return false;
+      // The pane drawn on last has the window's keyboard.
+      if (input.action === "begin" || input.action === "stroke") frame.keyboard = input.paneRef;
       try {
         if (input.action === "begin") return await this.beginDrawing(frame, input.paneRef);
         const draft = this.drawings.get(input.paneRef);
@@ -426,6 +428,7 @@ export class Views {
 
   // The Font Size popover and its shortcuts step the pane's content scale, except while drawing.
   private toggleDrawing(frame: Frame, id: string) {
+    frame.keyboard = id;
     void frame.window.webContents.executeJavaScript(`toggleDrawing(${JSON.stringify(id)})`).catch((error) => this.setError(String(error)));
   }
 
@@ -451,15 +454,18 @@ export class Views {
     }
   }
 
-  // DESIGN.md 15.2 keyboard defaults, as before the redesign: Cmd-[ and Cmd-] (Ctrl elsewhere) go Back and
-  // Forward; A enters annotation and D finishes it (Done) where the content does not own typing.
+  // DESIGN.md 15.2 keyboard defaults, as before the redesign: Cmd-[ and Cmd-] (Meta on every platform) go Back and
+  // Forward; A enters annotation and D finishes it (Done) where the content does not own typing. The modifier with
+  // Alt and an arrow also goes Back and Forward.
   private shortcut(frame: Frame, pane: PaneView | undefined, input: Electron.Input, typing: boolean) {
     if (input.type !== "keyDown" || !pane) return false;
-    const modifier = process.platform === "darwin" ? input.meta : input.control;
-    if (modifier && !input.alt && !input.shift && (input.key === "[" || input.key === "]")) {
-      // Ctrl-[ is Escape to a terminal program.
-      if (process.platform !== "darwin" && pane.entry?.kind === "terminal") return false;
+    if (input.meta && !input.alt && !input.shift && !input.control && (input.key === "[" || input.key === "]")) {
       this.step(frame, pane, input.key === "[" ? "back" : "forward");
+      return true;
+    }
+    const modifier = process.platform === "darwin" ? input.meta : input.control;
+    if (modifier && input.alt && (input.key === "ArrowLeft" || input.key === "ArrowRight")) {
+      this.step(frame, pane, input.key === "ArrowLeft" ? "back" : "forward");
       return true;
     }
     if (typing || input.meta || input.control || input.alt) return false;
@@ -472,10 +478,10 @@ export class Views {
     return false;
   }
 
-  // Outside any pane's content: the pane being drawn on, else the one the keyboard last acted on.
+  // Outside any pane's content: the pane the keyboard last acted on, such as the one drawn on last.
   private keyboardPane(frame: Frame) {
     const all = [...frame.panes.values()];
-    return all.find((pane) => this.drawings.has(pane.id)) ?? all.find((pane) => pane.id === frame.keyboard) ??
+    return all.find((pane) => pane.id === frame.keyboard) ?? all.find((pane) => this.drawings.has(pane.id)) ??
       (all.length === 1 ? all[0] : undefined);
   }
 
@@ -1312,16 +1318,7 @@ export class Views {
         return;
       }
       // The page owns ordinary typing, so only the modified shortcuts apply here.
-      if (this.shortcut(frame, pane, input, true)) {
-        event.preventDefault();
-        return;
-      }
-      const modifier = process.platform === "darwin" ? input.meta : input.control;
-      if (!modifier || !input.alt || input.type !== "keyDown") return;
-      const action = input.key === "ArrowLeft" ? "back" : input.key === "ArrowRight" ? "forward" : undefined;
-      if (!action) return;
-      event.preventDefault();
-      this.step(frame, pane, action);
+      if (this.shortcut(frame, pane, input, true)) event.preventDefault();
     });
   }
 
