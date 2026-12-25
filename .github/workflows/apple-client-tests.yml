@@ -53,6 +53,7 @@ jobs:
           name: apple-ipad-tests
           path: ${{ runner.temp }}/apple-ipad-tests.xcresult
           if-no-files-found: warn
+          retention-days: 3
       - name: Delete the job simulator
         if: always()
         run: |

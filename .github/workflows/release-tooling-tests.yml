@@ -117,6 +117,7 @@ jobs:
           path: build/release/tightbeam
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 3
 
   smoke-linux:
     needs: package-linux
@@ -159,3 +160,4 @@ jobs:
             linux-smoke.json
             linux-smoke-stderr.log
             linux-smoke-evidence/
+          retention-days: 3
