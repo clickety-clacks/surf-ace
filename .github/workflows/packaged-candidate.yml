@@ -98,6 +98,7 @@ jobs:
           path: candidate-${{ matrix.component }}/
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 1
 
   assemble:
     needs: [identity, package]
@@ -135,6 +136,7 @@ jobs:
           path: candidate/
           include-hidden-files: true
           if-no-files-found: error
+          retention-days: 7
       - name: Report retained candidate identity
         env:
           ARTIFACT_ID: ${{ steps.candidate.outputs.artifact-id }}

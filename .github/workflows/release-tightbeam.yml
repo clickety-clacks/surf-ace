@@ -227,7 +227,7 @@ jobs:
           name: tightbeam-cli-help-linux-${{ matrix.lane }}
           path: build/cli-help.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
       - name: Retain deterministic Linux assets and optional shared skill
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -241,7 +241,7 @@ jobs:
             build/release/tightbeam/surf-ace-skill-v${{ env.PRODUCT_VERSION }}.md
           include-hidden-files: true
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 7
       - name: Remove job-owned checkout and build paths
         if: always()
         run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling" "${GITHUB_WORKSPACE}/build"
@@ -457,7 +457,7 @@ jobs:
           path: ${{ env.EVIDENCE_DIR }}/
           if-no-files-found: error
           include-hidden-files: true
-          retention-days: 30
+          retention-days: 7
       - name: Download retained macOS evidence for readback
         id: download-macos-evidence-readback
         if: always()
@@ -570,7 +570,7 @@ jobs:
           name: tightbeam-cli-help-macos-${{ matrix.lane }}
           path: build/cli-help.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
       - name: Retain deterministic macOS assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -579,7 +579,7 @@ jobs:
             build/release/tightbeam/surf-ace-cli-macos-arm64-v${{ env.PRODUCT_VERSION }}.tar.gz
             build/release/tightbeam/surf-ace-electron-macos-arm64-v${{ env.PRODUCT_VERSION }}.zip
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
       - name: Remove job-owned checkout and build paths
         if: always()
         run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling" "${GITHUB_WORKSPACE}/build"
@@ -704,7 +704,7 @@ jobs:
           path: ${{ env.IOS_EVIDENCE_DIR }}/
           if-no-files-found: warn
           include-hidden-files: true
-          retention-days: 30
+          retention-days: 7
       - name: Delete the job simulator
         if: ${{ always() && !inputs.run_linux_smoke_only }}
         run: |
@@ -930,7 +930,7 @@ jobs:
           path: ${{ env.JOB_EVIDENCE_DIR }}/
           if-no-files-found: error
           include-hidden-files: true
-          retention-days: 30
+          retention-days: 7
       - name: Report optional macOS job-log evidence gaps
         if: ${{ always() && !inputs.run_linux_smoke_only }}
         env:
@@ -1247,7 +1247,7 @@ jobs:
           path: build/release/tightbeam
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
       - name: Report Linux candidate eligibility
         id: finalize
         if: always()
@@ -1333,7 +1333,7 @@ jobs:
           name: tightbeam-macos-candidate
           path: build/release/tightbeam
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
       - name: Report macOS candidate eligibility
         id: finalize
         if: ${{ always() && !inputs.run_linux_smoke_only }}
@@ -1419,6 +1419,7 @@ jobs:
             build/release/tightbeam/SHA256SUMS
             linux-smoke-failure/
           if-no-files-found: error
+          retention-days: 7
 
       - name: Report optional Linux smoke evidence gaps
         if: always()
@@ -1533,6 +1534,7 @@ jobs:
             build/release/tightbeam/surf-ace-v${{ env.PRODUCT_VERSION }}-manifest.json
             build/release/tightbeam/SHA256SUMS
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Report optional macOS smoke evidence gaps
         if: ${{ always() && !inputs.run_linux_smoke_only }}
@@ -1787,7 +1789,7 @@ jobs:
           path: build/release/tightbeam
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
   upgrade-linux:
     if: >-
