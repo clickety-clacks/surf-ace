@@ -127,13 +127,16 @@ with pathlib.Path(__file__).with_name('calls.jsonl').open('a') as out:
   assert.match(failed.stdout + failed.stderr, /fixture initializer failed/);
 });
 
-test('real shared initializer creates harnesses and repeat installs preserve owned journeys', {
+test('install upgrades a real preinitialized scaffold and repeat installs preserve owned journeys', {
   skip: !sharedRunner && 'Set ORG_E2E_RUNNER to exercise the installed shared initializer',
 }, async t => {
   const root = await fixture(t);
   await mkdir(join(root, 'org-e2e'), { recursive: true });
   const aggregate = '#!/bin/sh\nprintf "existing aggregate journey\\n"\n';
   await writeFile(join(root, 'org-e2e/journey.sh'), aggregate);
+  const cli = join(root, 'packages/cli');
+  passed(spawnSync('python3', [sharedRunner, 'init', cli], { encoding: 'utf8' }));
+  const stockJourney = await readFile(join(cli, 'org-e2e/journey.sh'), 'utf8');
   passed(install(root, sharedRunner));
   for (const project of projects) {
     for (const file of ['run', 'journey.sh']) {
@@ -142,6 +145,22 @@ test('real shared initializer creates harnesses and repeat installs preserve own
     assert.ok((await stat(join(root, project, 'org-e2e/inputs'))).isDirectory());
   }
   assert.equal(await readFile(join(root, 'org-e2e/journey.sh'), 'utf8'), aggregate);
+  assert.notEqual(await readFile(join(cli, 'org-e2e/journey.sh'), 'utf8'), stockJourney);
+  // Invoke the upgraded entry through the real aggregate packaging boundary.
+  // A recording allocation launcher keeps this setup test out of the test pool.
+  const launcher = await recordingLauncher(root);
+  const calls = join(root, 'upgrade-dispatch.jsonl');
+  const env = { ...process.env, ORG_E2E_RUNNER: launcher, SETUP_CALLS: calls };
+  for (const args of [['init', '--quiet'], ['add', '.'],
+    ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Fixture source']]) {
+    passed(spawnSync('git', args, { cwd: root, env, encoding: 'utf8' }));
+  }
+  passed(spawnSync('bash', [join(cli, 'org-e2e/run'), 'linux'],
+    { cwd: root, env, encoding: 'utf8', timeout: 60_000 }));
+  const dispatched = JSON.parse((await readFile(calls, 'utf8')).trim());
+  assert.deepEqual(dispatched.targets, ['cli']);
+  assert.equal(dispatched.hasAdapter, true);
+  assert.equal(dispatched.journey, await readFile(join(cli, 'org-e2e/journey.sh'), 'utf8'));
   const owned = '#!/bin/sh\nprintf "existing CLI journey\\n"\n';
   await writeFile(join(root, 'packages/cli/org-e2e/journey.sh'), owned);
   await writeFile(join(root, 'packages/cli/org-e2e/run'), owned);
