@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { Client, type QueryResultRow } from 'pg';
 import { FleetError, type Inventory, type StoredAssignment } from './outbound-wire.js';
-import { ContinuityError, lockWriter, type StoreHead, Witness } from './outbound-witness.js';
+import { ContinuityError, lockWriter, type RecoveryDecision, type StoreHead, Witness } from './outbound-witness.js';
 
 type ObjectRow = {
   installation_id: string;
@@ -125,28 +125,46 @@ function unavailable(): FleetError {
   return new FleetError('service_unavailable', 'Fleet storage is temporarily unavailable');
 }
 
+// One writer serves every display. Each transition has one owner:
+//   starting   -> owning      start(), after the recovery decision and first snapshot
+//   owning     -> recovering  primaryLost(), when the installed primary ends or a
+//                             write's store outcome is ambiguous
+//   recovering -> owning      recoverPrimary(), the only path that installs a
+//                             reconnected primary
+//   starting, owning or recovering -> lost   lose(), on witness loss or a
+//                             continuity failure
+//   any        -> stopping    close()
+// lost and stopping are final. Storage work runs only while owning. While
+// recovering the service keeps fleet ownership, so cached routes stay usable
+// and storage work fails at once instead of waiting for a primary.
+type Writer =
+  | { state: 'starting' }
+  | { state: 'owning'; primary: Client }
+  | { state: 'recovering' }
+  | { state: 'lost' }
+  | { state: 'stopping' };
+
 export class FleetStore {
   private readonly witness: Witness;
-  private readonly stopping = new AbortController();
-  private primary?: Client;
+  private readonly ended = new AbortController();
+  private writer: Writer = { state: 'starting' };
   private head?: StoreHead;
   private queue: Promise<unknown> = Promise.resolve();
   private recovery?: Promise<void>;
   private current?: Snapshot;
   fleetId = '';
+  recoveryDecision?: RecoveryDecision['kind'];
 
   constructor(private readonly options: StoreOptions) {
-    this.witness = new Witness(options.witnessURL, error => {
-      this.options.onOwnershipLost(error);
-    });
+    this.witness = new Witness(options.witnessURL, error => this.lose(error));
   }
 
   get ownsFleet(): boolean {
-    return this.witness.ownsFleet && !this.stopping.signal.aborted;
+    return this.writer.state === 'owning' || this.writer.state === 'recovering';
   }
 
   get available(): boolean {
-    return this.primary !== undefined && this.ownsFleet;
+    return this.writer.state === 'owning';
   }
 
   get snapshot(): Snapshot {
@@ -163,9 +181,11 @@ export class FleetStore {
       if (this.options.journalSchema) await primary.query(this.options.journalSchema);
       await this.reconcile(primary);
       await this.initialize(primary);
-      this.current = await this.readSnapshot(primary);
-      this.primary = primary;
-      return this.current;
+      const snapshot = await this.readSnapshot(primary);
+      if (this.writer.state !== 'starting') throw unavailable();
+      this.current = snapshot;
+      this.writer = { state: 'owning', primary };
+      return snapshot;
     } catch (error) {
       await primary.end().catch(() => {});
       throw error;
@@ -173,9 +193,10 @@ export class FleetStore {
   }
 
   async close(): Promise<void> {
-    this.stopping.abort();
-    const primary = this.primary;
-    this.primary = undefined;
+    const writer = this.writer;
+    this.writer = { state: 'stopping' };
+    this.ended.abort();
+    const primary = writer.state === 'owning' ? writer.primary : undefined;
     await Promise.all([primary?.end(), this.witness.close(), this.recovery]);
   }
 
@@ -197,14 +218,12 @@ export class FleetStore {
     }
   }
 
+  // The single recovery decision point, shared by start() and recoverPrimary().
   private async reconcile(db: Client): Promise<void> {
     const result = await db.query<StoreHead>('SELECT id AS "fleetId", continuity_head AS head FROM outbound_fleet');
-    const head = result.rows[0];
-    if (this.fleetId && head?.fleetId !== this.fleetId) {
-      throw new ContinuityError('The recovered database belongs to a different fleet');
-    }
-    await this.witness.reconcile(head);
-    this.head = head;
+    const decision = await this.witness.reconcile(result.rows[0], this.fleetId || undefined);
+    this.recoveryDecision = decision.kind;
+    this.head = 'head' in decision ? decision.head : undefined;
   }
 
   private async initialize(db: Client): Promise<void> {
@@ -218,40 +237,50 @@ export class FleetStore {
     });
   }
 
+  private owns(client: Client): boolean {
+    return this.writer.state === 'owning' && this.writer.primary === client;
+  }
+
   private primaryLost(client: Client, error: Error): void {
-    if (this.primary !== client) return;
-    this.primary = undefined;
+    if (!this.owns(client)) return;
+    this.writer = { state: 'recovering' };
     this.options.onPrimaryLost(error);
-    // Recovery enters the same queue as transactions. The previous writer
-    // finishes or fails before a new connection can refresh the cache.
-    this.recovery ??= this.recoverPrimary().finally(() => { this.recovery = undefined; });
+    this.recovery = this.recoverPrimary();
+  }
+
+  private lose(error: Error): void {
+    const writer = this.writer;
+    if (writer.state === 'lost' || writer.state === 'stopping') return;
+    this.writer = { state: 'lost' };
+    this.ended.abort();
+    if (writer.state === 'owning') void writer.primary.end().catch(() => {});
+    this.options.onOwnershipLost(error);
   }
 
   private async recoverPrimary(): Promise<void> {
+    // The previous writer's queued work finishes or fails before a new
+    // connection can reconcile. Later storage work fails at once while
+    // recovering, so nothing waits on this attempt.
+    await this.queue;
     let backoff = 250;
-    while (this.ownsFleet) {
+    while (this.writer.state === 'recovering') {
+      let primary: Client | undefined;
       try {
-        await this.ordered(async () => {
-          const primary = await this.openPrimary();
-          try {
-            await this.reconcile(primary);
-            const snapshot = await this.readSnapshot(primary);
-            if (!this.ownsFleet) throw unavailable();
-            this.current = snapshot;
-            this.primary = primary;
-            this.options.onRecovered(snapshot);
-          } catch (error) {
-            await primary.end().catch(() => {});
-            throw error;
-          }
-        });
+        primary = await this.openPrimary();
+        await this.reconcile(primary);
+        const snapshot = await this.readSnapshot(primary);
+        if (this.writer.state !== 'recovering') throw unavailable();
+        this.current = snapshot;
+        this.writer = { state: 'owning', primary };
+        this.options.onRecovered(snapshot);
         return;
       } catch (error) {
+        await primary?.end().catch(() => {});
         if (error instanceof ContinuityError) {
-          this.options.onOwnershipLost(error);
+          this.lose(error);
           return;
         }
-        await delay(Math.random() * backoff, undefined, { signal: this.stopping.signal }).catch(() => {});
+        await delay(Math.random() * backoff, undefined, { signal: this.ended.signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 10_000);
       }
     }
@@ -264,8 +293,8 @@ export class FleetStore {
   }
 
   private requirePrimary(): Client {
-    if (!this.available) throw unavailable();
-    return this.primary!;
+    if (this.writer.state !== 'owning') throw unavailable();
+    return this.writer.primary;
   }
 
   private async transaction<T>(db: Client, work: (db: Client, next: StoreHead) => Promise<T>): Promise<T> {
@@ -282,9 +311,9 @@ export class FleetStore {
       this.head = next;
       return result;
     } catch (error) {
-      if (error instanceof ContinuityError) this.options.onOwnershipLost(error);
+      if (error instanceof ContinuityError) this.lose(error);
       await db.query('ROLLBACK').catch(() => {});
-      if (preparing && this.primary === db) {
+      if (preparing && this.owns(db)) {
         // Only one store outcome can be accepted. Reconnect and reconcile it
         // before any further writes, even if the TCP session still exists.
         this.primaryLost(db, error instanceof Error ? error : new Error(String(error)));

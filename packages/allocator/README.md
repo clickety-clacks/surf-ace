@@ -46,9 +46,11 @@ The witness belongs outside the primary's backup and restore boundary.
 Stop the foreground process and wait for exit before restarting or
 upgrading. Use the same two database URLs for the new process.
 
-Restart verifies the accepted head or recovers its exact prepared
-successor. If the store still holds the accepted head, an unaccepted
-prepare can be dropped. A stale primary that would lose published work
+Restart and primary reconnection take the same recovery decision before
+any write resumes. They verify the accepted head or recover its exact
+prepared successor. If the store still holds the accepted head, an
+unaccepted prepare can be dropped. The service logs the decision as a
+`storeReconciled` record. A stale primary that would lose published work
 or an established fleet without its witness cannot serve a directory.
 Recover the matching store from its authoritative backup and WAL. A
 coordinated rollback of both databases removes the independent evidence
@@ -56,8 +58,8 @@ necessary to distinguish a stale restore.
 
 During primary-store interruption, confirmed routes and protocol heartbeats
 remain usable while the same service holds witness ownership. New
-enrollments, inventory changes and journal writes wait for storage
-reconciliation. Losing the witness closes the service endpoint. On
+enrollments, inventory changes and journal writes are refused as
+temporarily unavailable until storage reconciliation finishes. Losing the witness closes the service endpoint. On
 process restart the display can reconcile an interrupted request with
 its original target. The service stores no offline command queue.
 
@@ -75,7 +77,8 @@ The runner creates and stops its own loopback primary and witness, checks
 the package's foreground entry, and saves the output and service trace
 in its disposable proof directory. It exercises real backup rejection,
 bootstrap and inventory interruption, duplicate releases and reuse,
-binary transfer backpressure, pending status, a stopped primary and
+binary transfer backpressure, pending status, a stopped primary, a
+refused witness acceptance and a lost connection during reconnection, and
 witness loss. Its WebSocket peers exercise the service; platform rendering,
 network discovery and packaged CLI use are covered by the integrated
 product exercise.

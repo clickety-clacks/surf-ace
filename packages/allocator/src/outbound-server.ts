@@ -113,6 +113,7 @@ export async function startFleetService(options: Options) {
     journalSchema: options.journalSchema,
     onPrimaryLost: error => options.log({ type: 'storeUnavailable', message: error.message }),
     onRecovered: snapshot => {
+      options.log({ type: 'storeReconciled', fleetId: store.fleetId, decision: store.recoveryDecision });
       journal?.restored();
       void ordered(async () => {
         traceAllocation(snapshot);
@@ -471,6 +472,7 @@ export async function startFleetService(options: Options) {
 
   try {
     const snapshot = await store.start();
+    options.log({ type: 'storeReconciled', fleetId: store.fleetId, decision: store.recoveryDecision });
     journal = await options.journal(store, transfers);
     updateDirectory(snapshot);
     traceAllocation(snapshot);
