@@ -130,7 +130,7 @@ try {
   const window = await until("the display joined", async () => (await call("list")).windows?.find((item) => item.online), 60);
   const label = `${window.windowLabel}${window.panes[0].paneLabel}`;
 
-  // A compositor's output is an X window; a point in it is scaled by the display scale.
+  // A compositor's output is an X window. On the screen, a point is scaled by the display scale.
   let output;
   if (compositor) {
     const id = (await exec(mouseTool, ["search", "--onlyvisible", "--class", ""])).stdout.trim().split("\n").at(-1);
@@ -139,7 +139,7 @@ try {
     output = { x, y };
   }
   const move = ({ x, y }) => exec(mouseTool, ["mousemove", ...(output
-    ? [output.x + x * scale, output.y + y * scale] : [x, y]).map((value) => String(Math.round(value)))]);
+    ? [output.x + x * scale, output.y + y * scale] : [x * scale, y * scale]).map((value) => String(Math.round(value)))]);
 
   // The screen as shown, for the record.
   async function screen(name) {
@@ -251,13 +251,18 @@ try {
   }
 
   await bottom("a whole window", "whole");
+  const panes = (count) => until(`${count} panes`, async () =>
+    (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === count);
+  await call("split", label, "--direction", "horizontal");
+  await panes(2);
+  await bottom("a half-width pane", "half");
   // A quarter-width pane: the controls wrap and stay at its bottom.
-  await call("split", label, "--direction", "horizontal", "--count", "4");
-  await until("four panes", async () => (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === 4);
+  await call("split", label, "--direction", "horizontal");
+  await panes(3);
   await bottom("a quarter-width pane", "quarter");
   // Narrow and short.
-  await call("split", label, "--direction", "vertical", "--count", "2");
-  await until("five panes", async () => (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === 5);
+  await call("split", label, "--direction", "vertical");
+  await panes(4);
   await bottom("a quarter-width, half-height pane", "short");
   assert.deepEqual(failures, []);
   console.log("All narrow pane checks passed");
