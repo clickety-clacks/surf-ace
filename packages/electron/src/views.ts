@@ -211,6 +211,9 @@ type DrawingDraft = {
   closing: boolean;
 };
 
+// One update of every window: `given` once each window holds it, `drawn` once each has drawn it.
+type Paint = { given: Promise<void>; drawn: Promise<void> };
+
 export type BrowserLifecycleHooks = {
   onDocumentNavigate?: (contents: WebContents, paneRef: string, documentId: string) => void;
   onUnresponsiveChange?: (contents: WebContents, paneRef: string, unresponsive: boolean) => void;
@@ -224,7 +227,7 @@ export class Views {
   private status = "Looking for fleet";
   private error = "";
   private updateNumber = 0;
-  private painting = Promise.resolve();
+  private painting: Paint = { given: Promise.resolve(), drawn: Promise.resolve() };
   private lastTrace = "";
   private presenting?: PresentingSession;
   private badgesConfirmed = false;
@@ -591,15 +594,36 @@ export class Views {
     if (!pane.view.webContents.isDestroyed()) pane.view.webContents.close();
   }
 
-  async present() {
+  /**
+   * Gives every window the latest presentation: its panes, labels and controls. A window draws
+   * it with its next frame. The desktop gives no frame to a window it is not drawing, such as
+   * one covered by another window, so the fleet session and startup do not wait for the drawing.
+   */
+  present() {
+    return this.latest("given");
+  }
+
+  /** present() for a request that needs the drawn window: the drawing goes on after the request has given up on it. */
+  presented() {
+    return within(this.latest("drawn"), windowLimitMs, `The window has not been drawn in ${windowLimitMs / 1000} seconds`);
+  }
+
+  private async latest(stage: keyof Paint) {
     if (this.quitting) return;
     const update = ++this.updateNumber;
-    let painting = this.painting = Promise.resolve().then(() => this.paint(update));
+    const given = Promise.withResolvers<void>();
+    const drawn = Promise.resolve().then(() => this.paint(update, given.resolve));
+    drawn.then(given.resolve, (error) => {
+      // A failure while giving the windows the update is the caller's. One while they draw it has no caller left unless a request waits.
+      given.promise.then(() => console.error("Desktop presentation:", String(error)), () => {});
+      given.reject(error);
+    });
+    let painting = this.painting = { given: given.promise, drawn };
     // Inventory publication needs the latest completed chrome update. An
     // overlapping resize or viewer update can supersede this paint.
     for (;;) {
       try {
-        await painting;
+        await painting[stage];
       } catch (error) {
         if (painting === this.painting) throw error;
       }
@@ -608,12 +632,7 @@ export class Views {
     }
   }
 
-  /** present() for a request: the drawing goes on after the request has given up on it. */
-  presented() {
-    return within(this.present(), windowLimitMs, `The window has not been drawn in ${windowLimitMs / 1000} seconds`);
-  }
-
-  private async paint(update: number) {
+  private async paint(update: number, given: () => void) {
     if (this.quitting || update !== this.updateNumber) return;
     const state = this.state();
     for (const [id, frame] of this.frames) {
@@ -623,6 +642,7 @@ export class Views {
       frame.window.destroy();
     }
     const visible: typeof state.names = [];
+    const drawings: Promise<void>[] = [];
     const paints = state.windows.map(async (local) => {
       const frame = this.frames.get(windowViewId(local)) ?? this.createFrame(local);
       if (frame.ref !== local.ref) {
@@ -749,12 +769,18 @@ export class Views {
         if (this.frames.get(frame.id) === frame && !frame.window.isDestroyed()) throw error;
         return;
       }
-      if (update === this.updateNumber) {
+      const drawing = Promise.race([frame.window.webContents.executeJavaScript("chromeDrawn()"), frame.closed.promise]).then(() => {
+        if (update !== this.updateNumber || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
         this.projectAppliance(frame, local, leaves, dividers, bounds);
         const changed = frame.changed;
         frame.changed = Promise.withResolvers<void>();
         changed.resolve();
-      }
+      }, (error) => {
+        if (this.frames.get(frame.id) === frame && !frame.window.isDestroyed()) throw error;
+      });
+      // Awaited once every window holds the update; another window's failure must not leave this one unhandled.
+      drawing.catch(() => {});
+      drawings.push(drawing);
       if (windowName && this.visible(frame)) {
         visible.push({ ...windowName, panes: windowName.panes.filter(({ ref }) => {
           const leaf = visibleLeaves.find((item) => item.ref === ref);
@@ -777,6 +803,8 @@ export class Views {
         revision: state.revision, windows: visible,
       }));
     }
+    given();
+    await Promise.all(drawings);
   }
 
   // DESIGN.md 15.7: connection state is the window-ID outline/text color.
