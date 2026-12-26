@@ -2074,8 +2074,10 @@ final class SurfAceHostZoomViewportTests: XCTestCase {
             let imageData = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(snapshot.imageBase64)))
             let image = try XCTUnwrap(UIImage(data: imageData))
             let bitmap = try XCTUnwrap(image.cgImage)
-            XCTAssertEqual(Double(bitmap.width), Double(size.width * window.screen.scale), accuracy: 1)
-            XCTAssertEqual(Double(bitmap.height), Double(size.height * window.screen.scale), accuracy: 1)
+            // Match the composite snapshot renderer on iOS and visionOS, where UIWindow.screen is unavailable.
+            let snapshotScale = UIGraphicsImageRenderer(bounds: host.bounds).format.scale
+            XCTAssertEqual(Double(bitmap.width), Double(size.width * snapshotScale), accuracy: 1)
+            XCTAssertEqual(Double(bitmap.height), Double(size.height * snapshotScale), accuracy: 1)
             let attachment = XCTAttachment(image: image); attachment.name = "browser-resize-composite-\(size)"
             attachment.lifetime = .keepAlways; add(attachment)
         }

@@ -1,0 +1,59 @@
+# Product journeys
+
+Run `node scripts/e2e/run.mjs TARGET EVIDENCE_DIRECTORY` in a disposable runner.
+It records revision, command, timing, exit status and logs. Missing dependencies
+or failed assertions fail the run; scaffolding alone is not a product pass.
+
+| Target | Observable behavior | Resource |
+| --- | --- | --- |
+| fleet | Allocation, durable receipts, annotation delivery and recovery (DESIGN §3) | Linux, fresh PostgreSQL primary and witness |
+| cli | Real executable commands and binary transport against scripted peers | Linux, Rust, Python websockets |
+| desktop | Real fleet and CLI drive Chromium, captures, history, restart and input (DESIGN §§2, 3, 15) | Linux, PostgreSQL, Xvfb, Electron |
+| appliance | Pinned compositor pixels, native input, window disposal and bridge recovery | Linux, software EGL/Wayland, Xvfb, Rust |
+| iphone / ipad / visionos | Mounted WebKit pixels, sibling pane preservation and receipt replay | macOS, Xcode and OS 27 simulators |
+
+The Product journeys workflow builds the Linux harness on pushes and pull
+requests. Each job uses a non-root container without host networking, display,
+service ports or user profiles. Superseded runs are cancelled and owned
+containers removed. On an allocated disposable Linux resource:
+
+```sh
+docker build -f scripts/e2e/Dockerfile -t surf-ace-e2e .
+docker run --rm --init --shm-size 1g surf-ace-e2e cli
+```
+
+Mount a job-owned writable directory at `/evidence` and pass `/evidence/TARGET`
+as the second argument to retain results. Native adapters assume a disposable
+environment. They create and clean their own databases, profiles and displays.
+
+Apple checks run for relevant pull requests or explicit dispatch, under the
+shared Mac resource helper. Each target creates and deletes its own simulator
+and DerivedData. visionOS is advisory under DESIGN; tvOS is excluded. Nothing
+here starts Xcode Cloud. See [apple.md](apple.md).
+
+## Shared Ops execution
+
+Normal workspace installation runs `scripts/e2e/setup.mjs`. When
+`ORG_E2E_RUNNER` is set or `org-e2e` is on PATH, it invokes the shared initializer for this repository
+and the allocator, Electron, CLI, appliance and Apple project roots. Repeating
+setup preserves existing runner and journey files. When neither is available, public installs need no private tooling.
+An explicit `ORG_E2E_RUNNER` takes precedence over PATH discovery. `pnpm e2e:setup` invokes the
+same hook explicitly. Generated subproject entries are local ignored files. Each package's
+`org-e2e/run PLATFORM` delegates to the committed root dispatcher with its mapped
+product target; the Apple entry selects iPhone, iPad and visionOS. Custom runner
+and journey files are preserved. The root dispatcher stages the selected journey
+and committed source for the shared launcher. Scaffolding alone is not a product
+pass; actual adapter results supply the evidence.
+
+Set `ORG_E2E_RUNNER` to the shared launcher or install `org-e2e` on PATH; run `org-e2e/run linux`
+or `org-e2e/run macos`. The wrapper packages the committed revision and delegates
+allocation, reset and final cleanup to Ops. It does not copy the organization
+rail or resource policy. Both platforms use the same adapters as CI. Provision
+Linux prerequisites from Dockerfile in the disposable guest first; the shared
+base may lack appliance libraries. Guest receipts and logs are printed to the
+retained shared output. CI also retains screenshots and result bundles; the
+shared guest currently retains stdout rather than arbitrary files.
+
+CLI peer tests establish command/transport behavior, not rendered pixels.
+Nested appliance proofs do not establish physical DRM/seat restart behavior.
+Simulators do not establish physical-device or live-user acceptance.

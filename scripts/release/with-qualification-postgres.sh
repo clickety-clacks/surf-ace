@@ -13,6 +13,8 @@ cleanup() {
   rm -rf "$pg_scratch"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 start_cluster() {
   local cluster="$1"
