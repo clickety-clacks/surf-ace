@@ -31,6 +31,9 @@ const spacing = 4;
 // Gap between a floating overlay and the pane edge it is anchored to.
 const overlayInset = 8;
 const minimizedControlsInset = 22;
+// The width the open controls wrap into: the pane, less the label beside them in its bottom-right corner.
+const controlsRoom = (label: { size: { width: number } } | undefined, rect: Rectangle) =>
+  Math.max(0, rect.width - 2 * overlayInset - (label?.size.width ? label.size.width + overlayInset : 0));
 // Content scale steps (the pane controls' Font Size popover and Cmd/Ctrl +, -, 0).
 const scaleStep = 0.1;
 const scaleMin = 0.5;
@@ -692,7 +695,7 @@ export class Views {
           annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
           provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
-          scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: Math.max(0, rect.width - 2 * overlayInset),
+          scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: controlsRoom(frame.overlays.get(pane.id)?.label, rect),
           browser: web ? { back: history.canGoBack(), forward: history.canGoForward() } : null,
           back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
@@ -738,7 +741,10 @@ export class Views {
               label.image = image;
               label.view.setImage(nativeImage.createFromBuffer(Buffer.from(image, "base64"), { scaleFactor: scale }));
             }
+            // The controls wrap into the room beside the label, so a label of another width lays them out again.
+            const room = controlsRoom(label, rect);
             label.size = { width, height };
+            if (controlsRoom(label, rect) !== room) this.redraw();
             if (update === this.updateNumber) {
               this.placeLabel(label, rect, label.view.getVisible());
               this.placeControls(frame.overlays.get(ref)!, rect, label.view.getVisible());
@@ -859,11 +865,14 @@ export class Views {
     const { size } = controls;
     const inset = size.minimized ? minimizedControlsInset : overlayInset;
     const width = Math.min(size.width, Math.max(0, rect.width - 2 * inset));
-    const x = size.minimized ? rect.x + inset : Math.round(rect.x + (rect.width - width) / 2);
-    // The label is always shown (DESIGN.md 15.1): open controls that would reach it sit above it.
-    const bottom = !size.minimized && label.bounds && x + width > label.bounds.x
-      ? label.bounds.y - overlayInset : rect.y + rect.height - inset;
-    const height = Math.min(size.height, Math.max(0, bottom - rect.y - inset));
+    let x = size.minimized ? rect.x + inset : Math.round(rect.x + (rect.width - width) / 2);
+    // The controls stay at the bottom of the pane (DESIGN.md 15.3), and the label is always shown (DESIGN.md 15.1):
+    // open controls that would reach the label move left of it, as far as the pane allows.
+    if (!size.minimized && label.bounds && x + width > label.bounds.x - overlayInset) {
+      x = Math.max(rect.x + inset, label.bounds.x - overlayInset - width);
+    }
+    const bottom = rect.y + rect.height - inset;
+    const height = Math.min(size.height, Math.max(0, rect.height - 2 * inset));
     const shown = visible && width > 0 && height > 0;
     controls.bounds = shown ? { x, y: bottom - height, width, height } : undefined;
     // Keep the view laid out while hidden so it can measure its content.

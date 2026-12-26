@@ -129,8 +129,6 @@ parts.toggle = button(parts.pop, "popOut");
 
 let announced;
 function renderControls(state) {
-  // The provenance gives up its width first when the pane is narrow.
-  root.style.maxWidth = `${state.room}px`;
   parts.dock.hidden = !state.minimized;
   parts.annotate.hidden = state.minimized;
   parts.browser.hidden = state.minimized || !state.browser;
@@ -170,7 +168,15 @@ function renderControls(state) {
   parts.pop.hidden = state.minimized || !state.canPop;
   icon(parts.toggle, state.popped ? "restore" : "expand", state.popped ? "Restore pane layout" : "Expand pane");
   parts.toggle.setAttribute("aria-pressed", String(state.popped));
+  // The pills wrap into the room beside the pane label, but no narrower than the widest pill, which cannot wrap.
+  root.style.maxWidth = `${Math.max(state.room, widestPill())}px`;
   fitProvenance();
+}
+
+// Only the provenance gives up width, so the navigation pill counts without it.
+function widestPill() {
+  return Math.max(0, ...[...root.children].filter((node) => node.offsetParent).map((node) => node.getBoundingClientRect().width -
+    (node === parts.nav && !parts.provenance.hidden ? parts.provenance.getBoundingClientRect().width : 0)));
 }
 
 let reported = "";

@@ -256,11 +256,11 @@ try {
     const { width, height } = titles.get(pane.name) === titles.get("sibling") ? boxes.at(-1) : boxes[0];
     return { x: pane.width - 8 - width, y: pane.height - 8 - height, width, height };
   }
-  /** Where the controls are in the pane: bottom center, or above the label when they would reach it. */
+  /** Where the controls are in the pane: bottom center, or at the bottom left of the label when they would reach it. */
   async function controlsAt(pane, { width, height }) {
     const label = await labelBox(pane);
-    const x = Math.round((pane.width - width) / 2);
-    return { x, y: (x + width > label.x ? label.y - 8 : pane.height - 8) - height };
+    const center = Math.round((pane.width - width) / 2);
+    return { x: center + width > label.x - 8 ? Math.max(8, label.x - 8 - width) : center, y: pane.height - 8 - height };
   }
   /** Where an element of the controls is on the screen. */
   async function placeOf(pane, selector) {
@@ -302,7 +302,7 @@ try {
     const at = (x, y) => ({ x, y, name, screen: { x: origin.x + x, y: origin.y + y } });
     return {
       name, origin, width, height, digit, at,
-      // Clear of the link at the top left and of open controls, which can sit above the label.
+      // Clear of the link at the top left and of the open controls at the bottom.
       free: at(Math.round(width * 0.3), Math.round(height * 0.2)),
       underLabel: at(Math.round(width - 8 - digit * 0.25), Math.round(height - 8 - digit * 0.45)),
       underNotice: at(width - 8 - 30, Math.round(height - 8 - digit - 4 - 12)),
@@ -326,7 +326,7 @@ try {
   }
   // Minimized, the bar's place belongs to the page and Restore toolbar is shown; open, the controls cover it.
   // In a narrow pane the open controls can reach the Restore toolbar's corner, so its state comes from the controls.
-  // Open controls that would reach the label sit above it, so the page must also have that place.
+  // Minimized, the page also has the place above the label.
   const barState = (pane) => async () => {
     const above = pane.at(pane.bar.x, (await labelBox(pane)).y - 8 - 40);
     const [bar, dock] = [await pageHas(pane, pane.bar) && await pageHas(pane, above), await shown(pane, ".dock")];
