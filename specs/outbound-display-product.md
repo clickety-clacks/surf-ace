@@ -214,4 +214,8 @@ source commit and its Xcode Cloud iPad TestFlight build. Xcode Cloud alone
 produces iPad test releases. Install the Mac app in `/Applications/Surf Ace.app`.
 Run routine checks on Linux or local machines, reserve macOS CI for relevant
 work and release candidates, and cancel superseded runs. Publication and
-subsequent fleet soak acceptance are separate outcomes.
+subsequent soak acceptance are separate outcomes. Run soak acceptance in
+isolated VMs for the full 24 hours with the existing acceptance criteria. Arrange
+guest-only allocation through shared E2E Ops; do not reserve or lock out the live
+fleet. The existing dedicated Linux appliance compositor lane remains eligible
+through Ops.

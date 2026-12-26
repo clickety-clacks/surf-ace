@@ -57,3 +57,13 @@ shared guest currently retains stdout rather than arbitrary files.
 CLI peer tests establish command/transport behavior, not rendered pixels.
 Nested appliance proofs do not establish physical DRM/seat restart behavior.
 Simulators do not establish physical-device or live-user acceptance.
+
+## Soak qualification
+
+Run the existing soak acceptance workload in isolated VMs for the full 24 hours
+with the existing acceptance criteria. Request guest-only allocation through
+shared E2E Ops against the candidate revision, guest topology and resource needs;
+do not reserve or lock out the live fleet. The existing dedicated Linux appliance
+compositor lane remains eligible. Keep host placement
+in the private Ops register. Record full-duration soak evidence separately from
+routine journey receipts, following the [product qualification contract](../../specs/outbound-display-product.md).
