@@ -10,7 +10,7 @@ function addLabel(ref) {
   node.innerHTML = `<div class="notice" role="status"></div>
     <div class="mark"><span class="window"></span><span class="pane-number"></span><span class="pending">Pending name</span></div>`;
   document.querySelector("#labels").append(node);
-  const label = { node, ...Object.fromEntries(["notice", "window", "pane-number", "pending"].map((name) => [name, node.querySelector("." + name)])) };
+  const label = { node, ...Object.fromEntries(["notice", "mark", "window", "pane-number", "pending"].map((name) => [name, node.querySelector("." + name)])) };
   labels.set(ref, label);
   return label;
 }
@@ -21,6 +21,8 @@ function layoutLabel(label, state) {
   const notice = state.notice.replace(/\s+/g, " ").trim();
   if (label.notice.textContent !== notice) label.notice.textContent = notice;
   label.notice.hidden = !state.notice;
+  // Directly above the controls when they would cover it.
+  label.notice.style.marginBottom = `${state.noticeLift ?? 0}px`;
   const box = label.window.style;
   box.height = box.lineHeight = `${size * 0.4}px`;
   box.fontSize = `${size * 0.28}px`;
@@ -127,7 +129,9 @@ window.renderLabels = async (panes, inset) => {
         label.image = drawLabel(label, width, height, scale);
         label.key = key;
       }
-      return { ref, width, height, scale, image: label.image };
+      const mark = label.mark.getBoundingClientRect();
+      const notice = label.notice.hidden ? 0 : Math.ceil(label.notice.getBoundingClientRect().height);
+      return { ref, width, height, mark: { width: Math.ceil(mark.width), height: Math.ceil(mark.height) }, notice, scale, image: label.image };
     } catch (error) {
       // The pane keeps its last picture, and the next update draws it again.
       console.error("Pane label:", error);
