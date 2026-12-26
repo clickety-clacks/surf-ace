@@ -12,3 +12,6 @@ DerivedData/
 
 # Generated shared-runner inputs
 org-e2e/inputs/*
+
+# Local shared-runner scaffolds; infrastructure configuration stays private.
+packages/*/org-e2e/

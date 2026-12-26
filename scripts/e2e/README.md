@@ -33,6 +33,15 @@ here starts Xcode Cloud. See [apple.md](apple.md).
 
 ## Shared Ops execution
 
+Normal workspace installation runs `scripts/e2e/setup.mjs`. When
+`ORG_E2E_RUNNER` is set, it invokes the shared initializer for this repository
+and the allocator, Electron, CLI, appliance and Apple project roots. Repeating
+setup preserves existing runner and journey files. Without that environment
+variable, public installs need no private tooling. `pnpm e2e:setup` invokes the
+same hook explicitly. Generated subproject scaffolds are local ignored files;
+their starter journey is not a product pass. The committed root journey runs
+the actual adapters listed above.
+
 Set `ORG_E2E_RUNNER` to the installed shared launcher; run `org-e2e/run linux`
 or `org-e2e/run macos`. The wrapper packages the committed revision and delegates
 allocation, reset and final cleanup to Ops. It does not copy the organization
