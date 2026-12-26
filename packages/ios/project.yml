@@ -60,7 +60,8 @@ targets:
         basedOnDependencyAnalysis: false
   SurfAceTests:
     type: bundle.unit-test
-    platform: iOS
+    platform: auto
+    supportedDestinations: [iOS, visionOS]
     sources:
       - path: SurfAceTests
       - path: ../protocol/vectors/authority-conformance.json
@@ -70,4 +71,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: co.clicketyclacks.SurfAceTests
+        SUPPORTED_PLATFORMS: iphoneos iphonesimulator xros xrsimulator
+        TARGETED_DEVICE_FAMILY: "1,2,7"
         GENERATE_INFOPLIST_FILE: YES

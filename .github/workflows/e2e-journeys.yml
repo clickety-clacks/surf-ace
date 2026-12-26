@@ -1,0 +1,40 @@
+name: Product journeys
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: product-journeys-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [fleet, cli, desktop, appliance]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the disposable journey environment
+        run: docker build -f scripts/e2e/Dockerfile -t surf-ace-e2e .
+      - name: Run the product journey
+        env:
+          JOURNEY: ${{ matrix.target }}
+        run: |
+          mkdir -p scratch/e2e
+          chmod 777 scratch/e2e
+          container="surf-ace-e2e-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$JOURNEY"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker run --name "$container" --init --shm-size 1g \
+            --mount "type=bind,src=$PWD/scratch/e2e,dst=/evidence" \
+            surf-ace-e2e "$JOURNEY" "/evidence/$JOURNEY"
+      - name: Retain journey evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: journey-${{ matrix.target }}
+          path: scratch/e2e
+          if-no-files-found: warn

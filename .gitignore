@@ -9,3 +9,6 @@ scratch/
 # Local Xcode build output
 .derived-data*/
 DerivedData/
+
+# Generated shared-runner inputs
+org-e2e/inputs/*

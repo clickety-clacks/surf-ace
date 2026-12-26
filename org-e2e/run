@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${ORG_E2E_RUNNER:?Set ORG_E2E_RUNNER to the shared Ops launcher}"
+repo=$(cd "$(dirname "$0")/.." && pwd)
+platform=${1:?Usage: org-e2e/run linux|macos [shared runner arguments]}
+shift
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/org-e2e/inputs"
+cp "$repo/org-e2e/journey.sh" "$stage/org-e2e/"
+# Carry exactly the committed candidate, with its revision for receipts.
+git -C "$repo" bundle create "$stage/source.bundle" HEAD
+git clone --quiet "$stage/source.bundle" "$stage/source"
+git -C "$stage/source" remote remove origin
+tar -czf "$stage/org-e2e/inputs/source.tar.gz" -C "$stage" source
+case "$platform" in
+ linux) printf '%s\n' fleet cli desktop appliance ;;
+ macos) printf '%s\n' iphone ipad visionos ;;
+ *) exit 2 ;;
+esac > "$stage/org-e2e/inputs/targets"
+exec_status=0
+python3 "$ORG_E2E_RUNNER" run "$stage" "$platform" "$@" || exec_status=$?
+exit "$exec_status"
