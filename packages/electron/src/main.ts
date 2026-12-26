@@ -20,8 +20,8 @@ import {
   type Point,
   type RestoreReason,
 } from "@surf-ace/protocol/outbound";
-import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeTarget } from "./appliance-host.js";
-import { NativeDetachRefused } from "./appliance/index.js";
+import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeRelease, type NativeTarget } from "./appliance-host.js";
+import { NativeDetachRefused, NativeDetachUncertain } from "./appliance/index.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { isWebViewEntry, type LocalEdit, Views } from "./views.js";
@@ -116,34 +116,60 @@ function activeNativeTarget(pane: Pane) {
   return entry && "targetId" in entry ? pane.targets?.[entry.targetId] : undefined;
 }
 
+// The release state of a launch binding (NativeRelease in appliance-host.ts).
+function releaseOf(target: NativeTarget): "held" | NativeRelease {
+  return target.detachPending ? target.release ?? "uncertain" : "held";
+}
+
 function nativeBindings(candidates: readonly Pane[]) {
   return candidates.flatMap((pane) => {
     const target = activeNativeTarget(pane);
     return target?.launchToken ? [{
       paneId: pane.blankEntryId, ref: pane.ref, token: target.launchToken,
-      pending: target.detachPending, ownedRoute: target.ownedRoute,
+      release: releaseOf(target), ownedRoute: target.ownedRoute,
     }] : [];
   });
 }
 
-class NativeHandoffRefused extends EditError {
-  constructor(message: string, private readonly windowId: string, private readonly bindings: ReturnType<typeof nativeBindings>) {
+// A release stopped before every binding it set out to release was confirmed.
+class NativeReleaseStopped extends EditError {
+  constructor(message: string, protected readonly windowId: string, protected readonly bindings: ReturnType<typeof nativeBindings>) {
     super("native_detach_failed", message);
   }
 
-  clearPending(state: State) {
+  protected targets(state: State) {
     const window = state.windows.find((item) => windowViewId(item) === this.windowId);
-    if (!window) return;
-    for (const pane of panes(window.tree)) {
+    return (window ? panes(window.tree) : []).flatMap((pane) => {
       const target = activeNativeTarget(pane);
-      if (target?.launchToken && this.bindings.some(({ paneId, token }) => paneId === pane.blankEntryId && token === target.launchToken)) {
-        // The intent failed, but its untouched or still attached token has the same owner.
-        target.ownedRoute ??= target.detachPending;
-        delete target.detachPending;
-      }
+      const binding = target?.launchToken && this.bindings.find(({ paneId, token }) =>
+        paneId === pane.blankEntryId && token === target.launchToken);
+      return binding ? [{ binding, target: target! }] : [];
+    });
+  }
+
+  // A close completes only when all of its bindings are confirmed. It stays recorded, and resumes,
+  // while any binding is still pending or uncertain.
+  releasing(state: State) {
+    return this.targets(state).some(({ target }) => !!target.detachPending);
+  }
+}
+
+// The compositor released nothing in this attempt.
+class NativeHandoffRefused extends NativeReleaseStopped {
+  clearPending(state: State) {
+    for (const { binding, target } of this.targets(state)) {
+      // A binding uncertain before this attempt may already be gone; this refusal cannot settle it.
+      if (binding.release === "uncertain") continue;
+      // The intent failed, but its unsent or still attached token has the same owner.
+      target.ownedRoute ??= target.detachPending;
+      delete target.detachPending;
+      delete target.release;
     }
   }
 }
+
+// A detach went unacknowledged. Its binding stays uncertain until an acknowledgement confirms it.
+class NativeReleaseUncertain extends NativeReleaseStopped {}
 
 async function detachNative(windowRef: string, candidates: readonly Pane[], recordClose?: (state: State, window: LocalWindow) => void) {
   const bridge = appliance.bridge;
@@ -166,7 +192,7 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
     if (views.quitting) throw error;
     throw new NativeHandoffRefused(`${(error as Error).message}. Nothing was closed. Try again when the compositor is back`, id, bindings);
   }
-  const fresh = bindings.filter(({ pending }) => !pending);
+  const fresh = bindings.filter(({ release }) => release === "held");
   if (fresh.length || recordClose) {
     let surfaceRef: string | undefined;
     try {
@@ -182,6 +208,7 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
       for (const { paneId, ref, token, ownedRoute } of fresh) {
         const { target } = bindingTarget(state, paneId, token);
         target.detachPending = ownedRoute ?? { surfaceRef: surfaceRef!, paneRef: ref };
+        target.release = "pending";
       }
       const { paneId, token } = bindings[0];
       recordClose?.(state, bindingTarget(state, paneId, token).window);
@@ -189,19 +216,32 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
     });
   }
   for (const { paneId, token } of bindings) {
-    const { window, target } = bindingTarget(store.state, paneId, token);
-    if (!target.detachPending) throw new Error("The persisted native detach route is missing");
-    try {
-      await bridge.detachNativeTarget(window.ref, target.detachPending, token);
-    } catch (error) {
-      if (views.quitting || !(error instanceof NativeDetachRefused)) throw error;
-      throw new NativeHandoffRefused(error.message, id, bindings);
+    const saved = releaseOf(bindingTarget(store.state, paneId, token).target);
+    if (saved === "held") throw new Error("The persisted native detach route is missing");
+    if (saved === "pending") {
+      // pending -> uncertain: saved before the request, which can release the program without an answer.
+      await store.order(async () => {
+        const state = structuredClone(store.state);
+        bindingTarget(state, paneId, token).target.release = "uncertain";
+        await store.save(state);
+      });
     }
+    const { window, target } = bindingTarget(store.state, paneId, token);
+    try {
+      await bridge.detachNativeTarget(window.ref, target.detachPending!, token);
+    } catch (error) {
+      if (views.quitting) throw error;
+      if (error instanceof NativeDetachRefused) throw new NativeHandoffRefused(error.message, id, bindings);
+      if (error instanceof NativeDetachUncertain) throw new NativeReleaseUncertain(error.message, id, bindings);
+      throw error;
+    }
+    // uncertain -> confirmed: the compositor acknowledged this exact token.
     await store.order(async () => {
       const state = structuredClone(store.state);
       const { target } = bindingTarget(state, paneId, token);
       delete target.launchToken;
       delete target.detachPending;
+      delete target.release;
       delete target.ownedRoute;
       await store.save(state);
     });
@@ -442,8 +482,8 @@ async function localEdit(edit: LocalEdit) {
         await store.order(async () => {
           const state = structuredClone(store.state);
           const window = state.windows.find(({ ref }) => ref === edit.windowRef);
-          if (closing && window) delete window.localNativeClose;
           error.clearPending(state);
+          if (closing && window && !error.releasing(state)) delete window.localNativeClose;
           await store.save(state);
         });
       }
@@ -1244,6 +1284,7 @@ function stageNative(
   if (launchFailed(state, target.launchToken)) {
     delete target.launchToken;
     delete target.detachPending;
+    delete target.release;
     delete target.ownedRoute;
   }
   const reconcileOnly = !!target.launchToken;
@@ -1330,6 +1371,11 @@ async function commitCommand(message: Command, key: string, signature: string, s
   const { controllerId, requestId, target, action, args } = message;
   const state = structuredClone(store.state);
   if (detachFailure instanceof NativeHandoffRefused) detachFailure.clearPending(state);
+  if (detachFailure instanceof NativeReleaseStopped && state.receipts[key]?.nativeClose && detachFailure.releasing(state)) {
+    // The close stays pending while any of its bindings is releasing. A status request or a restart resumes it.
+    await store.save(state);
+    throw detachFailure;
+  }
   const found = resolve(state, target);
   const receipt: Receipt = { controllerId, requestId, target, action, fingerprint: signature, state: "committed" };
   if (!found) {
@@ -1723,10 +1769,10 @@ async function start() {
         const edit = savedLocalNativeClose(window);
         if (edit) void localEdit(edit).catch((error) => { if (!views.quitting) views.setError(String(error)); });
       } else if (!remoteCloses.has(ref)) {
-        const uncertain = leaves.filter((pane) => activeNativeTarget(pane)?.detachPending);
-        if (uncertain.length) void windowEdit(ref, async () => {
+        const releasing = leaves.filter((pane) => activeNativeTarget(pane)?.detachPending);
+        if (releasing.length) void windowEdit(ref, async () => {
           try {
-            await detachNative(ref, uncertain);
+            await detachNative(ref, releasing);
           } catch (error) {
             if (!views.quitting && error instanceof NativeHandoffRefused) await store.order(async () => {
               const state = structuredClone(store.state);

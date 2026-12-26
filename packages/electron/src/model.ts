@@ -493,7 +493,7 @@ function document({ nextRef, windows }: State): Document {
     if (!("ref" in tree)) return { ...tree, children: tree.children.map(portable) };
     const { drawings: _drawings, fleetRefs: _fleetRefs, ...pane } = tree;
     if (pane.targets) pane.targets = Object.fromEntries(Object.entries(pane.targets).map(([id, target]) => {
-      const { launchToken: _launchToken, detachPending: _detachPending, ownedRoute: _ownedRoute, ...descriptor } = target;
+      const { launchToken: _launchToken, detachPending: _detachPending, release: _release, ownedRoute: _ownedRoute, ...descriptor } = target;
       return [id, descriptor];
     }));
     return pane;

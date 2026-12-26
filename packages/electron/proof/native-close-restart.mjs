@@ -1,0 +1,192 @@
+// A window close that holds several native programs completes only after the compositor has cleared
+// every one of them, and a release failure blocks the close rather than ending it (DESIGN.md: "the
+// requested pane operation becomes observable only after the native host is cleared, and release
+// failure rejects or blocks the mutation"). Through the real compositor, the app, the real fleet
+// service and the public CLI: a window holds two native programs and is closed. The first program
+// closes. The compositor releases the second, but its acknowledgement is lost and every later one is
+// held until the display gives up. The close must stay pending, with the second program's release
+// still open, not fail with that release handed back to a program that is gone. The display is then
+// killed and relaunched, and the same close request must finish by itself: the window goes away and
+// neither program remains.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, openSync } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as pause } from "node:timers/promises";
+import { promisify } from "node:util";
+import electron from "electron";
+
+const exec = promisify(execFile);
+const { SURF_ACE_TEST_SERVICE: serviceEntry, SURF_ACE_TEST_CLI: cli, SURF_ACE_TEST_COMPOSITOR: compositor,
+  SURF_ACE_TEST_NATIVE: nativeProgram } = process.env;
+assert(serviceEntry && cli && compositor && nativeProgram && process.env.DATABASE_URL && process.env.WITNESS_DATABASE_URL,
+  "Set the real service, CLI, compositor and native proof window paths and the isolated store and witness URLs.");
+const out = resolve(process.argv[2] ?? "native-close-restart-output");
+await mkdir(out);
+const runtime = join(out, "run");
+await mkdir(runtime, { mode: 0o700 });
+const fault = join(out, "fault");
+await mkdir(fault);
+const control = join(runtime, "compositor");
+const relay = join(runtime, "relay");
+const profile = join(out, "display");
+const children = new Set();
+// The display's whole wait for one detach acknowledgement (COMPOSITOR_LIMIT_MS), and some slack.
+const displayGivesUp = 15_000;
+
+async function until(what, read, seconds = 30) {
+  const deadline = performance.now() + seconds * 1000;
+  for (;;) {
+    const value = await read();
+    if (value) return value;
+    assert(performance.now() < deadline, `${what}: not seen in ${seconds} seconds`);
+    await pause(100);
+  }
+}
+
+function start(binary, args, env, log) {
+  const file = openSync(join(out, log), "a");
+  const child = spawn(binary, args, { env, stdio: ["ignore", file, "pipe"], detached: true });
+  child.stderr.on("data", (data) => writeFile(join(out, log), data, { flag: "a" }));
+  child.once("exit", () => children.delete(child));
+  closeSync(file);
+  children.add(child);
+  return child;
+}
+
+async function stop(child) {
+  if (!children.has(child)) return;
+  const done = once(child, "exit");
+  process.kill(-child.pid, "SIGTERM");
+  const timer = setTimeout(() => process.kill(-child.pid, "SIGKILL"), 10_000);
+  await done;
+  clearTimeout(timer);
+}
+
+try {
+  const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
+  let port;
+  for await (const line of createInterface({ input: service.stderr })) {
+    if (line.startsWith("{") && JSON.parse(line).type === "listening") {
+      port = JSON.parse(line).port;
+      break;
+    }
+  }
+  assert(port, "Service did not reach its listening state");
+  service.stderr.resume();
+  const address = `ws://127.0.0.1:${port}/ws`;
+  const call = async (...args) => {
+    const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args])
+      .catch((error) => error.stdout ? error : Promise.reject(error));
+    await writeFile(join(out, "cli.jsonl"), JSON.stringify({ args, response: JSON.parse(stdout) }) + "\n", { flag: "a" });
+    return JSON.parse(stdout);
+  };
+  const settled = async (receipt) => receipt.state !== "pending" ? receipt :
+    until(`request ${receipt.requestId}`, async () => {
+      const now = await call("status", receipt.requestId);
+      return now.state !== "pending" && now;
+    }, 60);
+
+  /** Asks the compositor directly, not through the relay. */
+  const rpc = async (request) => {
+    const { stdout } = await exec(process.execPath, ["-e", `const s = require("net").connect(process.argv[1], () => s.write(process.argv[2] + "\\n"));
+      s.on("data", (d) => { process.stdout.write(d); if (d.includes(10)) s.destroy(); });`, control, JSON.stringify(request)], { maxBuffer: 1 << 26 });
+    return JSON.parse(stdout);
+  };
+  const groups = async () => (await rpc({ type: "get_status" })).status?.native_pane_window_groups ?? [];
+  const detaches = async () => (await readFile(join(fault, "detach.jsonl"), "utf8").catch(() => ""))
+    .split("\n").filter(Boolean).map((line) => JSON.parse(line));
+
+  // The display reaches the compositor through a relay that can lose one detach acknowledgement.
+  start("python3", [resolve(import.meta.dirname, "../../appliance/proof/capture_relay.py"), relay, control,
+    join(out, "relay.jsonl"), "--detach-fault-dir", fault], process.env, "relay.log");
+  const app = process.env.SURF_ACE_TEST_ELECTRON_A ?? electron;
+  const intent = {
+    process: { command: app, args: [...(process.env.SURF_ACE_TEST_UNSANDBOXED === "1" ? ["--no-sandbox"] : []),
+      `--user-data-dir=${profile}`, ...(app === electron ? [resolve(import.meta.dirname, "..")] : []), "--ozone-platform=wayland"], env: {
+      SURF_ACE_COMPOSITOR_SOCKET: relay, SURF_ACE_WAYLAND_APP_ID: "surf-ace-electron", SURF_ACE_URL: address,
+    } },
+    binding: { kind: "app_id", app_id: "surf-ace-electron" },
+  };
+  await writeFile(join(runtime, "compositor.json"), JSON.stringify({ root4: { display_scale_factor: 1 } }));
+  start(compositor, ["serve", "--runtime", "winit", "--socket-path", control, "--config", join(runtime, "compositor.json"),
+    "--main-app-launch-intent-json", JSON.stringify(intent)],
+    { ...process.env, SURF_ACE_URL: address, XDG_RUNTIME_DIR: runtime, WINIT_UNIX_BACKEND: "x11" }, "display.log");
+
+  const online = async () => (await call("list")).windows?.find((item) => item.online);
+  const initial = await until("the display joined", online, 90);
+  const windowId = initial.windowId;
+  const labels = (window) => (window?.panes ?? []).map((pane) => `${window.windowLabel}${pane.paneLabel}`);
+  const sameWindow = async () => (await call("list")).windows?.find((item) => item.windowId === windowId);
+  const first = labels(initial)[0];
+  assert.equal((await settled(await call("split", first, "--direction", "horizontal", "--count", "2"))).state, "committed");
+  const second = await until("the second pane", async () => labels(await sameWindow()).find((label) => label !== first));
+
+  async function launch(label, name) {
+    const receipt = await settled(await call("native", "launch", label, "--app", nativeProgram, "--confirm", "--", name));
+    assert.equal(receipt.state, "committed", JSON.stringify(receipt));
+    const token = receipt.launchToken;
+    const group = await until(`${name} attached`, async () => {
+      const status = await call("native", "status", label);
+      return status.launchToken === token && status.nativeHost === "applied" &&
+        (await groups()).find((item) => item.launchToken === token && item.primaryWindowId);
+    }, 60);
+    return { pane_id: group.paneId, launch_token: token };
+  }
+  const one = await launch(first, "close-first");
+  const two = await launch(second, "close-second");
+  await writeFile(join(fault, "arm.json"), JSON.stringify(two));
+
+  const original = await call("close", first, "--window");
+  assert.equal(original.state, "pending", JSON.stringify(original));
+  // The first program closes; the second's acknowledgement is lost, and its retries are held.
+  const trace = await until("the lost acknowledgement and a held retry", async () => {
+    const rows = await detaches();
+    return rows.some((row) => row.reply_held) && rows;
+  });
+  const acknowledged = trace.filter((row) => row.acknowledged);
+  assert.deepEqual(acknowledged.map((row) => row.binding), [one, two, two], JSON.stringify(trace));
+  assert(acknowledged[1].reply_dropped && acknowledged[2].reply_held, JSON.stringify(trace));
+  // No status request meanwhile: one would start the close again.
+  await pause(displayGivesUp);
+
+  const held = await call("status", original.requestId);
+  assert.equal(held.state, "pending", `the close ended while the second program's release was unconfirmed: ${JSON.stringify(held)}`);
+  const active = new Set((await groups()).filter((group) => group.primaryWindowId).map((group) => group.launchToken));
+  assert(!active.has(one.launch_token) && !active.has(two.launch_token), "a released program is still on the compositor");
+  assert.deepEqual(new Set(labels(await sameWindow())), new Set([first, second]));
+  assert(!(await call("native", "status", first)).launchToken, "the confirmed program's binding remains");
+  console.log("ok the close stays pending while the second program's release is unconfirmed");
+
+  // Kill the display, as a crash would, and let the compositor launch it again.
+  const pids = [];
+  for (const entry of await readdir("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const argv = (await readFile(`/proc/${entry}/cmdline`, "utf8").catch(() => "")).split("\0");
+    if (argv.includes(`--user-data-dir=${profile}`) && !argv.some((arg) => arg.startsWith("--type="))) pids.push(Number(entry));
+  }
+  assert(pids.length, "the display process was not found");
+  for (const pid of pids) process.kill(pid, "SIGKILL");
+  await until("the display left the fleet", async () => (await sameWindow())?.online === false, 60);
+  await writeFile(join(fault, "release-retry"), "");
+  const before = (await detaches()).length;
+  const relaunched = await rpc({ type: "set_main_app_launch_intent", intent });
+  assert.equal(relaunched.ok, true, JSON.stringify(relaunched));
+
+  const finished = await settled(original);
+  assert.equal(finished.requestId, original.requestId);
+  assert.equal(finished.state, "committed", JSON.stringify(finished));
+  await until("the closed window left the fleet", async () => !(await sameWindow()), 60);
+  const after = (await detaches()).slice(before);
+  assert(after.length && after.every((row) => JSON.stringify(row.binding) === JSON.stringify(two)), JSON.stringify(after));
+  assert(after.at(-1).acknowledged, JSON.stringify(after));
+  const left = (await groups()).filter((group) => [one.launch_token, two.launch_token].includes(group.launchToken));
+  assert.deepEqual(left, [], "a program of the closed window remains");
+  console.log("ok after a relaunch the same close finishes the second program's release and closes the window");
+  await writeFile(join(out, "result.json"), JSON.stringify({ original, held, finished, trace, afterRelaunch: after }, null, 2));
+} finally {
+  for (const child of [...children].reverse()) await stop(child).catch(() => {});
+}
