@@ -1348,7 +1348,7 @@ index 7a815f4..442d01d 100644
              physical_pixel_rect: self.physical_crop(logical_rect),
              coordinate_space: "root4_oriented_logical".to_string(),
 diff --git a/src/runtime.rs b/src/runtime.rs
-index e3b12e9..e8555a1 100644
+index e3b12e9..3782e35 100644
 --- a/src/runtime.rs
 +++ b/src/runtime.rs
 @@ -67,7 +67,7 @@ use smithay::output::{
@@ -1573,7 +1573,16 @@ index e3b12e9..e8555a1 100644
                  Err(failure) => {
                      let restored_previous = data.discard_staged_root_geometry(
                          crate::root_geometry::RootGeometryError::DisplayScaleApplyFailed,
-@@ -1035,9 +1108,39 @@ pub fn run_host_with_control(
+@@ -1006,7 +1079,7 @@ pub fn run_host_with_control(
+                         if restored_previous {
+                             return TimeoutAction::ToDuration(Duration::from_millis(16));
+                         }
+-                        data.host_backend.mark_claim_lost();
++                        data.retire_presentation_claim();
+                         sync_runtime_host_present_capabilities(&data.shared_state, &data.host_backend);
+                         data.wayland_state.sync_dmabuf_protocol_formats(None);
+                         if let Err(reclaim_err) = reclaim_host_output_in_process(
+@@ -1035,14 +1108,44 @@ pub fn run_host_with_control(
                  }
              }
              TimeoutAction::ToDuration(Duration::from_millis(16))
@@ -1614,6 +1623,12 @@ index e3b12e9..e8555a1 100644
      loop_handle
          .insert_source(session_notifier, |event, _, data| match event {
              SessionSignal::PauseSession => {
+                 data.session_active = false;
+-                data.host_backend.mark_claim_lost();
++                data.retire_presentation_claim();
+                 sync_runtime_host_present_capabilities(&data.shared_state, &data.host_backend);
+                 data.wayland_state.sync_dmabuf_protocol_formats(None);
+                 mark_host_output_reclaim_pending(
 @@ -1143,6 +1246,7 @@ pub fn run_host_with_control(
          wayland_state,
          host_backend,
@@ -1701,7 +1716,24 @@ index e3b12e9..e8555a1 100644
      fn stage_next_root_geometry_mutation(&mut self) {
          if self.wayland_state.staged_root_geometry.is_some() {
              return;
-@@ -1881,6 +2034,9 @@ fn process_claimed_drm_event_source(
+@@ -1760,6 +1913,16 @@ impl HostRuntimeLoopData {
+         refresh
+     }
+ 
++    /// Retiring the presentation claim also retires the flip it queued. Its
++    /// capture frame is discarded and a geometry transaction waiting on it
++    /// fails with the prior committed generation retained. The completion can
++    /// then only reach the retired drain, which delivers it to no one.
++    fn retire_presentation_claim(&mut self) {
++        if let Some(device_id) = self.host_backend.mark_claim_lost() {
++            self.resolve_lost_presentation_flip(device_id, "presentation claim was retired");
++        }
++    }
++
+     fn resolve_lost_presentation_flip(&mut self, device_id: u64, reason: &str) -> bool {
+         let Some((token, generation)) =
+             self.wayland_state
+@@ -1881,6 +2044,9 @@ fn process_claimed_drm_event_source(
  ) -> Result<(), HostPresentFailure> {
      let completed = data.host_backend.process_claimed_presentation_events()?;
      if !completed.is_empty() {
@@ -1711,7 +1743,7 @@ index e3b12e9..e8555a1 100644
          data.complete_root_geometry_presentations(&completed);
          data.wayland_state.prune_dead_surfaces();
          data.wayland_state.send_frame_callbacks();
-@@ -1953,10 +2109,7 @@ fn reclaim_host_output_in_process(
+@@ -1953,10 +2119,7 @@ fn reclaim_host_output_in_process(
  ) -> Result<(), RuntimeError> {
      let root_geometry_queue = &mut data.root_geometry_queue;
      let mut observe_mode_before_activation = |width: u16, height: u16| {
@@ -1723,7 +1755,25 @@ index e3b12e9..e8555a1 100644
          Ok(())
      };
      let claimed_output = match data.host_backend.claim_output_ownership(
-@@ -2220,9 +2373,47 @@ struct ClaimedPresentationPipeline {
+@@ -2019,7 +2182,7 @@ fn mark_host_output_reclaim_pending(data: &mut HostRuntimeLoopData, error: Strin
+ }
+ 
+ fn mark_host_output_lost_for_recovery(data: &mut HostRuntimeLoopData, error: String) {
+-    data.host_backend.mark_claim_lost();
++    data.retire_presentation_claim();
+     sync_runtime_host_present_capabilities(&data.shared_state, &data.host_backend);
+     data.wayland_state.sync_dmabuf_protocol_formats(None);
+     mark_host_output_reclaim_pending(data, error);
+@@ -2106,7 +2269,7 @@ fn bind_claimed_drm_event_source(
+                             "host backend lost present/event stream after commit/present error: {}; scheduling in-process reclaim",
+                             failure.error_ref()
+                         );
+-                        data.host_backend.mark_claim_lost();
++                        data.retire_presentation_claim();
+                         sync_runtime_host_present_capabilities(&data.shared_state, &data.host_backend);
+                         data.wayland_state.sync_dmabuf_protocol_formats(None);
+                         *token_state_for_cb.borrow_mut() =
+@@ -2220,9 +2383,47 @@ struct ClaimedPresentationPipeline {
      flip_pending: bool,
      pending_flip_source: Option<QueuedFlipSource>,
      pending_presentation_token: Option<PresentationToken>,
@@ -1771,7 +1821,48 @@ index e3b12e9..e8555a1 100644
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  struct PresentationToken(u64);
  
-@@ -3196,7 +3387,11 @@ impl HostBackendState {
+@@ -2646,27 +2847,34 @@ impl HostBackendState {
+         }
+     }
+ 
+-    fn mark_claim_lost(&mut self) {
++    /// Retires the current claim and returns its device. A capture frame
++    /// queued on the retired claim is discarded here; the caller resolves a
++    /// geometry transaction waiting on its flip (see
++    /// `HostRuntimeLoopData::retire_presentation_claim`).
++    fn mark_claim_lost(&mut self) -> Option<u64> {
+         if self.retired_claim.is_some() {
+             self.last_selection_result = Some(
+                 "reclaim candidate lost its event stream; preserving the prior committed claim for rollback"
+                     .to_string(),
+             );
+-            return;
++            return None;
+         }
+-        let Some(output) = self.claimed_output.take() else {
+-            return;
+-        };
++        let output = self.claimed_output.take()?;
+         if let Some(collector) = self.presentation_measurement_collector.as_deref() {
+             collector.set_active_output(None);
+         }
++        let device_id = output.device_id;
++        self.screen_capture.discard_drm_device(device_id);
+         let pipeline = self
+             .opened_devices
+-            .get_mut(&output.device_id)
++            .get_mut(&device_id)
+             .and_then(|opened| opened.claimed_pipeline.take());
+         self.retired_claim = pipeline.map(|pipeline| RetiredHostClaim { output, pipeline });
++        Some(device_id)
+     }
+ 
++    /// Retirement already resolved everything waiting on the retired flip, so
++    /// its completion here only releases the CRTC and is delivered to no one.
+     fn drain_retired_pipeline_before_reclaim(&mut self) -> Result<(), RuntimeError> {
+         let Some(retired) = self.retired_claim.as_mut() else {
+             return Ok(());
+@@ -3196,7 +3404,11 @@ impl HostBackendState {
              .retired_claim
              .take()
              .expect("retired claim was inspected");
@@ -1784,7 +1875,7 @@ index e3b12e9..e8555a1 100644
          self.claimed_output = Some(restored_output.clone());
          self.last_good_output_identity = Some(restored_output.identity.clone());
          if let Some(collector) = self.presentation_measurement_collector.as_deref() {
-@@ -3288,6 +3483,14 @@ impl HostBackendState {
+@@ -3288,6 +3500,14 @@ impl HostBackendState {
          }
      }
  
@@ -1799,7 +1890,7 @@ index e3b12e9..e8555a1 100644
      fn queue_claimed_presentation_tick(
          &mut self,
          wayland_state: &mut RuntimeWaylandState,
-@@ -3318,6 +3521,45 @@ impl HostBackendState {
+@@ -3318,6 +3538,47 @@ impl HostBackendState {
          if pipeline.flip_pending {
              return Ok(None);
          }
@@ -1838,6 +1929,8 @@ index e3b12e9..e8555a1 100644
 +            // The front buffer stays in front, so completion must not swap.
 +            pipeline.pending_flip_source = None;
 +            pipeline.pending_presentation_token = Some(token);
++            self.screen_capture
++                .queued_same_front_buffer(claimed.device_id, token.0);
 +            return Ok(Some(token));
 +        }
 +        let output_id = format!("drm:{}:{}", opened.path.display(), claimed.identity.connector_name);
@@ -1845,7 +1938,7 @@ index e3b12e9..e8555a1 100644
          let rotation = wayland_state
              .root_geometry_snapshot()
              .map(|snapshot| snapshot.rotation)
-@@ -3504,27 +3746,25 @@ impl HostBackendState {
+@@ -3504,27 +3765,25 @@ impl HostBackendState {
                          },
                      ));
                  }
@@ -1886,7 +1979,7 @@ index e3b12e9..e8555a1 100644
              }
          }
  
-@@ -3574,44 +3814,22 @@ impl HostBackendState {
+@@ -3574,44 +3833,22 @@ impl HostBackendState {
          } else {
              None
          };
@@ -1947,7 +2040,7 @@ index e3b12e9..e8555a1 100644
          let present_source = match queued_source {
              QueuedFlipSource::Dumb => RuntimeHostQueuedPresentSource::Dumb,
              QueuedFlipSource::DirectGbm => RuntimeHostQueuedPresentSource::DirectGbm,
-@@ -3631,6 +3849,7 @@ impl HostBackendState {
+@@ -3631,6 +3868,7 @@ impl HostBackendState {
          pipeline.flip_pending = true;
          pipeline.pending_flip_source = Some(queued_source);
          pipeline.pending_presentation_token = Some(token);
@@ -1955,7 +2048,7 @@ index e3b12e9..e8555a1 100644
          Ok(Some(token))
      }
  
-@@ -3682,6 +3901,7 @@ impl HostBackendState {
+@@ -3682,6 +3920,7 @@ impl HostBackendState {
      }
  
      fn close_device(&mut self, device_id: u64) -> Result<(), RuntimeError> {
@@ -1963,7 +2056,7 @@ index e3b12e9..e8555a1 100644
          if self
              .claimed_output
              .as_ref()
-@@ -4721,6 +4941,40 @@ fn runtime_dmabuf_format_status(format: Format) -> RuntimeDmabufFormatStatus {
+@@ -4721,6 +4960,40 @@ fn runtime_dmabuf_format_status(format: Format) -> RuntimeDmabufFormatStatus {
      }
  }
  
@@ -2004,7 +2097,7 @@ index e3b12e9..e8555a1 100644
  fn queue_atomic_frame_commit(
      card: &HostKmsCard<'_>,
      device_path: &Path,
-@@ -4992,6 +5246,7 @@ fn claim_output_on_device(
+@@ -4992,6 +5265,7 @@ fn claim_output_on_device(
          flip_pending: false,
          pending_flip_source: None,
          pending_presentation_token: None,
@@ -2012,7 +2105,7 @@ index e3b12e9..e8555a1 100644
          gles_renderer,
      };
      if defer_activation {
-@@ -5480,7 +5735,11 @@ fn render_host_scene_with_gles_direct(
+@@ -5480,7 +5754,11 @@ fn render_host_scene_with_gles_direct(
              error: failure.clone(),
          });
      }
@@ -2025,7 +2118,7 @@ index e3b12e9..e8555a1 100644
          render_overlay_plane_framebuffer(gles_state, wayland_state, device_path)?
      } else {
          gles_state.overlay_scanout = None;
-@@ -5559,7 +5818,8 @@ fn render_host_scene_with_gles_direct(
+@@ -5559,7 +5837,8 @@ fn render_host_scene_with_gles_direct(
              scanout_size.h.max(1) as usize,
              rotation,
              wayland_state.root_capture_snapshot(),
@@ -2035,7 +2128,7 @@ index e3b12e9..e8555a1 100644
          );
  
          return Ok(DirectRenderTargets {
-@@ -5649,7 +5909,8 @@ fn render_host_scene_with_gles_direct(
+@@ -5649,7 +5928,8 @@ fn render_host_scene_with_gles_direct(
          scanout_size.h.max(1) as usize,
          rotation,
          wayland_state.root_capture_snapshot(),
@@ -2045,7 +2138,7 @@ index e3b12e9..e8555a1 100644
      );
  
      Ok(DirectRenderTargets {
-@@ -5757,6 +6018,7 @@ fn render_host_scene_with_gles_readback(
+@@ -5757,6 +6037,7 @@ fn render_host_scene_with_gles_readback(
              error: failure.clone(),
          });
      }
@@ -2053,7 +2146,7 @@ index e3b12e9..e8555a1 100644
      let render_size = render_output_size_before_transform(wayland_state);
  
      if matches!(rotation, OutputRotation::Deg90 | OutputRotation::Deg270) {
-@@ -5848,7 +6110,8 @@ fn render_host_scene_with_gles_readback(
+@@ -5848,7 +6129,8 @@ fn render_host_scene_with_gles_readback(
                  scanout_size.h.max(1) as usize,
                  screen_capture_src_flipped(mapping.flipped(), rotation),
                  snapshot,
@@ -2063,7 +2156,7 @@ index e3b12e9..e8555a1 100644
              );
          }
          copy_renderer_pixels_to_dumb(
-@@ -5947,6 +6210,18 @@ fn render_host_scene_with_gles_readback(
+@@ -5947,6 +6229,18 @@ fn render_host_scene_with_gles_readback(
                  path: device_path.display().to_string(),
                  error: format!("failed to map gles framebuffer pixels: {err}"),
              })?;
@@ -2082,7 +2175,7 @@ index e3b12e9..e8555a1 100644
      copy_renderer_pixels_to_dumb(
          pixels,
          mapping.flipped(),
-@@ -6308,6 +6583,7 @@ fn capture_screen_from_render_target(
+@@ -6308,6 +6602,7 @@ fn capture_screen_from_render_target(
      rotation: OutputRotation,
      root_geometry: Option<crate::root_geometry::RootGeometrySnapshot>,
      pane_captures: &[(PaneId, crate::root_geometry::CaptureGeometry)],
@@ -2090,7 +2183,7 @@ index e3b12e9..e8555a1 100644
  ) {
      let region = Rectangle::from_size(Size::<i32, BufferCoords>::from((
          width.max(1) as i32,
-@@ -6337,6 +6613,7 @@ fn capture_screen_from_render_target(
+@@ -6337,6 +6632,7 @@ fn capture_screen_from_render_target(
              screen_capture_src_flipped(flipped, rotation),
              root_geometry,
              pane_captures,
@@ -2098,7 +2191,7 @@ index e3b12e9..e8555a1 100644
          );
      }
  }
-@@ -6557,6 +6834,7 @@ struct RuntimeWaylandState {
+@@ -6557,6 +6853,7 @@ struct RuntimeWaylandState {
      #[cfg(test)]
      surface_admission_warning_count: usize,
      pending_native_pane_accessory_geometry: HashMap<ObjectId, PaneId>,
@@ -2106,15 +2199,17 @@ index e3b12e9..e8555a1 100644
      ordinary_keyboard_focus: Option<(WlSurface, Option<RuntimeFocusTarget>)>,
      popups: Vec<ManagedPopup>,
      pressed_pointer_buttons: HashSet<u32>,
-@@ -6570,6 +6848,7 @@ struct RuntimeWaylandState {
+@@ -6570,6 +6867,9 @@ struct RuntimeWaylandState {
      backend_output_size: Size<i32, Physical>,
      applied_output_rotation: OutputRotation,
      applied_root_geometry_generation: u64,
 +    applied_pane_presentation_revisions: Vec<(String, String, Option<String>, u64)>,
++    /// The front focus target the keyboard was last routed for.
++    routed_focus_target: Option<RuntimeFocusTarget>,
      staged_root_geometry: Option<HostPresentationTransaction>,
      presentation_root_geometry: Option<HostPresentationTransaction>,
      active_root_geometry_consumers: Option<HostPresentationTransaction>,
-@@ -6807,7 +7086,7 @@ fn stage_runtime_root_geometry_consumers(
+@@ -6807,7 +7107,7 @@ fn stage_runtime_root_geometry_consumers(
              .find(|(pane_id, _)| pane_id == &pane.id)
              .map(|(_, viewport)| viewport.clone());
      }
@@ -2123,7 +2218,7 @@ index e3b12e9..e8555a1 100644
          Root4ConsumerStage::Capture,
          status_snapshot
              .panes
-@@ -6823,6 +7102,24 @@ fn stage_runtime_root_geometry_consumers(
+@@ -6823,6 +7123,24 @@ fn stage_runtime_root_geometry_consumers(
              })
              .collect()
      );
@@ -2148,7 +2243,7 @@ index e3b12e9..e8555a1 100644
      let input = stage!(Root4ConsumerStage::Input, committed.input.0);
      let status = stage!(Root4ConsumerStage::Status, committed.status.0.status());
      let staged = HostPresentationTransaction {
-@@ -7354,6 +7651,7 @@ struct SurfaceDmabufInfo {
+@@ -7354,6 +7672,7 @@ struct SurfaceDmabufInfo {
  
  struct SurfaceBufferSnapshot {
      buffer: wl_buffer::WlBuffer,
@@ -2156,7 +2251,7 @@ index e3b12e9..e8555a1 100644
      kind: SurfaceBufferKind,
      size: Option<Size<i32, Logical>>,
      surface_size: Option<Size<i32, Logical>>,
-@@ -7468,6 +7766,7 @@ fn refresh_native_pane_buffers_for_root_generation(
+@@ -7468,6 +7787,7 @@ fn refresh_native_pane_buffers_for_root_generation(
  }
  
  struct HostSceneSurface {
@@ -2164,7 +2259,7 @@ index e3b12e9..e8555a1 100644
      buffer: wl_buffer::WlBuffer,
      kind: SurfaceBufferKind,
      target: Rectangle<i32, Logical>,
-@@ -7805,27 +8104,6 @@ impl RuntimeWaylandState {
+@@ -7805,27 +8125,6 @@ impl RuntimeWaylandState {
          );
      }
  
@@ -2192,7 +2287,7 @@ index e3b12e9..e8555a1 100644
      fn root_geometry_projections(&self) -> Option<crate::root_geometry::CommittedRootGeometry> {
          if let Some(presentation) = self.presentation_root_geometry.as_ref() {
              return Some(presentation.committed);
-@@ -7846,12 +8124,72 @@ impl RuntimeWaylandState {
+@@ -7846,12 +8145,72 @@ impl RuntimeWaylandState {
              .map(|projections| projections.captures.0)
      }
  
@@ -2270,7 +2365,7 @@ index e3b12e9..e8555a1 100644
      }
  
      fn root_display_scale(&self) -> f64 {
-@@ -8072,6 +8410,7 @@ impl RuntimeWaylandState {
+@@ -8072,6 +8431,7 @@ impl RuntimeWaylandState {
              #[cfg(test)]
              surface_admission_warning_count: 0,
              pending_native_pane_accessory_geometry: HashMap::new(),
@@ -2278,15 +2373,16 @@ index e3b12e9..e8555a1 100644
              ordinary_keyboard_focus: None,
              popups: Vec::new(),
              pressed_pointer_buttons: HashSet::new(),
-@@ -8086,6 +8425,7 @@ impl RuntimeWaylandState {
+@@ -8086,6 +8446,8 @@ impl RuntimeWaylandState {
              applied_output_rotation,
              applied_root_geometry_generation,
              staged_root_geometry: None,
 +            applied_pane_presentation_revisions: Vec::new(),
++            routed_focus_target: None,
              presentation_root_geometry: None,
              active_root_geometry_consumers,
              native_clip_program: None,
-@@ -8254,11 +8594,19 @@ impl RuntimeWaylandState {
+@@ -8254,11 +8616,19 @@ impl RuntimeWaylandState {
          let serial = SERIAL_COUNTER.next_serial();
          if state == ButtonState::Pressed && !pointer.is_grabbed() {
              let (_, status) = self.input_operation_snapshot();
@@ -2307,28 +2403,29 @@ index e3b12e9..e8555a1 100644
              pointer.motion(
                  self,
                  surface_under.clone(),
-@@ -8467,10 +8815,16 @@ impl RuntimeWaylandState {
-     fn apply_focus_route(&mut self) {
+@@ -8285,7 +8655,7 @@ impl RuntimeWaylandState {
+                         let target = if unresolved_surface {
+                             None
+                         } else {
+-                            status.runtime.active_focus_target.clone()
++                            front_focus_target(&status)
+                         };
+                         (surface.clone(), target)
+                     })
+@@ -8468,10 +8838,11 @@ impl RuntimeWaylandState {
          let (requested_target, shell_overlay_focus_requested) = {
              let state = lock_state(&self.shared_state);
--            (
+             (
 -                state.status_snapshot().runtime.active_focus_target,
--                state.shell_overlay_focus_requested(),
--            )
-+            let status = state.status_snapshot();
-+            let target = match status.runtime.active_focus_target.clone() {
-+                Some(RuntimeFocusTarget::NativePane { pane_id })
-+                    if !status.presentation_native_visible(&pane_id.0) =>
-+                {
-+                    Some(RuntimeFocusTarget::MainApp)
-+                }
-+                target => target,
-+            };
-+            (target, state.shell_overlay_focus_requested())
++                front_focus_target(&state.status_snapshot()),
+                 state.shell_overlay_focus_requested(),
+             )
          };
++        self.routed_focus_target = requested_target.clone();
          let requested_native_owner_disappeared = matches!(
              requested_target.as_ref(),
-@@ -8634,8 +8988,25 @@ impl RuntimeWaylandState {
+             Some(RuntimeFocusTarget::NativePane { pane_id })
+@@ -8634,8 +9005,32 @@ impl RuntimeWaylandState {
          )
      }
  
@@ -2349,13 +2446,20 @@ index e3b12e9..e8555a1 100644
 +        status: &crate::model::StatusSnapshot,
 +    ) -> bool {
 +        mapped
-+            && matches!(&status.runtime.active_focus_target,
-+            Some(RuntimeFocusTarget::NativePane { pane_id: focused }) if focused == pane_id)
-+            && status.presentation_native_visible(&pane_id.0)
++            && matches!(front_focus_target(status),
++            Some(RuntimeFocusTarget::NativePane { pane_id: ref focused }) if focused == pane_id)
++    }
++
++    /// Whether keyboard focus may move to one of this pane's surfaces now.
++    fn native_pane_holds_front_focus(&self, pane_id: &PaneId) -> bool {
++        matches!(
++            front_focus_target(&lock_state(&self.shared_state).status_snapshot()),
++            Some(RuntimeFocusTarget::NativePane { pane_id: ref focused }) if focused == pane_id
++        )
      }
  
      // The stack is stored bottom-to-top. GLES and hit testing both consume
-@@ -8658,8 +9029,28 @@ impl RuntimeWaylandState {
+@@ -8658,8 +9053,28 @@ impl RuntimeWaylandState {
          pane_id: &PaneId,
          surface: &ToplevelSurface,
      ) -> Option<Rectangle<i32, Logical>> {
@@ -2386,7 +2490,7 @@ index e3b12e9..e8555a1 100644
          let requested_size = surface.current_state().size.unwrap_or_else(|| {
              Size::new(
                  ((pane.size.w as f64 * 1.4).ceil() as i32)
-@@ -8681,6 +9072,55 @@ impl RuntimeWaylandState {
+@@ -8681,6 +9096,55 @@ impl RuntimeWaylandState {
          Some(Rectangle::new((x, y).into(), size))
      }
  
@@ -2442,7 +2546,7 @@ index e3b12e9..e8555a1 100644
      fn native_pane_window_id_for_surface(
          &self,
          pane_id: &PaneId,
-@@ -9085,6 +9525,33 @@ impl RuntimeWaylandState {
+@@ -9085,6 +9549,33 @@ impl RuntimeWaylandState {
          }
      }
  
@@ -2476,7 +2580,7 @@ index e3b12e9..e8555a1 100644
      fn assign_main_role(&mut self, surface: ToplevelSurface) {
          if self.main_toplevel.is_none() {
              let Some(client_pid) = self.client_pid_for_toplevel(&surface) else {
-@@ -9617,11 +10084,20 @@ impl RuntimeWaylandState {
+@@ -9617,12 +10108,21 @@ impl RuntimeWaylandState {
          let source = toplevel_surface_source_rect(surface);
          let width = source.size.w.max(0).min(output.w.max(1));
          let height = source.size.h.max(0).min(output.h.max(1));
@@ -2485,6 +2589,7 @@ index e3b12e9..e8555a1 100644
          let offset = i32::try_from(index.saturating_add(1))
              .unwrap_or(i32::MAX)
              .saturating_mul(WINDOW_CASCADE_STEP);
+-
 +        if appliance_window_incarnation(surface).is_some() {
 +            // Keep the active window exposed when a demoted fullscreen client retains its buffer.
 +            let x = offset.min((output.w - 1).max(0));
@@ -2496,17 +2601,14 @@ index e3b12e9..e8555a1 100644
 +        }
 +        let max_x = output.w.max(1) - width;
 +        let max_y = output.h.max(1) - height;
- 
++
          Rectangle::new(
              (offset.min(max_x), offset.min(max_y)).into(),
-@@ -9700,10 +10176,25 @@ impl RuntimeWaylandState {
+             (width, height).into(),
+@@ -9700,6 +10200,21 @@ impl RuntimeWaylandState {
          capture: OverlayCaptureCapability,
          status: &crate::model::StatusSnapshot,
      ) -> Option<(WlSurface, Point<f64, Logical>)> {
--        let pane_rect = |pane_id: &PaneId| {
--            status
--                .panes
--                .iter()
 +        let ordinary = self.ordinary_toplevels.iter().enumerate().rev().find_map(|(index, window)| {
 +            let rect = self.ordinary_toplevel_rect(index, window);
 +            (window.alive() && rect.to_f64().contains(pos)).then_some((window, rect))
@@ -2522,14 +2624,10 @@ index e3b12e9..e8555a1 100644
 +        ordinary: Option<(&ToplevelSurface, Rectangle<i32, Logical>)>,
 +    ) -> Option<(WlSurface, Point<f64, Logical>)> {
 +        let presentation_input = status.presentation_input_at(pos.x, pos.y);
-+        let pane_rect = |pane_id: &PaneId| {
-+            status
-+                .panes
-+                .iter()
-                 .find(|pane| &pane.id == pane_id)
-                 .map(|pane| rectangle_from_pane_geometry(pane.geometry))
-         };
-@@ -9712,7 +10203,9 @@ impl RuntimeWaylandState {
+         let pane_rect = |pane_id: &PaneId| {
+             status
+                 .panes
+@@ -9712,7 +10227,9 @@ impl RuntimeWaylandState {
              let RuntimeSurfaceRole::NativePane(pane_id) = &popup.owner_role else {
                  continue;
              };
@@ -2540,7 +2638,7 @@ index e3b12e9..e8555a1 100644
                  continue;
              }
              let local = self.popup_geometry_local(&popup.surface);
-@@ -9727,7 +10220,11 @@ impl RuntimeWaylandState {
+@@ -9727,7 +10244,11 @@ impl RuntimeWaylandState {
                                  && same_surface(accessory.surface.wl_surface(), &parent)
                          })
                          .and_then(|accessory| {
@@ -2553,7 +2651,7 @@ index e3b12e9..e8555a1 100644
                          })
                          .map(|rect| rect.loc)
                  })
-@@ -9750,12 +10247,20 @@ impl RuntimeWaylandState {
+@@ -9750,12 +10271,20 @@ impl RuntimeWaylandState {
          }
  
          for accessory in self.native_pane_accessories_top_first() {
@@ -2578,7 +2676,7 @@ index e3b12e9..e8555a1 100644
                  continue;
              };
              let hit = pos.x >= rect.loc.x as f64
-@@ -9767,33 +10272,10 @@ impl RuntimeWaylandState {
+@@ -9767,33 +10296,10 @@ impl RuntimeWaylandState {
              }
          }
  
@@ -2615,7 +2713,7 @@ index e3b12e9..e8555a1 100644
          let overlay_hit = pos.x >= overlay_rect.loc.x as f64
              && pos.x < (overlay_rect.loc.x + overlay_rect.size.w) as f64
              && pos.y >= overlay_rect.loc.y as f64
-@@ -9821,6 +10303,11 @@ impl RuntimeWaylandState {
+@@ -9821,6 +10327,11 @@ impl RuntimeWaylandState {
          }
  
          for (pane_id, native) in &self.native_pane_toplevels {
@@ -2627,7 +2725,7 @@ index e3b12e9..e8555a1 100644
              let Some(rect) = pane_rect(pane_id) else {
                  continue;
              };
-@@ -9836,24 +10323,16 @@ impl RuntimeWaylandState {
+@@ -9836,24 +10347,16 @@ impl RuntimeWaylandState {
                  return Some((native.wl_surface().clone(), focus_origin));
              }
          }
@@ -2662,7 +2760,7 @@ index e3b12e9..e8555a1 100644
          }
          self.main_toplevel.as_ref().map(|main| {
              let output_rect = Rectangle::new((0, 0).into(), (output_size.w, output_size.h).into());
-@@ -9865,6 +10344,19 @@ impl RuntimeWaylandState {
+@@ -9865,6 +10368,19 @@ impl RuntimeWaylandState {
          })
      }
  
@@ -2682,7 +2780,7 @@ index e3b12e9..e8555a1 100644
      fn popup_owner_role(&self, popup: &PopupSurface) -> Option<RuntimeSurfaceRole> {
          let parent = popup.get_parent_surface()?;
          if self
-@@ -10300,8 +10792,44 @@ impl RuntimeWaylandState {
+@@ -10300,10 +10816,47 @@ impl RuntimeWaylandState {
          }
      }
  
@@ -2724,15 +2822,19 @@ index e3b12e9..e8555a1 100644
 +
      fn sync_output_rotation_reconfigure_if_needed(&mut self) {
 -        let (rotation, generation, active) = {
-+        let (rotation, generation, active, presentation_revisions) = {
++        let (rotation, generation, active, presentation_revisions, front_target) = {
              let state = lock_state(&self.shared_state);
              let committed = state.root_geometry_projections();
++            let status = state.status_snapshot();
              (
-@@ -10320,18 +10848,25 @@ impl RuntimeWaylandState {
+                 state.output_rotation(),
+                 state
+@@ -10320,18 +10873,33 @@ impl RuntimeWaylandState {
                          stage_runtime_root_geometry_consumers(&state, committed).ok()
                      }
                  }),
-+                state.status_snapshot().presentation_revisions(),
++                status.presentation_revisions(),
++                front_focus_target(&status),
              )
          };
 -        if generation == self.applied_root_geometry_generation {
@@ -2749,6 +2851,13 @@ index e3b12e9..e8555a1 100644
 +        if reconfigure {
 +            self.reconfigure_roles(self.backend_output_size.w, self.backend_output_size.h);
 +        }
++        // A layout, presentation or focus change can move which surface is in
++        // front. Route the keyboard there now rather than on the next key, so
++        // a pane that stopped being in front loses keyboard focus (and its
++        // client's key repeat) as soon as the pointer can no longer reach it.
++        if front_target != self.routed_focus_target {
++            self.apply_focus_route();
++        }
      }
  
      fn sync_runtime_status_with_roles(&self) {
@@ -2758,7 +2867,7 @@ index e3b12e9..e8555a1 100644
          let main_id = self
              .main_toplevel
              .as_ref()
-@@ -10347,6 +10882,39 @@ impl RuntimeWaylandState {
+@@ -10347,6 +10915,39 @@ impl RuntimeWaylandState {
              None
          };
          state.set_runtime_surface_roles(main_id, overlay_id, overlay_pane);
@@ -2798,7 +2907,7 @@ index e3b12e9..e8555a1 100644
      }
  
      fn prune_dead_surfaces(&mut self) {
-@@ -10421,7 +10989,6 @@ impl RuntimeWaylandState {
+@@ -10421,7 +11022,6 @@ impl RuntimeWaylandState {
          let mut main_elements = Vec::new();
          let mut main_overlay_region_elements = Vec::new();
          let mut main_popup_elements = Vec::new();
@@ -2806,7 +2915,7 @@ index e3b12e9..e8555a1 100644
          let mut cropped_native_pane_elements = Vec::new();
          let mut ordinary_toplevel_elements = Vec::new();
          let mut native_pane_accessory_elements = Vec::new();
-@@ -10468,6 +11035,7 @@ impl RuntimeWaylandState {
+@@ -10468,6 +11068,7 @@ impl RuntimeWaylandState {
                          renderer,
                          main.wl_surface(),
                          mapping,
@@ -2814,7 +2923,7 @@ index e3b12e9..e8555a1 100644
                          &overlay_region_status.1,
                      ));
                  }
-@@ -10521,6 +11089,9 @@ impl RuntimeWaylandState {
+@@ -10521,6 +11122,9 @@ impl RuntimeWaylandState {
          let mut native_pane_ids: Vec<_> = self.native_pane_toplevels.keys().cloned().collect();
          native_pane_ids.sort();
          for pane_id in native_pane_ids {
@@ -2824,7 +2933,7 @@ index e3b12e9..e8555a1 100644
              let Some(native) = self.native_pane_toplevels.get(&pane_id) else {
                  continue;
              };
-@@ -10603,12 +11174,20 @@ impl RuntimeWaylandState {
+@@ -10603,12 +11207,20 @@ impl RuntimeWaylandState {
          }
  
          for accessory in self.native_pane_accessories_top_first() {
@@ -2849,7 +2958,7 @@ index e3b12e9..e8555a1 100644
                  continue;
              };
              if self
-@@ -10626,14 +11205,23 @@ impl RuntimeWaylandState {
+@@ -10626,14 +11238,23 @@ impl RuntimeWaylandState {
                  ));
                  continue;
              }
@@ -2875,7 +2984,7 @@ index e3b12e9..e8555a1 100644
          }
  
          for popup in &self.popups {
-@@ -10664,7 +11252,13 @@ impl RuntimeWaylandState {
+@@ -10664,7 +11285,13 @@ impl RuntimeWaylandState {
              let RuntimeSurfaceRole::NativePane(ref pane_id) = popup.owner_role else {
                  continue;
              };
@@ -2890,7 +2999,7 @@ index e3b12e9..e8555a1 100644
                  continue;
              }
              let pane_origin = pinned_status
-@@ -10680,8 +11274,11 @@ impl RuntimeWaylandState {
+@@ -10680,8 +11307,11 @@ impl RuntimeWaylandState {
                      &accessory.pane_id == pane_id
                          && same_surface(accessory.surface.wl_surface(), &parent)
                  }) {
@@ -2904,7 +3013,7 @@ index e3b12e9..e8555a1 100644
                          base = rect.loc;
                      }
                  }
-@@ -10693,14 +11290,23 @@ impl RuntimeWaylandState {
+@@ -10693,14 +11323,23 @@ impl RuntimeWaylandState {
                  continue;
              }
              let popup_geo = self.popup_geometry_local(&popup.surface);
@@ -2930,7 +3039,7 @@ index e3b12e9..e8555a1 100644
          }
  
          for (index, ordinary) in self.ordinary_toplevels.iter().enumerate().rev() {
-@@ -10734,11 +11340,11 @@ impl RuntimeWaylandState {
+@@ -10734,11 +11373,11 @@ impl RuntimeWaylandState {
          // Smithay expects top-to-bottom order; otherwise an opaque main surface
          // can cull the overlay before it is drawn. The compositor cursor is
          // drawn in the final output pass so it is not clipped by scene surfaces.
@@ -2944,7 +3053,7 @@ index e3b12e9..e8555a1 100644
              RenderElementSource::NativePaneAccessory,
              native_pane_accessory_elements,
          );
-@@ -10758,7 +11364,6 @@ impl RuntimeWaylandState {
+@@ -10758,7 +11397,6 @@ impl RuntimeWaylandState {
              RenderElementSource::NativePane,
              cropped_native_pane_elements,
          );
@@ -2952,7 +3061,7 @@ index e3b12e9..e8555a1 100644
          capture.push(RenderElementSource::MainPopup, main_popup_elements);
          capture.push(
              RenderElementSource::OrdinaryToplevel,
-@@ -10769,6 +11374,55 @@ impl RuntimeWaylandState {
+@@ -10769,6 +11407,55 @@ impl RuntimeWaylandState {
          capture
      }
  
@@ -3008,7 +3117,7 @@ index e3b12e9..e8555a1 100644
      fn collect_overlay_plane_elements_local(
          &self,
          renderer: &mut GlesRenderer,
-@@ -11186,6 +11840,7 @@ impl RuntimeWaylandState {
+@@ -11186,6 +11873,7 @@ impl RuntimeWaylandState {
                      id,
                      SurfaceBufferSnapshot {
                          buffer,
@@ -3016,7 +3125,29 @@ index e3b12e9..e8555a1 100644
                          kind,
                          size,
                          surface_size,
-@@ -11327,6 +11982,7 @@ impl RuntimeWaylandState {
+@@ -11298,9 +11986,9 @@ impl RuntimeWaylandState {
+                 self.popups.push(popup);
+             }
+             // Mapping records a pane-group member, but it does not activate
+-            // an accessory whose pane is currently blurred. Such a dialog stays
+-            // hidden until the user focuses its owning pane.
+-            if self.native_pane_is_keyboard_focused(&pane_id) {
++            // an accessory whose pane is currently blurred or not in front.
++            // Such a dialog stays hidden until the user focuses its owning pane.
++            if self.native_pane_holds_front_focus(&pane_id) {
+                 self.note_native_pane_surface_focus(surface, true);
+                 if let Some(keyboard) = self.seat.get_keyboard() {
+                     keyboard.set_focus(self, Some(surface.clone()), 0.into());
+@@ -11310,7 +11998,7 @@ impl RuntimeWaylandState {
+             .native_pane_focused_surfaces
+             .get(&pane_id)
+             .is_some_and(|focused| focused == &surface_id(surface).to_string())
+-            && self.native_pane_is_keyboard_focused(&pane_id)
++            && self.native_pane_holds_front_focus(&pane_id)
+         {
+             let fallback = self.native_pane_focus_surface(&pane_id);
+             if let Some(fallback) = fallback {
+@@ -11327,6 +12015,7 @@ impl RuntimeWaylandState {
          let id = surface_key(surface);
          self.host_surface_buffers.remove(&id);
          self.surface_material_serials.remove(&id);
@@ -3024,7 +3155,7 @@ index e3b12e9..e8555a1 100644
      }
  
      fn host_scene_surfaces(
-@@ -11346,17 +12002,20 @@ impl RuntimeWaylandState {
+@@ -11346,17 +12035,20 @@ impl RuntimeWaylandState {
                      main.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -3045,7 +3176,7 @@ index e3b12e9..e8555a1 100644
                      &mut surfaces,
                  );
              }
-@@ -11365,6 +12024,9 @@ impl RuntimeWaylandState {
+@@ -11365,6 +12057,9 @@ impl RuntimeWaylandState {
          let mut native_pane_ids: Vec<_> = self.native_pane_toplevels.keys().cloned().collect();
          native_pane_ids.sort();
          for pane_id in native_pane_ids {
@@ -3055,7 +3186,7 @@ index e3b12e9..e8555a1 100644
              let Some(native) = self.native_pane_toplevels.get(&pane_id) else {
                  continue;
              };
-@@ -11404,13 +12066,20 @@ impl RuntimeWaylandState {
+@@ -11404,13 +12099,20 @@ impl RuntimeWaylandState {
                      native.wl_surface(),
                      (0, 0).into(),
                      mapping,
@@ -3077,7 +3208,7 @@ index e3b12e9..e8555a1 100644
                  continue;
              }
              if !self
-@@ -11419,9 +12088,11 @@ impl RuntimeWaylandState {
+@@ -11419,9 +12121,11 @@ impl RuntimeWaylandState {
              {
                  continue;
              }
@@ -3092,7 +3223,7 @@ index e3b12e9..e8555a1 100644
                  continue;
              };
              let mapping =
-@@ -11430,6 +12101,7 @@ impl RuntimeWaylandState {
+@@ -11430,6 +12134,7 @@ impl RuntimeWaylandState {
                  accessory.surface.wl_surface(),
                  (0, 0).into(),
                  mapping,
@@ -3100,7 +3231,7 @@ index e3b12e9..e8555a1 100644
                  &mut surfaces,
              );
          }
-@@ -11439,7 +12111,9 @@ impl RuntimeWaylandState {
+@@ -11439,7 +12144,9 @@ impl RuntimeWaylandState {
                  continue;
              }
              if let RuntimeSurfaceRole::NativePane(pane_id) = &popup.owner_role {
@@ -3111,7 +3242,7 @@ index e3b12e9..e8555a1 100644
                      continue;
                  }
              }
-@@ -11490,9 +12164,11 @@ impl RuntimeWaylandState {
+@@ -11490,9 +12197,11 @@ impl RuntimeWaylandState {
                                      && same_surface(accessory.surface.wl_surface(), &parent)
                              })
                          {
@@ -3126,7 +3257,7 @@ index e3b12e9..e8555a1 100644
                                  base = rect.loc;
                              }
                          }
-@@ -11504,6 +12180,12 @@ impl RuntimeWaylandState {
+@@ -11504,6 +12213,12 @@ impl RuntimeWaylandState {
                  }
              };
              surfaces.push(HostSceneSurface {
@@ -3139,7 +3270,7 @@ index e3b12e9..e8555a1 100644
                  buffer: snapshot.buffer.clone(),
                  kind: snapshot.kind,
                  target,
-@@ -11522,6 +12204,7 @@ impl RuntimeWaylandState {
+@@ -11522,6 +12237,7 @@ impl RuntimeWaylandState {
          surface: &WlSurface,
          base_loc: Point<i32, Logical>,
          mapping: RoleSurfaceMapping,
@@ -3147,7 +3278,7 @@ index e3b12e9..e8555a1 100644
          surfaces: &mut Vec<HostSceneSurface>,
      ) {
          with_surface_tree_downward(
-@@ -11567,6 +12250,7 @@ impl RuntimeWaylandState {
+@@ -11567,6 +12283,7 @@ impl RuntimeWaylandState {
                              None
                          };
                          surfaces.push(HostSceneSurface {
@@ -3155,7 +3286,7 @@ index e3b12e9..e8555a1 100644
                              buffer: snapshot.buffer.clone(),
                              kind: snapshot.kind,
                              target: mapping.map_rect(Rectangle::new(offset, size)),
-@@ -11622,6 +12306,9 @@ impl RuntimeWaylandState {
+@@ -11622,6 +12339,9 @@ impl RuntimeWaylandState {
                          &surface.buffer,
                          target_rect,
                          damage_rect,
@@ -3165,7 +3296,7 @@ index e3b12e9..e8555a1 100644
                          surface.native_materialization,
                          surface.native_sampling,
                          root_geometry.rotation,
-@@ -11705,6 +12392,14 @@ impl CompositorHandler for RuntimeWaylandState {
+@@ -11705,6 +12425,14 @@ impl CompositorHandler for RuntimeWaylandState {
          });
          self.capture_surface_buffer_commit(surface);
          self.update_native_pane_member_map_state(surface);
@@ -3180,7 +3311,7 @@ index e3b12e9..e8555a1 100644
      }
  }
  
-@@ -11725,6 +12420,9 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11725,6 +12453,9 @@ impl XdgShellHandler for RuntimeWaylandState {
      }
  
      fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -3190,7 +3321,7 @@ index e3b12e9..e8555a1 100644
          self.assign_toplevel_role(surface);
      }
  
-@@ -11776,6 +12474,9 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11776,6 +12507,9 @@ impl XdgShellHandler for RuntimeWaylandState {
              .iter()
              .find(|accessory| accessory.surface.wl_surface() == &surface)
          {
@@ -3200,7 +3331,16 @@ index e3b12e9..e8555a1 100644
              self.configure_native_pane_accessory(&accessory.surface, &accessory.pane_id);
          }
      }
-@@ -11923,6 +12624,14 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11899,7 +12633,7 @@ impl XdgShellHandler for RuntimeWaylandState {
+             if was_focused {
+                 self.native_pane_focused_surfaces.remove(&pane_id);
+             }
+-            if was_focused && self.native_pane_is_keyboard_focused(&pane_id) {
++            if was_focused && self.native_pane_holds_front_focus(&pane_id) {
+                 if let Some(fallback) = self.native_pane_focus_surface(&pane_id) {
+                     self.note_native_pane_surface_focus(&fallback, false);
+                     if let Some(keyboard) = self.seat.get_keyboard() {
+@@ -11923,6 +12657,14 @@ impl XdgShellHandler for RuntimeWaylandState {
              self.surface_material_serials.remove(&popup_id);
          }
          self.promote_pending_toplevels();
@@ -3215,7 +3355,16 @@ index e3b12e9..e8555a1 100644
          self.sync_runtime_status_with_roles();
          self.apply_focus_route();
      }
-@@ -11969,6 +12678,7 @@ impl XdgShellHandler for RuntimeWaylandState {
+@@ -11950,7 +12692,7 @@ impl XdgShellHandler for RuntimeWaylandState {
+             if was_focused {
+                 self.native_pane_focused_surfaces.remove(&pane_id);
+             }
+-            let active = self.native_pane_is_keyboard_focused(&pane_id);
++            let active = self.native_pane_holds_front_focus(&pane_id);
+             if was_focused && active {
+                 if let Some(fallback) = self.native_pane_focus_surface(&pane_id) {
+                     self.note_native_pane_surface_focus(&fallback, false);
+@@ -11969,6 +12711,7 @@ impl XdgShellHandler for RuntimeWaylandState {
  
      fn title_changed(&mut self, surface: ToplevelSurface) {
          self.handle_surface_identity_update(&surface);
@@ -3223,7 +3372,29 @@ index e3b12e9..e8555a1 100644
      }
  }
  
-@@ -12110,10 +12820,63 @@ fn clear_host_scene_background(
+@@ -12055,6 +12798,21 @@ impl SeatHandler for RuntimeWaylandState {
+     }
+ }
+ 
++/// The one focus target keyboard and pointer both serve: the requested target,
++/// except that a native pane not visible in front yields to the main app.
++/// Keyboard routing and native-pane hit testing both read this, so typing can
++/// reach only a pane the pointer can reach.
++fn front_focus_target(status: &crate::model::StatusSnapshot) -> Option<RuntimeFocusTarget> {
++    match status.runtime.active_focus_target.clone() {
++        Some(RuntimeFocusTarget::NativePane { pane_id })
++            if !status.presentation_native_visible(&pane_id.0) =>
++        {
++            Some(RuntimeFocusTarget::MainApp)
++        }
++        target => target,
++    }
++}
++
+ fn runtime_focus_target_for_role(role: RuntimeSurfaceRole) -> RuntimeFocusTarget {
+     match role {
+         RuntimeSurfaceRole::MainApp => RuntimeFocusTarget::MainApp,
+@@ -12110,10 +12868,63 @@ fn clear_host_scene_background(
      }
  }
  
@@ -3287,7 +3458,7 @@ index e3b12e9..e8555a1 100644
      native_materialization: Option<crate::root_geometry::NativeBufferProjection>,
      native_sampling: Option<NativeSurfaceSampling>,
      rotation: OutputRotation,
-@@ -12126,9 +12889,13 @@ fn blit_shm_surface(
+@@ -12126,9 +12937,13 @@ fn blit_shm_surface(
          return false;
      }
  
@@ -3304,7 +3475,7 @@ index e3b12e9..e8555a1 100644
      let Some(clipped) = clipped else {
          return false;
      };
-@@ -12172,6 +12939,14 @@ fn blit_shm_surface(
+@@ -12172,6 +12987,14 @@ fn blit_shm_surface(
              }
              let dst_row = (dst_y_i32 as usize).saturating_mul(target_stride);
              for rel_x in clipped_left..clipped_right {
@@ -3319,7 +3490,7 @@ index e3b12e9..e8555a1 100644
                  let (sample_x, sample_y) = native_sampling.map_or_else(
                      || {
                          native_source_sample(
-@@ -12349,6 +13124,7 @@ fn main_overlay_region_render_elements(
+@@ -12349,6 +13172,7 @@ fn main_overlay_region_render_elements(
      renderer: &mut GlesRenderer,
      surface: &WlSurface,
      mapping: RoleSurfaceMapping,
@@ -3327,7 +3498,7 @@ index e3b12e9..e8555a1 100644
      regions: &[OverlayRegionStatus],
  ) -> Vec<SurfAceRenderElement> {
      let mut elements = Vec::new();
-@@ -12357,12 +13133,10 @@ fn main_overlay_region_render_elements(
+@@ -12357,12 +13181,10 @@ fn main_overlay_region_render_elements(
          // the source-to-output mapping is applied. Overlay-region rects must
          // therefore be remapped through the same surface mapping or the lifted
          // clone drifts away from the debug rects whenever the main surface is
@@ -3343,7 +3514,7 @@ index e3b12e9..e8555a1 100644
          let region_elements = render_elements_from_surface_tree(
              renderer,
              surface,
-@@ -12372,7 +13146,8 @@ fn main_overlay_region_render_elements(
+@@ -12372,7 +13194,8 @@ fn main_overlay_region_render_elements(
              Kind::Unspecified,
          );
          elements.extend(region_elements.into_iter().filter_map(|element| {
@@ -3353,7 +3524,7 @@ index e3b12e9..e8555a1 100644
          }));
      }
      elements
-@@ -12734,6 +13509,11 @@ fn same_surface(left: &WlSurface, right: &WlSurface) -> bool {
+@@ -12734,6 +13557,11 @@ fn same_surface(left: &WlSurface, right: &WlSurface) -> bool {
      surface_key(left) == surface_key(right)
  }
  
@@ -3365,7 +3536,7 @@ index e3b12e9..e8555a1 100644
  fn surface_tree_contains(root: &WlSurface, candidate: &WlSurface) -> bool {
      let mut found = false;
      with_surface_tree_downward(
-@@ -13207,6 +13987,13 @@ mod tests {
+@@ -13207,6 +14035,13 @@ mod tests {
  
      fn spawn_real_shm_surface_tree(
          socket: UnixStream,
@@ -3379,7 +3550,7 @@ index e3b12e9..e8555a1 100644
      ) -> (mpsc::Receiver<(u32, u32, u32)>, mpsc::Sender<()>) {
          let (ready_tx, ready_rx) = mpsc::channel();
          let (release_tx, release_rx) = mpsc::channel();
-@@ -13249,8 +14036,24 @@ mod tests {
+@@ -13249,8 +14084,24 @@ mod tests {
              for pixel in pixels[root_bytes..root_bytes + child_bytes].chunks_exact_mut(4) {
                  pixel.copy_from_slice(&[0x00, 0xff, 0x00, 0xff]);
              }
@@ -3406,7 +3577,7 @@ index e3b12e9..e8555a1 100644
              }
              assert_eq!(
                  rustix::io::pwrite(&fd, &pixels, 0).expect("fixture pixels must write"),
-@@ -15162,6 +15965,7 @@ mod tests {
+@@ -15162,6 +16013,7 @@ mod tests {
                  wayland_state,
                  host_backend,
                  session_active: true,
@@ -3414,7 +3585,7 @@ index e3b12e9..e8555a1 100644
                  runtime_control: None,
                  pending_rotation_response: None,
                  root_geometry_queue: RuntimeGeometryMutationQueue::default(),
-@@ -15191,6 +15995,7 @@ mod tests {
+@@ -15191,6 +16043,7 @@ mod tests {
                  false,
                  staged.committed.snapshot,
                  &staged.captures,
@@ -3422,7 +3593,7 @@ index e3b12e9..e8555a1 100644
              );
      }
  
-@@ -15337,7 +16142,7 @@ mod tests {
+@@ -15337,7 +16190,7 @@ mod tests {
          runtime
              .host_backend
              .screen_capture
@@ -3431,7 +3602,7 @@ index e3b12e9..e8555a1 100644
      }
  
      fn assert_committed_root_geometry_generation(state: &CompositorState, generation: u64) {
-@@ -15373,6 +16178,7 @@ mod tests {
+@@ -15373,6 +16226,7 @@ mod tests {
              flip_pending: false,
              pending_flip_source: None,
              pending_presentation_token: None,
@@ -3439,7 +3610,79 @@ index e3b12e9..e8555a1 100644
              gles_renderer: None,
          }
      }
-@@ -18353,7 +19159,8 @@ mod tests {
+@@ -16771,6 +17625,71 @@ mod tests {
+         assert!(runtime.root_geometry_queue.pending.is_empty());
+     }
+ 
++    #[test]
++    fn display_lost_between_flip_queue_and_completion_publishes_nothing_after_reconnect() {
++        // README: DRM capture becomes readable on successful flip completion,
++        // and a display reconnect is drawn without waiting. Unplugging between
++        // queuing a flip and its completion retires the claim that owns it.
++        let (mut runtime, _event_loop, capture) = test_host_runtime_loop();
++        let active = lock_state(&runtime.shared_state)
++            .root_geometry_snapshot()
++            .unwrap();
++        capture.update_root4_scanout_xrgb8888(&[1, 1, 1, 1], 4, 1, 1, false, active, &[], &[]);
++        let mut pipeline = test_pipeline(false);
++        let lost = PresentationToken(77);
++        pipeline.flip_pending = true;
++        pipeline.pending_flip_source = Some(super::QueuedFlipSource::Dumb);
++        pipeline.pending_presentation_token = Some(lost);
++        runtime.host_backend.opened_devices.insert(
++            41,
++            test_opened_device("/dev/dri/card-test", Some(pipeline), None),
++        );
++        runtime.host_backend.claimed_output = Some(test_claimed_output(41, "/dev/dri/card-test"));
++        for factor in [1.25, 1.5] {
++            runtime
++                .root_geometry_queue
++                .push(RuntimeGeometryMutation::Scale {
++                    factor,
++                    source: crate::root_geometry::DisplayScaleSource::Config,
++                });
++        }
++        runtime.stage_next_root_geometry_mutation();
++        let readback = capture.begin_drm_readback("drm:/dev/dri/card-test:TEST-41".into());
++        stage_capture_for_pending_geometry(&runtime);
++        readback.queued(41, lost.0);
++        runtime
++            .wayland_state
++            .staged_root_geometry
++            .as_mut()
++            .unwrap()
++            .mark_flip_queued(lost, 41);
++
++        mark_host_output_lost_for_recovery(&mut runtime, "connector unplugged".to_string());
++
++        assert!(runtime.host_backend.claimed_output.is_none());
++        assert!(
++            runtime.wayland_state.staged_root_geometry.is_none(),
++            "retiring the claim must resolve the geometry waiting on its flip"
++        );
++        assert_eq!(capture.root4_generations_for_test(), (Some(active.generation), None));
++
++        // Reconnect: the retired flip's late completion reaches capture and
++        // geometry, and the FIFO continues from the committed generation.
++        capture.complete_drm_readback(lost.0);
++        assert!(!runtime.complete_root_geometry_presentations(&[lost]));
++        assert_eq!(
++            capture.root4_generations_for_test(),
++            (Some(active.generation), None),
++            "a frame drawn for the earlier display must never become the capture"
++        );
++        assert_committed_root_geometry_generation(
++            &lock_state(&runtime.shared_state),
++            active.generation,
++        );
++        runtime.stage_next_root_geometry_mutation();
++        assert_eq!(runtime.pending_geometry_mutation, Some((2, "scale")));
++    }
++
+     #[test]
+     fn changed_flip_owner_fails_head_and_continues_fifo_from_committed_generation() {
+         let (mut runtime, event_loop, capture) = test_host_runtime_loop();
+@@ -18353,7 +19272,8 @@ mod tests {
                  Arc::new(super::RuntimeClientState::default()),
              )
              .unwrap();
@@ -3449,7 +3692,7 @@ index e3b12e9..e8555a1 100644
          let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
  
          while !wayland.native_pane_toplevels.contains_key(&pane_id) {
-@@ -18476,6 +19283,20 @@ mod tests {
+@@ -18476,6 +19396,20 @@ mod tests {
                  .is_some_and(|(surface, _)| same_surface(&surface, popup.wl_surface())),
              "mapped popup should become hit-testable only after its pane is focused"
          );
@@ -3470,7 +3713,7 @@ index e3b12e9..e8555a1 100644
          wayland.forward_pointer_motion(popup_center, 10);
          wayland.forward_pointer_button(0x110, ButtonState::Pressed, 11);
          let keyboard_focus = wayland
-@@ -18514,9 +19335,372 @@ mod tests {
+@@ -18514,9 +19448,399 @@ mod tests {
                  .any(|member| member.id == popup_window_id && member.focused),
              "physical accessory click should focus the popup within its own pane group"
          );
@@ -3541,6 +3784,33 @@ index e3b12e9..e8555a1 100644
 +                )
 +                .is_none(),
 +            "covered real popup cannot receive native input"
++        );
++        // Keyboard and pointer serve the same front surface. The layout
++        // change moves the keyboard off the covered pane before any key
++        // arrives, so neither typing nor client key repeat reaches it.
++        let keyboard = wayland.seat.get_keyboard().unwrap();
++        let popup_has_keyboard = |keyboard: &smithay::input::keyboard::KeyboardHandle<RuntimeWaylandState>| {
++            keyboard
++                .current_focus()
++                .is_some_and(|focused| same_surface(&focused, popup.wl_surface()))
++        };
++        assert!(popup_has_keyboard(&keyboard));
++        wayland.sync_output_rotation_reconfigure_if_needed();
++        assert!(
++            !popup_has_keyboard(&keyboard),
++            "typing must never reach a covered pane after a layout change"
++        );
++        // A dialog the covered pane maps meanwhile does not take the keyboard.
++        wayland
++            .popups
++            .iter_mut()
++            .find(|candidate| same_surface(candidate.surface.wl_surface(), popup.wl_surface()))
++            .unwrap()
++            .mapped = false;
++        wayland.update_native_pane_member_map_state(popup.wl_surface());
++        assert!(
++            !popup_has_keyboard(&keyboard),
++            "a popup mapped by a covered pane must not take the keyboard"
 +        );
 +        assert!(wayland.popups.iter().any(|candidate| same_surface(
 +            candidate.surface.wl_surface(),
@@ -3844,21 +4114,56 @@ index e3b12e9..e8555a1 100644
      fn missing_native_focus_owner_returns_to_main_surface_not_overlay() {
          let shared_state = Arc::new(Mutex::new(CompositorState::new(
 diff --git a/src/screen_capture.rs b/src/screen_capture.rs
-index c6f3a95..32ac143 100644
+index c6f3a95..a888123 100644
 --- a/src/screen_capture.rs
 +++ b/src/screen_capture.rs
-@@ -16,6 +16,31 @@ struct ScreenCaptureFrames {
+@@ -16,6 +16,71 @@ struct ScreenCaptureFrames {
      committed: Option<ScreenCaptureFrame>,
      staging_generation: Option<u64>,
      staged: Option<ScreenCaptureFrame>,
-+    drm_readback: Option<DrmReadback>,
-+    pending_drm: Option<(u64, u64, ScreenCaptureFrame)>,
++    drm: DrmFlipCapture,
 +}
 +
-+#[derive(Clone)]
-+struct DrmReadback {
-+    output_id: String,
-+    frame: Option<ScreenCaptureFrame>,
++/// The pixels drawn for a DRM flip belong to that flip. They become current
++/// only when that flip completes; loss of its device or claim discards them.
++/// Either way the committed frame stays until a matching completion.
++///
++/// Idle --begin_drm_readback--> Drawing --queued--> Queued(device, token)
++/// Drawing --guard dropped--> Idle (the frame was never queued)
++/// Queued --complete_drm_readback(token)--> Idle, publishing the frame
++/// Queued --discard_drm_device(device)--> Idle, discarding the frame
++///
++/// A flip that keeps the same front buffer is also Queued under its token,
++/// with no frame, because the committed frame already shows that buffer.
++#[derive(Clone, Default)]
++enum DrmFlipCapture {
++    #[default]
++    Idle,
++    Drawing {
++        output_id: String,
++        frame: Option<ScreenCaptureFrame>,
++    },
++    Queued {
++        device: u64,
++        token: u64,
++        frame: Option<ScreenCaptureFrame>,
++    },
++}
++
++impl DrmFlipCapture {
++    fn frame(&self) -> Option<&ScreenCaptureFrame> {
++        match self {
++            Self::Idle => None,
++            Self::Drawing { frame, .. } | Self::Queued { frame, .. } => frame.as_ref(),
++        }
++    }
++
++    fn drawing_frame(&self) -> Option<&ScreenCaptureFrame> {
++        match self {
++            Self::Drawing { frame, .. } => frame.as_ref(),
++            Self::Idle | Self::Queued { .. } => None,
++        }
++    }
 +}
 +
 +pub(crate) struct DrmReadbackGuard(ScreenCaptureStore);
@@ -3866,20 +4171,25 @@ index c6f3a95..32ac143 100644
 +impl DrmReadbackGuard {
 +    pub(crate) fn queued(self, device: u64, token: u64) {
 +        let mut frames = self.0.inner.lock().unwrap_or_else(|err| err.into_inner());
-+        frames.pending_drm = frames.drm_readback.take()
-+            .and_then(|readback| readback.frame)
-+            .map(|frame| (device, token, frame));
++        let frame = match std::mem::take(&mut frames.drm) {
++            DrmFlipCapture::Drawing { frame, .. } => frame,
++            DrmFlipCapture::Idle | DrmFlipCapture::Queued { .. } => None,
++        };
++        frames.drm = DrmFlipCapture::Queued { device, token, frame };
 +    }
 +}
 +
 +impl Drop for DrmReadbackGuard {
 +    fn drop(&mut self) {
-+        self.0.inner.lock().unwrap_or_else(|err| err.into_inner()).drm_readback = None;
++        let mut frames = self.0.inner.lock().unwrap_or_else(|err| err.into_inner());
++        if matches!(frames.drm, DrmFlipCapture::Drawing { .. }) {
++            frames.drm = DrmFlipCapture::Idle;
++        }
 +    }
  }
  
  #[derive(Clone)]
-@@ -26,6 +51,7 @@ struct ScreenCaptureFrame {
+@@ -26,6 +91,7 @@ struct ScreenCaptureFrame {
      packed_xrgb8888: Vec<u8>,
      root_geometry: Option<RootGeometrySnapshot>,
      pane_captures: Vec<(PaneId, CaptureGeometry)>,
@@ -3887,7 +4197,7 @@ index c6f3a95..32ac143 100644
  }
  
  impl ScreenCaptureFrame {
-@@ -40,6 +66,37 @@ impl ScreenCaptureFrame {
+@@ -40,6 +106,48 @@ impl ScreenCaptureFrame {
  }
  
  impl ScreenCaptureStore {
@@ -3896,36 +4206,47 @@ index c6f3a95..32ac143 100644
 +        let clear = |frame: &ScreenCaptureFrame| !frame.native_members.contains(pane);
 +        frames.committed.as_ref().is_some_and(clear)
 +            && frames.staged.as_ref().is_none_or(clear)
-+            && frames.pending_drm.as_ref().is_none_or(|(_, _, frame)| clear(frame))
-+            && frames.drm_readback.as_ref().and_then(|readback| readback.frame.as_ref()).is_none_or(clear)
++            && frames.drm.frame().is_none_or(clear)
 +    }
 +
++    /// Starts drawing a DRM frame. The only flip that can still be Queued is
++    /// one whose completion never arrived, so its pixels are not known to be
++    /// on screen and are dropped; the committed frame stays.
 +    pub(crate) fn begin_drm_readback(&self, output_id: String) -> DrmReadbackGuard {
-+        self.inner.lock().unwrap_or_else(|err| err.into_inner()).drm_readback =
-+            Some(DrmReadback { output_id, frame: None });
++        self.inner.lock().unwrap_or_else(|err| err.into_inner()).drm =
++            DrmFlipCapture::Drawing { output_id, frame: None };
 +        DrmReadbackGuard(self.clone())
++    }
++
++    /// A flip that shows the same front buffer again also owns its token.
++    pub(crate) fn queued_same_front_buffer(&self, device: u64, token: u64) {
++        self.inner.lock().unwrap_or_else(|err| err.into_inner()).drm =
++            DrmFlipCapture::Queued { device, token, frame: None };
 +    }
 +
 +    pub(crate) fn complete_drm_readback(&self, token: u64) {
 +        let mut frames = self.inner.lock().unwrap_or_else(|err| err.into_inner());
-+        if frames.pending_drm.as_ref().is_some_and(|(_, queued, _)| *queued == token)
-+            && let Some((_, _, frame)) = frames.pending_drm.take()
-+        {
++        if !matches!(frames.drm, DrmFlipCapture::Queued { token: queued, .. } if queued == token) {
++            return;
++        }
++        if let DrmFlipCapture::Queued { frame: Some(frame), .. } = std::mem::take(&mut frames.drm) {
 +            frames.publish(frame);
 +        }
 +    }
 +
++    /// The device or its presentation claim is gone, so a flip queued on it
++    /// can no longer publish a frame.
 +    pub(crate) fn discard_drm_device(&self, device: u64) {
 +        let mut frames = self.inner.lock().unwrap_or_else(|err| err.into_inner());
-+        if frames.pending_drm.as_ref().is_some_and(|(owner, _, _)| *owner == device) {
-+            frames.pending_drm = None;
++        if matches!(frames.drm, DrmFlipCapture::Queued { device: owner, .. } if owner == device) {
++            frames.drm = DrmFlipCapture::Idle;
 +        }
 +    }
 +
      #[cfg(test)]
      pub(crate) fn root4_generations_for_test(&self) -> (Option<u64>, Option<u64>) {
          let guard = match self.inner.lock() {
-@@ -80,6 +137,7 @@ impl ScreenCaptureStore {
+@@ -80,6 +188,7 @@ impl ScreenCaptureStore {
              packed_xrgb8888: packed,
              root_geometry: None,
              pane_captures: Vec::new(),
@@ -3933,7 +4254,7 @@ index c6f3a95..32ac143 100644
          });
      }
  
-@@ -92,6 +150,7 @@ impl ScreenCaptureStore {
+@@ -92,6 +201,7 @@ impl ScreenCaptureStore {
          src_flipped: bool,
          root_geometry: RootGeometrySnapshot,
          pane_captures: &[(PaneId, CaptureGeometry)],
@@ -3941,7 +4262,7 @@ index c6f3a95..32ac143 100644
      ) {
          if src_width == 0 || src_height == 0 {
              return;
-@@ -101,18 +160,22 @@ impl ScreenCaptureStore {
+@@ -101,18 +211,22 @@ impl ScreenCaptureStore {
              Ok(guard) => guard,
              Err(poisoned) => poisoned.into_inner(),
          };
@@ -3957,30 +4278,30 @@ index c6f3a95..32ac143 100644
          };
 -        if guard.staging_generation == Some(root_geometry.generation) {
 -            guard.staged = Some(frame);
-+        if let Some(readback) = &mut guard.drm_readback {
++        if let DrmFlipCapture::Drawing { output_id, frame: drawn } = &mut guard.drm {
 +            for (_, geometry) in &mut frame.pane_captures {
-+                geometry.output_id = Some(readback.output_id.clone());
++                geometry.output_id = Some(output_id.clone());
 +            }
-+            readback.frame = Some(frame);
++            *drawn = Some(frame);
          } else {
 -            guard.committed = Some(frame);
 +            guard.publish(frame);
          }
      }
  
-@@ -156,8 +219,10 @@ impl ScreenCaptureStore {
+@@ -156,8 +270,9 @@ impl ScreenCaptureStore {
          };
          guard.staging_generation == Some(generation)
              && guard
 -                .staged
-+                .drm_readback
-                 .as_ref()
-+                .and_then(|readback| readback.frame.as_ref())
+-                .as_ref()
++                .drm
++                .drawing_frame()
 +                .or(guard.staged.as_ref())
                  .and_then(|frame| frame.root_geometry)
                  .is_some_and(|geometry| geometry.generation == generation)
      }
-@@ -273,22 +338,39 @@ impl ScreenCaptureStore {
+@@ -273,22 +388,39 @@ impl ScreenCaptureStore {
          &self,
          path: &Path,
          pane_id: &PaneId,
@@ -4024,7 +4345,7 @@ index c6f3a95..32ac143 100644
          let crop = geometry.physical_pixel_rect;
          let xrgb8888 = crop_xrgb8888(
              &frame.packed_xrgb8888,
-@@ -299,11 +381,27 @@ impl ScreenCaptureStore {
+@@ -299,11 +431,27 @@ impl ScreenCaptureStore {
              crop.width as usize,
              crop.height as usize,
          )?;
@@ -4053,7 +4374,7 @@ index c6f3a95..32ac143 100644
  fn crop_xrgb8888(
      pixels: &[u8],
      src_width: usize,
-@@ -459,6 +557,40 @@ mod tests {
+@@ -459,6 +607,40 @@ mod tests {
      use crate::root_geometry::RootGeometryAuthority;
      use serde_json::json;
  
@@ -4094,7 +4415,7 @@ index c6f3a95..32ac143 100644
      #[test]
      fn deg90_capture_rotates_landscape_scanout_into_portrait_view() {
          let src = vec![
-@@ -484,7 +616,7 @@ mod tests {
+@@ -484,7 +666,7 @@ mod tests {
          .unwrap();
          let snapshot = authority.initialize(4, 3, OutputRotation::Deg90).unwrap();
          let store = ScreenCaptureStore::default();
@@ -4103,7 +4424,7 @@ index c6f3a95..32ac143 100644
          let path = std::env::temp_dir().join(format!(
              "surf-ace-root4-raw-capture-{}.png",
              std::process::id()
-@@ -521,7 +653,7 @@ mod tests {
+@@ -521,7 +703,7 @@ mod tests {
          let store = ScreenCaptureStore::default();
          store.begin_root4_stage(snapshot.generation);
          assert!(!store.root4_stage_has_frame(snapshot.generation));
