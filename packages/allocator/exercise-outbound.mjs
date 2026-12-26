@@ -986,6 +986,11 @@ try {
   const recoveries = () => traces.filter(event => event.run === fifth.run && event.type === 'storeRecovered').length;
   const witnessFault = new Client({ connectionString: WITNESS_DATABASE_URL });
   await witnessFault.connect();
+  // The stopped primary ended the exercise's first store connection.
+  const store = new Client({ connectionString: DATABASE_URL });
+  await store.connect();
+  const allocationRevision = async () => Number((await store.query('SELECT allocation_revision FROM outbound_fleet'))
+    .rows[0].allocation_revision);
   const interruptAcceptance = async (sequence, hold) => witnessFault.query(`
     CREATE SEQUENCE ${sequence};
     CREATE FUNCTION interrupt_acceptance() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1006,8 +1011,8 @@ try {
     'DROP TRIGGER interrupt_acceptance ON outbound_fleet_witness; DROP FUNCTION interrupt_acceptance()');
   const assertHeadsAgree = async () => {
     const pin = await readWitness();
-    const store = await db.query('SELECT continuity_head FROM outbound_fleet');
-    assert.equal(pin.accepted_head, store.rows[0].continuity_head);
+    const head = await store.query('SELECT continuity_head FROM outbound_fleet');
+    assert.equal(pin.accepted_head, head.rows[0].continuity_head);
     assert.equal(pin.prepared_head, null);
   };
   const committedClaim = inventory(5, [...offlineClaim.windows, localWindow('14', '15')], ['1']);
@@ -1016,16 +1021,16 @@ try {
   try {
     await interruptAcceptance('refused_acceptances', false);
     const beforeRefusal = recoveries();
-    const allocationBeforeRefusal = await readAllocationRevision();
+    const allocationBeforeRefusal = await allocationRevision();
     assert.equal(expect(await cFifth.peer.ask('announce', committedClaim), 'error').code, 'service_unavailable');
     await until(() => recoveries() > beforeRefusal);
     await restoreAcceptance();
     assert.equal(decisions(fifth).at(-1), 'accept_prepared');
     await assertHeadsAgree();
-    assert.equal(Number(await readAllocationRevision()), Number(allocationBeforeRefusal) + 1);
+    assert.equal(await allocationRevision(), allocationBeforeRefusal + 1);
     const committedNames = await announce(cFifth, committedClaim);
     assert.equal(committedNames.length, 4);
-    assert.equal(Number(await readAllocationRevision()), Number(allocationBeforeRefusal) + 1);
+    assert.equal(await allocationRevision(), allocationBeforeRefusal + 1);
     await confirm(cFifth, 5);
     console.log(JSON.stringify({
       type: 'reconnectedPreparedHeadRecovered', decision: 'accept_prepared', sameAsRestart: true, replayAllocated: false,
@@ -1052,7 +1057,7 @@ try {
     assert.equal(refusedPromptly, 'service_unavailable');
     const cachedDuringRecovery = await list(fifthReader);
     assert(cachedDuringRecovery.windows.some(window => window.windowId === duringOutage.windowId && window.online));
-    const reconnecting = await db.query(
+    const reconnecting = await store.query(
       `SELECT pg_terminate_backend(activity.pid) AS stopped FROM pg_stat_activity activity
        JOIN pg_locks writer ON writer.pid = activity.pid AND writer.locktype = 'advisory' AND writer.granted
          AND writer.classid = 1396786245 AND writer.objid = 1 AND writer.objsubid = 2
@@ -1068,7 +1073,7 @@ try {
     assert.equal((await announce(cFifth, claimDuringRecovery)).length, 6);
     await confirm(cFifth, 7);
   } finally {
-    await witnessFault.end();
+    await Promise.all([witnessFault.end(), store.end()]);
   }
   console.log(JSON.stringify({
     type: 'lossDuringRecoveryVerified', recovered: true, refusedWhileRecovering: true, routedWhileRecovering: true,
