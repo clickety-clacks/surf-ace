@@ -15,7 +15,7 @@ const entries = {
 if (!entries[target]) throw new Error(`Choose a journey: ${Object.keys(entries).join(', ')}`);
 const evidence = path.resolve(process.argv[3] ?? `scratch/e2e/${target}`);
 mkdirSync(evidence, { recursive: true });
-const command = [...entries[target], evidence];
+const command = [...entries[target], evidence, ...(target === "ipad" ? ["--full-suite"] : [])];
 const started = new Date().toISOString();
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const log = openSync(path.join(evidence, 'journey.log'), 'w');
@@ -33,7 +33,7 @@ child.on('close', (code, signal) => {
   closeSync(log);
   const exitCode = code ?? (interrupted === 'SIGINT' ? 130 : 143);
   writeFileSync(path.join(evidence, 'receipt.json'), JSON.stringify({
-    target, revision, command: command.slice(0, -1), started,
+    target, revision, command: entries[target], started,
     finished: new Date().toISOString(), exitCode, signal: signal ?? interrupted ?? null,
     outcome: exitCode === 0 ? 'passed' : 'failed',
   }, null, 2) + '\n');
