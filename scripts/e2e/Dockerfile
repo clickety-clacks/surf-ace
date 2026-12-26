@@ -7,7 +7,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && apt-get update && apt-get install -y --no-install-recommends \
  postgresql postgresql-client python3 python3-venv xvfb xauth xdotool \
  libegl1-mesa-dev libgbm-dev libinput-dev libseat-dev libudev-dev libwayland-dev \
- libwayland-bin wayland-protocols libxkbcommon-dev libgl1-mesa-dri \
+ libwayland-bin wayland-protocols libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri \
  libgtk-3-0 libnss3 libasound2 libatk-bridge2.0-0 libdrm2 libx11-xcb1 \
  libxcomposite1 libxdamage1 libxrandr2 libcups2 jq pkg-config \
  && python3 -m venv /opt/python \

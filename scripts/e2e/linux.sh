@@ -42,6 +42,8 @@ case "$target" in
     # initdb creates the current OS user's role. Node pg otherwise depends on
     # USER, which Docker's USER instruction does not populate.
     export PGUSER="$(id -un)"
+    export SURF_ACE_BUILD_VERSION=0.0.0-e2e
+    export SURF_ACE_BUILD_COMMIT="$(git rev-parse HEAD)"
     pnpm --filter @surf-ace/protocol build
     pnpm --filter @surf-ace/allocator build
     # DESIGN §3: real service allocation, durable receipts, restart/recovery,
