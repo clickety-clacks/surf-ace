@@ -38,9 +38,12 @@ Normal workspace installation runs `scripts/e2e/setup.mjs`. When
 and the allocator, Electron, CLI, appliance and Apple project roots. Repeating
 setup preserves existing runner and journey files. When neither is available, public installs need no private tooling.
 An explicit `ORG_E2E_RUNNER` takes precedence over PATH discovery. `pnpm e2e:setup` invokes the
-same hook explicitly. Generated subproject scaffolds are local ignored files;
-their starter journey is not a product pass. The committed root journey runs
-the actual adapters listed above.
+same hook explicitly. Generated subproject entries are local ignored files. Each package's
+`org-e2e/run PLATFORM` delegates to the committed root dispatcher with its mapped
+product target; the Apple entry selects iPhone, iPad and visionOS. Custom runner
+and journey files are preserved. The root dispatcher stages the selected journey
+and committed source for the shared launcher. Scaffolding alone is not a product
+pass; actual adapter results supply the evidence.
 
 Set `ORG_E2E_RUNNER` to the shared launcher or install `org-e2e` on PATH; run `org-e2e/run linux`
 or `org-e2e/run macos`. The wrapper packages the committed revision and delegates

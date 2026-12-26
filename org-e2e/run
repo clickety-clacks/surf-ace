@@ -13,14 +13,14 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/org-e2e/inputs"
-cp "$repo/org-e2e/journey.sh" "$stage/org-e2e/"
+cp "${SURF_ACE_E2E_JOURNEY:-$repo/org-e2e/journey.sh}" "$stage/org-e2e/journey.sh"
 # Carry exactly the committed candidate, with its revision for receipts.
 git -C "$repo" bundle create "$stage/source.bundle" HEAD
 git clone --quiet "$stage/source.bundle" "$stage/source"
 git -C "$stage/source" remote remove origin
 tar -czf "$stage/org-e2e/inputs/source.tar.gz" -C "$stage" source
 if [[ -n $target ]]; then
-  printf '%s\n' "$target"
+  printf '%s\n' "$target" | tr ',' '\n'
 else
 case "$platform" in
  linux) printf '%s\n' fleet cli desktop appliance ;;
