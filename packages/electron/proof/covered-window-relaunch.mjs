@@ -139,9 +139,9 @@ try {
     })));
   // Every window the display has is on the fleet, once each, and the fleet lists no other.
   const allOnFleet = (what, count) => until(what, async () => {
-    const own = await ownWindows().catch(() => undefined);
+    const own = await ownWindows().catch(() => 0);
     const listed = await directory();
-    return own === (count ?? own) && listed.length === own && listed.every(({ online }) => online) &&
+    return own > 0 && own === (count ?? own) && listed.length === own && listed.every(({ online }) => online) &&
       new Set(listed.map(({ windowLabel }) => windowLabel)).size === own && listed;
   }, 60).catch(async (error) => {
     await writeFile(join(out, "stuck.json"), JSON.stringify({
