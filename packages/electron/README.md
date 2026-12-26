@@ -175,12 +175,19 @@ first with the real CLI, then relaunches the display with nothing in flight,
 with an open in flight and with a window just closed. After each relaunch every
 window the display has must be back on the fleet under its own name with its
 content and history, none offline or doubled, and a closed window must stay
-closed. It then shows a page in the front window and captures it three times
-with the other window covered: each capture must be a picture of that page. On
-Linux it shows a page in the covered window, which stays loaded, brings that
-window to the front, and checks that the same request is then displayed and
-that a capture is a picture of it. Set `SURF_ACE_TEST_DISPLAY` to the packaged display's executable beside
-the database, service and CLI settings above. On Linux it starts its own
-`sway` with no screen, as a Wayland desktop with tabbed windows, and needs
-`sway` and `swaymsg` on the path, or `SURF_ACE_TEST_SWAY` for sway's path. On
-macOS the display's windows open in the same place, each in front of the last.
+closed. Set `SURF_ACE_TEST_DISPLAY` to the packaged display's executable beside
+the database, service and CLI settings above.
+
+On Linux it starts its own `sway` with no screen, as a Wayland desktop with
+tabbed windows, and needs `sway` and `swaymsg` on the path, or
+`SURF_ACE_TEST_SWAY` for sway's path. There it goes on to show a page in the
+front window and capture it three times with the other window covered: each
+capture must be a picture of that page. It then shows a page in the covered
+window, which stays loaded, brings that window to the front, and checks that
+the same request is then displayed and that a capture is a picture of it.
+
+On macOS the display's windows open in the same place, each in front of the
+last, and the exercise ends after the relaunches: it cannot ask that desktop
+which window is in front or bring another forward. macOS also goes on giving
+frames to a covered window, so the relaunches there run without the condition
+the Linux desktop sets up.
