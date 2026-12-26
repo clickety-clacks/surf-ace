@@ -7,7 +7,8 @@
 // display has must come back on the fleet under its own name with its content, none offline or doubled.
 // A request that needs a drawn pane waits for the window that holds the pane and for no other: the
 // front window gives a capture while another window is covered, and a covered pane's content is
-// displayed, and captured, once its window is uncovered.
+// displayed, and captured, once its window is uncovered. Those last steps run on Linux, where the
+// exercise can ask the desktop which window is in front and bring another forward.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -244,18 +245,20 @@ try {
   assert.deepEqual(await content(afterClose), kept.content, "the remaining windows kept their content and history");
   console.log("ok relaunch with a window just closed: it stayed closed and the other two rejoined with their content");
 
-  // The window the desktop draws takes content and gives captures of it, with the other window covered.
-  const colour = (name, rgb) => file(`${name}.html`, `<!doctype html><body style="margin:0;background:#${rgb}"></body>`);
-  const front = linux ? (await desktop()).find((window) => window.drawn)?.title.split(" · ")[1] : undefined;
-  const target = afterClose.find(({ windowLabel }) => windowLabel === front) ?? afterClose.at(-1);
-  const behind = afterClose.find((window) => window !== target);
-  const frontPane = String(target.panes[0].paneLabel);
-  await displayed("show", frontPane, "--html", await colour("front", "f2654c"));
-  const turns = 3;
-  for (let turn = 1; turn <= turns; turn++) await captures(frontPane, "f2654c", `capture ${turn} of the front window's pane`);
-  console.log(`ok window ${target.windowLabel}, in front of window ${behind.windowLabel}, showed new content and gave ${turns} captures of it`);
+  // These steps need to know which window the desktop draws and to bring another to the front, which
+  // the exercise can do on Linux only.
+  if (linux) {
+    // The window the desktop draws takes content and gives captures of it, with the other window covered.
+    const colour = (name, rgb) => file(`${name}.html`, `<!doctype html><body style="margin:0;background:#${rgb}"></body>`);
+    const front = (await desktop()).find((window) => window.drawn).title.split(" · ")[1];
+    const target = afterClose.find(({ windowLabel }) => windowLabel === front);
+    const behind = afterClose.find((window) => window !== target);
+    const frontPane = String(target.panes[0].paneLabel);
+    await displayed("show", frontPane, "--html", await colour("front", "f2654c"));
+    const turns = 3;
+    for (let turn = 1; turn <= turns; turn++) await captures(frontPane, "f2654c", `capture ${turn} of the front window's pane`);
+    console.log(`ok window ${target.windowLabel}, in front of window ${behind.windowLabel}, showed new content and gave ${turns} captures of it`);
 
-  if (uncover) {
     // A pane in the covered window holds its content, loaded and not yet displayed. Once its window
     // is uncovered the same request is displayed, and a capture is a picture of it.
     const behindPane = String(behind.panes[0].paneLabel);
