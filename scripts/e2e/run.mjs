@@ -31,7 +31,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
 child.on('error', error => { writeFileSync(log, String(error)); });
 child.on('close', (code, signal) => {
   closeSync(log);
-  const exitCode = code ?? (interrupted === 'SIGINT' ? 130 : 143);
+  const exitCode = code === null ? (interrupted === 'SIGINT' ? 130 : 143) : code < 0 ? 1 : code;
   writeFileSync(path.join(evidence, 'receipt.json'), JSON.stringify({
     target, revision, command: entries[target], started,
     finished: new Date().toISOString(), exitCode, signal: signal ?? interrupted ?? null,

@@ -29,6 +29,7 @@ cd "$repo"
 
 case "$target" in
   fleet)
+    export PATH="$(pg_config --bindir):$PATH"
     pnpm --filter @surf-ace/protocol build
     pnpm --filter @surf-ace/allocator build
     # DESIGN §3: real service allocation, durable receipts, restart/recovery,
