@@ -111,6 +111,11 @@ def main():
         def activate(label, window, x=72, y=72):
             until(f"bridge never requested {label}", lambda: (scratch / f"activate-{label}").is_file())
             if label in ("b", "b-after-restart"):
+                if label == "b-after-restart":
+                    # The bridge's pending request can precede the restarted
+                    # Wayland client's first mapped presentation host.
+                    until("first presentation host did not map after restart",
+                          lambda: window_incarnation() is not None)
                 assert window_incarnation() == "fixture-incarnation-a"
                 ready.touch()
                 until("second Wayland window never became visible", second_visible)
