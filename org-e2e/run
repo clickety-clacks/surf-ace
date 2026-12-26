@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${ORG_E2E_RUNNER:?Set ORG_E2E_RUNNER to the shared Ops launcher}"
+launcher=${ORG_E2E_RUNNER:-$(command -v org-e2e || true)}
+: "${launcher:?Set ORG_E2E_RUNNER or install org-e2e on PATH}"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 platform=${1:?Usage: org-e2e/run linux|macos [--target TARGET] [shared runner arguments]}
 shift
@@ -28,5 +29,5 @@ case "$platform" in
 esac
 fi > "$stage/org-e2e/inputs/targets"
 exec_status=0
-python3 "$ORG_E2E_RUNNER" run "$stage" "$platform" "$@" || exec_status=$?
+python3 "$launcher" run "$stage" "$platform" "$@" || exec_status=$?
 exit "$exec_status"
