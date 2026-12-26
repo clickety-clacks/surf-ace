@@ -27,17 +27,25 @@ jobs:
     continue-on-error: ${{ matrix.target == 'visionos' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Run isolated Apple journey under the shared resource lock
+      - name: Allocate job-owned evidence
+        id: evidence
         env:
           JOURNEY: ${{ matrix.target }}
         run: |
+          evidence=$(mktemp -d "$RUNNER_TEMP/surf-ace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$JOURNEY.XXXXXX")
+          printf 'path=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+      - name: Run isolated Apple journey under the shared resource lock
+        env:
+          JOURNEY: ${{ matrix.target }}
+          EVIDENCE_DIR: ${{ steps.evidence.outputs.path }}
+        run: |
           python3 /Users/Shared/mac-test-resources/mac-test-resources.py run --worker-pid "$PPID" -- \
-            node scripts/e2e/run.mjs "$JOURNEY" "$RUNNER_TEMP/e2e-$JOURNEY"
+            node scripts/e2e/run.mjs "$JOURNEY" "$EVIDENCE_DIR"
       - name: Preserve test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: apple-${{ matrix.target }}-journey
-          path: ${{ runner.temp }}/e2e-${{ matrix.target }}
+          path: ${{ steps.evidence.outputs.path }}
           if-no-files-found: warn
           retention-days: 3
