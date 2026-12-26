@@ -87,10 +87,12 @@ window.renderChrome = async (state) => {
       position(drawing.canvas, pane.rect);
     }
   }
-  const pictures = await renderLabels(state.panes, state.inset);
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  return pictures;
+  return renderLabels(state.panes, state.inset);
 };
+
+// Settles once the window has drawn the chrome it was last given. A window the desktop is not
+// drawing, such as one covered by another, gets no animation frame until it is drawn again.
+window.chromeDrawn = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 const drawings = new Map();
 
