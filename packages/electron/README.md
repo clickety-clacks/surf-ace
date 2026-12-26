@@ -150,3 +150,17 @@ while drawing replaces nothing and asks to finish the annotation first, and
 that a file the display can no longer read leaves the content in place with a
 notice. It uses the
 database, service and CLI settings above.
+
+## Covered-window relaunch exercise
+
+`pnpm test:e2e:relaunch /absolute/evidence` runs a packaged display on a desktop
+that draws only the front window. It opens a second window in front of the
+first with the real CLI, then relaunches the display with nothing in flight,
+with an open in flight and with a window just closed. After each relaunch every
+window the display has must be back on the fleet under its own name with its
+content and history, none offline or doubled, and a closed window must stay
+closed. Set `SURF_ACE_TEST_DISPLAY` to the packaged display's executable beside
+the database, service and CLI settings above. On Linux it starts its own
+`sway` with no screen, as a Wayland desktop with tabbed windows, and needs
+`sway` and `swaymsg` on the path, or `SURF_ACE_TEST_SWAY` for sway's path. On
+macOS the display's windows open in the same place, each in front of the last.
