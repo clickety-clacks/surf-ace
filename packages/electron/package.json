@@ -16,7 +16,8 @@
     "test:e2e:provenance": "node ./proof/provenance-names.mjs",
     "test:e2e:narrow": "node ./proof/narrow-controls.mjs",
     "test:e2e:relaunch": "node ./proof/covered-window-relaunch.mjs",
-    "test:e2e:reload": "node ./proof/content-reload.mjs"
+    "test:e2e:reload": "node ./proof/content-reload.mjs",
+    "test:e2e:native-close": "node ./proof/native-close-restart.mjs"
   },
   "dependencies": {
     "@surf-ace/protocol": "workspace:*",
