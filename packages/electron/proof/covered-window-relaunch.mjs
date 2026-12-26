@@ -5,6 +5,9 @@
 // display, the real fleet service, PostgreSQL and the public CLI: open a second window, which covers the
 // first; relaunch; relaunch again with an open in flight and with a window just closed. Every window the
 // display has must come back on the fleet under its own name with its content, none offline or doubled.
+// A request that needs a drawn pane waits for the window that holds the pane and for no other: the
+// front window gives a capture while another window is covered, and a covered pane's content is
+// displayed, and captured, once its window is uncovered.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -15,6 +18,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
+import pixelEvidence from "../../../scripts/release/png-pixel-evidence.cjs";
 
 const exec = promisify(execFile);
 const { SURF_ACE_TEST_SERVICE: serviceEntry, SURF_ACE_TEST_CLI: cli, SURF_ACE_TEST_DISPLAY: packaged } = process.env;
@@ -65,14 +69,30 @@ try {
     await writeFile(join(out, "cli.jsonl"), JSON.stringify({ args, response }) + "\n", { flag: "a" });
     return response;
   };
-  const displayed = async (...args) => {
+  const reaches = (state, requestId, what) => until(`${what} is ${state}`, async () => {
+    const receipt = await call("status", requestId);
+    assert.notEqual(receipt.state, "failed", JSON.stringify(receipt));
+    return receipt.state === state && receipt;
+  });
+  const sent = async (...args) => {
     const first = await call(...args);
     assert(first.requestId, JSON.stringify(first));
-    return until(args.join(" "), async () => {
-      const receipt = await call("status", first.requestId);
-      assert.notEqual(receipt.state, "failed", JSON.stringify(receipt));
-      return receipt.state === "displayed" && receipt;
-    });
+    return first.requestId;
+  };
+  const displayed = async (...args) => reaches("displayed", await sent(...args), args.join(" "));
+  let shot = 0;
+  const capture = async (pane) => {
+    const picture = join(out, `capture-${++shot}.png`);
+    const asked = await call("capture", pane, "--out", picture);
+    const done = asked.state === "pending" ?
+      await until("the capture ended", async () => { const receipt = await call("status", asked.requestId); return receipt.state !== "pending" && receipt; }) : asked;
+    return { ...done, picture };
+  };
+  // The capture is a picture of the pane with the colour its page was given.
+  const captures = async (pane, colour, what) => {
+    const done = await capture(pane);
+    assert.equal(done.state, "displayed", `${what}: ${JSON.stringify(done)}`);
+    pixelEvidence.inspectScreenshotPixels((await readFile(done.picture)).toString("base64"), [colour]);
   };
 
   // The desktop. On Linux a Wayland compositor with no screen of its own, in which each new window
@@ -80,6 +100,7 @@ try {
   // own windows open in the same place, each in front of the one before.
   const displayEnv = { ...process.env, SURF_ACE_URL: address };
   let desktop = async () => undefined;
+  let uncover;
   if (linux) {
     runtime = await mkdtemp(join(tmpdir(), "sa-desk-"));
     await writeFile(join(out, "sway.conf"), "workspace_layout tabbed\ndefault_border none\n");
@@ -97,10 +118,16 @@ try {
       const { stdout } = await exec("swaymsg", ["-s", ipc, "-t", "get_tree"]);
       const windows = [];
       (function walk(node) {
-        if (node.app_id) windows.push({ title: node.name, drawn: node.visible });
+        if (node.app_id) windows.push({ id: node.id, title: node.name, drawn: node.visible });
         for (const child of [...node.nodes ?? [], ...node.floating_nodes ?? []]) walk(child);
       })(JSON.parse(stdout));
       return windows;
+    };
+    // Bring a window to the front. The window that was in front is then the covered one.
+    uncover = async (windowLabel) => {
+      const drawn = async () => (await desktop()).find(({ title }) => title === `Surf Ace · ${windowLabel}`);
+      await exec("swaymsg", ["-s", ipc, `[con_id=${(await drawn()).id}]`, "focus"]);
+      await until(`the desktop draws window ${windowLabel}`, async () => (await drawn()).drawn);
     };
   }
 
@@ -217,11 +244,28 @@ try {
   assert.deepEqual(await content(afterClose), kept.content, "the remaining windows kept their content and history");
   console.log("ok relaunch with a window just closed: it stayed closed and the other two rejoined with their content");
 
-  // The display still takes content on the window the desktop draws.
+  // The window the desktop draws takes content and gives captures of it, with the other window covered.
+  const colour = (name, rgb) => file(`${name}.html`, `<!doctype html><body style="margin:0;background:#${rgb}"></body>`);
   const front = linux ? (await desktop()).find((window) => window.drawn)?.title.split(" · ")[1] : undefined;
   const target = afterClose.find(({ windowLabel }) => windowLabel === front) ?? afterClose.at(-1);
-  await displayed("show", String(target.panes[0].paneLabel), "--markdown", await file("after.md", "# After the relaunches\n"));
-  console.log(`ok window ${target.windowLabel} showed new content after the relaunches`);
+  const behind = afterClose.find((window) => window !== target);
+  const frontPane = String(target.panes[0].paneLabel);
+  await displayed("show", frontPane, "--html", await colour("front", "f2654c"));
+  const turns = 3;
+  for (let turn = 1; turn <= turns; turn++) await captures(frontPane, "f2654c", `capture ${turn} of the front window's pane`);
+  console.log(`ok window ${target.windowLabel}, in front of window ${behind.windowLabel}, showed new content and gave ${turns} captures of it`);
+
+  if (uncover) {
+    // A pane in the covered window holds its content, loaded and not yet displayed. Once its window
+    // is uncovered the same request is displayed, and a capture is a picture of it.
+    const behindPane = String(behind.panes[0].paneLabel);
+    const waiting = await sent("show", behindPane, "--html", await colour("behind", "2a9d8f"));
+    await reaches("loaded", waiting, "the show to the covered pane");
+    await uncover(behind.windowLabel);
+    await reaches("displayed", waiting, "the show to the uncovered pane");
+    await captures(behindPane, "2a9d8f", "a capture of the uncovered pane");
+    console.log(`ok window ${behind.windowLabel}, uncovered, displayed the content it was given while covered and gave a capture of it`);
+  }
   await writeFile(join(out, "result.json"), JSON.stringify({ passed: true, launches, windows: names(afterClose) }, null, 2));
 } catch (error) {
   failed = true;

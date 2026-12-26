@@ -161,7 +161,7 @@ async function detachNative(windowRef: string, candidates: readonly Pane[], reco
   };
   try {
     await bridge.answering(windowRef);
-    await views.presented();
+    await views.presented(windowRef);
   } catch (error) {
     if (views.quitting) throw error;
     throw new NativeHandoffRefused(`${(error as Error).message}. Nothing was closed. Try again when the compositor is back`, id, bindings);
@@ -813,7 +813,7 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
       }
       let view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
       if (!view) {
-        await views.presented();
+        await views.presented(found.window.ref);
         view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
       }
       if (!view) {
@@ -940,7 +940,7 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
 
     let view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
     if (!view) {
-      await views.presented();
+      await views.presented(found.window.ref);
       view = views.viewFor(found.pane.ref, entry, found.pane.contentRevision);
     }
     if (!view) {
@@ -1479,7 +1479,7 @@ async function commitCommand(message: Command, key: string, signature: string, s
           receipt.entryId = current(pane)?.entryId ?? null;
           if (receipt.entryId !== args.entryId) throw new EditError("stale_content", "The requested entry is no longer current", contentFields(pane));
           try {
-            await views.presented();
+            await views.presented(window.ref);
             receipt.captureReservation = views.reserveCapture(pane.ref, receipt.entryId);
           } catch (error) {
             throw new EditError("capture_unavailable", String(error));
@@ -1513,7 +1513,7 @@ async function finishNative(key: string, intent: NativeIntent) {
   let observation: Fields;
   let failure: string | undefined;
   try {
-    await views.presented();
+    await views.presented(intent.windowRef);
     const outcome = await bridge.setNativeTarget(intent);
     observation = { nativeHost: outcome.nativeHost, overlayRegions: outcome.overlayRegions };
     if (outcome.status === "failed") failure = outcome.message ?? "Native target could not launch";
