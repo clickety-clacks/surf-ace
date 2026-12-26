@@ -139,11 +139,14 @@ half-width pane, a quarter-width pane and a quarter-width, half-height pane,
 and checks with the system's mouse that the open controls are at the bottom of
 each pane, centered or beside the pane label, and that the page above them
 still gets the mouse. A pane shorter than the wrapped controls is filled from
-its bottom. It saves a screenshot of each. It uses the database, service, CLI,
-`SURF_ACE_TEST_ELECTRON_A`, `SURF_ACE_TEST_UNSANDBOXED`, `SURF_ACE_TEST_MOUSE`
-(xdotool on an isolated X11 display), `SURF_ACE_TEST_COMPOSITOR` and
-`SURF_ACE_TEST_SCALE` settings above; on the desktop, set `SURF_ACE_TEST_SCALE`
-to the app's device scale. Linux only.
+its bottom. It also checks that Back, Forward and Reload for a file stay whole
+in a pane about 185 wide, and, with the service stopped, that the pane's notice
+sits clear of the controls. It saves a screenshot of each. It uses the
+database, service, CLI, `SURF_ACE_TEST_ELECTRON_A`,
+`SURF_ACE_TEST_UNSANDBOXED`, `SURF_ACE_TEST_MOUSE` (xdotool on an isolated X11
+display), `SURF_ACE_TEST_COMPOSITOR` and `SURF_ACE_TEST_SCALE` settings above;
+on the desktop, set `SURF_ACE_TEST_SCALE` to the app's device scale. Linux
+only.
 
 ## Provenance exercise
 

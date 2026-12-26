@@ -20,7 +20,7 @@ assert(serviceEntry && cli && mouseTool && process.env.DATABASE_URL && process.e
   "Set the real service and CLI paths, the mouse tool and the isolated store and witness URLs.");
 assert(process.platform === "linux", "The mouse tool here is xdotool on an isolated X11 display.");
 const out = resolve(process.argv[2] ?? "narrow-output");
-await mkdir(out);
+await mkdir(out, { recursive: true });
 const runtime = join(out, "run");
 await mkdir(runtime, { mode: 0o700 });
 const control = join(runtime, "compositor");
@@ -47,6 +47,15 @@ function start(binary, args, env, log) {
   closeSync(file);
   children.add(child);
   return child;
+}
+
+async function stop(child) {
+  if (!children.has(child)) return;
+  const done = once(child, "exit");
+  process.kill(-child.pid, "SIGTERM");
+  const timer = setTimeout(() => process.kill(-child.pid, "SIGKILL"), 10_000);
+  await done;
+  clearTimeout(timer);
 }
 
 // Each page reports its size and where the mouse is in it.
@@ -201,7 +210,7 @@ try {
           inspect((item) => item.url.includes("/chrome.html"), `(() => {
             const node = [...document.querySelectorAll("#labels .label")].find((item) => !item.hidden &&
               item.querySelector(".pane-number").textContent === ${JSON.stringify(String(window.panes[0].paneLabel))});
-            const box = node?.getBoundingClientRect();
+            const box = node?.querySelector(".mark").getBoundingClientRect();
             return box && { width: Math.ceil(box.width), height: Math.ceil(box.height) };
           })()`),
           controls(`(() => {
@@ -218,7 +227,7 @@ try {
       await move({ x: origin.x + pane.width * 0.3, y: origin.y + pane.height * 0.2 });
       await screen(screenshot);
       // DESIGN.md 15.3: the controls' bottom edge is the pane's, less the inset. They are centered, or left of
-      // the label (DESIGN.md 15.1) when centered they would reach it.
+      // the window letter and pane number (DESIGN.md 15.1) when centered they would reach them.
       const labelLeft = pane.width - inset - labelBox.width;
       const center = Math.round((pane.width - box.width) / 2);
       const place = { x: center + box.width > labelLeft - inset ? Math.max(inset, labelLeft - inset - box.width) : center,
@@ -244,18 +253,68 @@ try {
       // The label stays clear whenever the pane has room for the controls beside it.
       if (box.width <= labelLeft - 2 * inset) assert(place.x + box.width <= labelLeft - inset, "the controls reach the label");
       console.log(`ok ${what}: ${pane.width}x${pane.height} pane, controls ${box.width}x${box.height} at its bottom, ${place.x},${place.y}${full ? ", filling it" : ""}`);
+      return { pane, place, box, full };
     } catch (error) {
       failures.push(`${what}: ${error.message}`);
       console.log(`FAILED ${what}: ${error.message}`);
     }
   }
 
-  await bottom("a whole window", "whole");
+  // Every button of every pill is whole: inside its pill and inside the controls.
+  async function wholeButtons(what, screenshot, expected) {
+    try {
+      const shown = await until(`${what}: ${expected.join(", ")} shown`, async () => {
+        const read = () => controls(`[...document.querySelectorAll(".pill")].filter((pill) => pill.offsetParent).flatMap((pill) => {
+          const outer = pill.getBoundingClientRect();
+          return [...pill.querySelectorAll("button")].filter((button) => button.offsetParent).map((button) => {
+            const box = button.getBoundingClientRect();
+            return { name: button.getAttribute("aria-label") ?? button.textContent,
+              whole: box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5 && box.left >= -0.5 && box.right <= innerWidth + 0.5 };
+          });
+        })`);
+        const one = JSON.stringify(await read());
+        await pause(300);
+        const two = await read();
+        return one === JSON.stringify(two) && expected.every((name) => two.some((item) => item.name === name)) && two;
+      });
+      await screen(screenshot);
+      const cut = shown.filter((item) => !item.whole).map((item) => item.name);
+      assert.deepEqual(cut, [], `cut off: ${cut.join(", ")}`);
+      console.log(`ok ${what}: ${shown.map((item) => item.name).join(", ")} whole`);
+    } catch (error) {
+      failures.push(`${what}: ${error.message}`);
+      console.log(`FAILED ${what}: ${error.message}`);
+    }
+  }
+
+  const whole = await bottom("a whole window", "whole");
   const panes = (count) => until(`${count} panes`, async () =>
     (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === count);
   await call("split", label, "--direction", "horizontal");
   await panes(2);
   await bottom("a half-width pane", "half");
+  // A narrow pane, already narrow when Back, Forward and Reload for a file appear: all three stay whole in the
+  // navigation pill, which is then wider than the room beside the pane number.
+  if (whole) {
+    const target = 185;
+    const split = whole.pane.width - 4;
+    const show = async (name) => {
+      const file = join(out, `${name}.html`);
+      await writeFile(file, `<!doctype html><body style="background:#2f6f4f">${name}`);
+      await settled("show", label, "--html", file);
+    };
+    await show("one");
+    await call("resize", label, "--weights", `${target},${split - target}`);
+    await pause(1000);
+    for (const name of ["two", "three"]) await show(name);
+    const { requestId } = await call("history", label, "back");
+    if (requestId) await until("history back", async () => ["committed", "displayed"].includes((await call("status", requestId)).state));
+    await wholeButtons(`a ${target}-wide pane showing a file with history`, "narrow-file", ["Back", "Forward", "Reload"]);
+    await call("resize", label, "--weights", "1,1");
+    sizes.delete("web");
+    await settled("show", label, `http://127.0.0.1:${site.address().port}/?name=web`);
+    await until("the page again", () => sizes.get("web"));
+  }
   // A quarter-width pane: the controls wrap and stay at its bottom.
   await call("split", label, "--direction", "horizontal");
   await panes(3);
@@ -264,16 +323,47 @@ try {
   await call("split", label, "--direction", "vertical");
   await panes(4);
   await bottom("a quarter-width, half-height pane", "short");
+  // A notice stays readable (DESIGN.md 15.7): with the fleet gone, each pane says so, clear of the controls.
+  // The pane is made taller first, so there is room above the controls.
+  await call("resize", label, "--weights", "4,1");
+  await until("the taller pane", () => sizes.get("web").height > (whole?.pane.height ?? 0) * 0.7);
+  await stop(service);
+  try {
+    const placed = await bottom("a quarter-width pane with a notice", "notice");
+    assert(placed, "the controls were not placed");
+    const notice = await until("the notice", async () => {
+      const read = () => inspect((item) => item.url.includes("/chrome.html"), `(() => {
+        const node = [...document.querySelectorAll("#labels .label")].find((item) => !item.hidden &&
+          item.querySelector(".pane-number").textContent === ${JSON.stringify(String(window.panes[0].paneLabel))});
+        const notice = node?.querySelector(".notice");
+        if (!notice || notice.hidden || !notice.textContent) return null;
+        const [outer, box] = [node.getBoundingClientRect(), notice.getBoundingClientRect()];
+        return { text: notice.textContent, right: outer.right - box.right, bottom: outer.bottom - box.bottom, width: box.width, height: box.height };
+      })()`);
+      const one = JSON.stringify(await read());
+      await pause(300);
+      const two = await read();
+      return two && one === JSON.stringify(two) && two;
+    });
+    // From the label's bottom-right corner, which is the pane's less the inset.
+    const { pane, place, box, full } = placed;
+    const rect = { left: pane.width - inset - notice.right - notice.width, right: pane.width - inset - notice.right,
+      top: pane.height - inset - notice.bottom - notice.height, bottom: pane.height - inset - notice.bottom };
+    const covered = rect.left < place.x + box.width && rect.right > place.x && rect.top < place.y + box.height && rect.bottom > place.y;
+    if (full) console.log(`notice: the controls fill the pane, so the notice "${notice.text}" has no room clear of them`);
+    else {
+      assert(!covered, `the controls cover the notice "${notice.text}" at ${JSON.stringify(rect)}`);
+      assert(rect.top >= 0, `the notice is above the pane: ${JSON.stringify(rect)}`);
+      console.log(`ok the notice "${notice.text}" is clear of the controls, at ${Math.round(rect.left)},${Math.round(rect.top)}`);
+    }
+  } catch (error) {
+    failures.push(`notice: ${error.message}`);
+    console.log(`FAILED notice: ${error.message}`);
+  }
   assert.deepEqual(failures, []);
   console.log("All narrow pane checks passed");
 } finally {
-  await Promise.all([...children].map(async (child) => {
-    const done = once(child, "exit");
-    process.kill(-child.pid, "SIGTERM");
-    const timer = setTimeout(() => process.kill(-child.pid, "SIGKILL"), 10_000);
-    await done;
-    clearTimeout(timer);
-  }));
+  await Promise.all([...children].map(stop));
   site.close();
   site.closeAllConnections();
 }

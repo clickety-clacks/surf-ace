@@ -173,8 +173,10 @@ function renderControls(state) {
   fitProvenance();
 }
 
-// Only the provenance gives up width, so the navigation pill counts without it.
+// Only the provenance gives up width, so the navigation pill counts without it. Measured at their natural
+// widths: under the last width the navigation pill can be squeezed.
 function widestPill() {
+  root.style.maxWidth = "none";
   return Math.max(0, ...[...root.children].filter((node) => node.offsetParent).map((node) => node.getBoundingClientRect().width -
     (node === parts.nav && !parts.provenance.hidden ? parts.provenance.getBoundingClientRect().width : 0)));
 }
