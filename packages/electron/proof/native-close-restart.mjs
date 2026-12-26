@@ -84,11 +84,12 @@ try {
     await writeFile(join(out, "cli.jsonl"), JSON.stringify({ args, response: JSON.parse(stdout) }) + "\n", { flag: "a" });
     return JSON.parse(stdout);
   };
+  // Follows a request until it ends. A relaunching display answers "offline" until it is back.
   const settled = async (receipt) => receipt.state !== "pending" ? receipt :
     until(`request ${receipt.requestId}`, async () => {
       const now = await call("status", receipt.requestId);
-      return now.state !== "pending" && now;
-    }, 60);
+      return now.state !== "pending" && now.code !== "offline" && now;
+    }, 90);
 
   /** Asks the compositor directly, not through the relay. */
   const rpc = async (request) => {
