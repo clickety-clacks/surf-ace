@@ -26,6 +26,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the disposable journey environment
         run: docker build -f scripts/e2e/Dockerfile -t surf-ace-e2e .
+      - name: Exercise normal setup lifecycle
+        if: matrix.target == 'cli'
+        run: docker run --rm --init --entrypoint node surf-ace-e2e --test scripts/e2e/setup.test.mjs
       - name: Run the product journey
         env:
           JOURNEY: ${{ matrix.target }}
