@@ -40,6 +40,12 @@ jobs:
           docker run --name "$container" --init --shm-size 1g \
             --mount "type=bind,src=$PWD/scratch/e2e,dst=/evidence" \
             surf-ace-e2e "$JOURNEY" "/evidence/$JOURNEY"
+      - name: Return evidence ownership to the job
+        if: always()
+        run: |
+          if [[ -d scratch/e2e ]]; then
+            sudo chown -R "$(id -u):$(id -g)" scratch/e2e
+          fi
       - name: Retain journey evidence
         if: always()
         uses: actions/upload-artifact@v4

@@ -15,6 +15,15 @@ cleanup() {
     find "$scratch" -type f \( -name '*.log' -o -name exercise.out -o -name exercise.trace \) \
       -exec cp -- '{}' "$evidence/" \;
   fi
+  if (( result != 0 )); then
+    # Surface the failure even when a CI artifact transport fails separately.
+    if [[ $target == fleet && -f $evidence/exercise.trace ]]; then
+      tail -n 100 "$evidence/exercise.trace" >&2
+    elif [[ $target == appliance ]]; then
+      find "$evidence" -type f \( -name compositor.log -o -name failure-status.json \) \
+        -exec tail -n 100 -- '{}' \; >&2
+    fi
+  fi
   rm -rf -- "$scratch"
   exit "$result"
 }
@@ -30,6 +39,9 @@ cd "$repo"
 case "$target" in
   fleet)
     export PATH="$(pg_config --bindir):$PATH"
+    # initdb creates the current OS user's role. Node pg otherwise depends on
+    # USER, which Docker's USER instruction does not populate.
+    export PGUSER="$(id -un)"
     pnpm --filter @surf-ace/protocol build
     pnpm --filter @surf-ace/allocator build
     # DESIGN §3: real service allocation, durable receipts, restart/recovery,
