@@ -178,6 +178,41 @@ try {
   }
   const controls = (expression) => inspect((item) => item.url.includes("/overlay.html") && item.title === label, expression);
 
+  async function fontPopover(what, pane) {
+    // Also exercise compact controls without provenance and wrapped controls: the popover must fit the
+    // measured view and stay above every button, even when Font Size is on a later row.
+    async function toggle() {
+      const font = await controls(`(() => { const b = document.querySelector(".font > .pill:not(.popover) button").getBoundingClientRect();
+        return { x:b.x+b.width/2, y:b.y+b.height/2, width:innerWidth, height:innerHeight }; })()`);
+      const mark = await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`);
+      const x = Math.max(inset, Math.min(Math.round((pane.width-font.width)/2), pane.width-inset-Math.ceil(mark)-inset-font.width));
+      await move({ x:x+font.x, y:pane.height-inset-font.height+font.y });
+      await exec(mouseTool, ["click", "1"]);
+    }
+    await toggle();
+    await until(`${what}: font open`, () => controls(`!document.querySelector(".popover").hidden`));
+    await pause(300);
+    try {
+      const result = await controls(`(() => {
+        const root = document.querySelector("#root").getBoundingClientRect();
+        const pop = document.querySelector(".popover").getBoundingClientRect();
+        const buttons = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && !b.closest(".popover")).map((b) => b.getBoundingClientRect());
+        return { inside:pop.left >= root.left && pop.right <= root.right && pop.top >= root.top && pop.bottom <= root.bottom,
+          above:buttons.every((b) => pop.bottom < b.top) };
+      })()`);
+      await screen(what);
+      assert(result.inside, `${what}: font popover is clipped`);
+      assert(result.above, `${what}: font popover covers controls`);
+      console.log(`ok ${what}: whole font popover above controls`);
+    } catch (error) { failures.push(error.message); console.log(`FAILED ${error.message}`); }
+    await toggle();
+    await until(`${what}: font closed`, () => controls(`document.querySelector(".popover").hidden`));
+  }
+  if (!compositor) {
+    const pane = await inspect((item) => item.url.includes("/chrome.html"), `({ width:innerWidth, height:innerHeight })`);
+    await fontPopover("blank-font", pane);
+  }
+
   await settled("show", label, `http://127.0.0.1:${site.address().port}/?name=web`);
   // Where the page is on the screen, from where the mouse is seen in it.
   await until("the page", () => sizes.get("web"));
@@ -387,7 +422,8 @@ try {
   // A quarter-width pane: the controls wrap and stay at its bottom.
   await call("split", label, "--direction", "horizontal");
   await panes(3);
-  await bottom("a quarter-width pane", "quarter");
+  const quarter = await bottom("a quarter-width pane", "quarter");
+  if (!compositor && quarter) await fontPopover("wrapped-font", quarter.pane);
   // Narrow and short.
   await call("split", label, "--direction", "vertical");
   await panes(4);

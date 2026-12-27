@@ -166,7 +166,9 @@ its bottom. It also checks that Back, Forward and Reload for a file stay whole
 in a pane about 185 wide. On the desktop it also shows markdown and HTML in a
 512×384 pane with long provenance, opens the Font Size popover with the mouse,
 and checks that the buttons share the bottom line beside the uncovered label
-and that the popover sits above its button without clipping. With the service
+and that the popover sits above its button without clipping. It also opens the
+popover on a blank pane and over wrapped web controls, checking that it remains
+whole and above every control row. With the service
 stopped, it checks that the pane's notice
 sits clear of the controls. It saves a screenshot of each. It uses the
 database, service, CLI, `SURF_ACE_TEST_ELECTRON_A`,

@@ -32,10 +32,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .announcer { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Font Size, with its popover above it. */
-.font { position: relative; display: flex; flex-direction: column; align-items: center; }
-.font .popover { position: absolute; bottom: calc(100% + 8px); right: 0; }
-/* Reserve the popover's height in the measured view without widening the button's column. */
-.controls:has(.font:not([hidden]) .popover:not([hidden])) { padding-top: 58px; }
+.font { display: flex; flex-direction: column; align-items: center; }
+.font .popover { position: absolute; top: 0; }
 
 /* The button that brings minimized controls back. */
 .dock { position: relative; padding: 0; color: #eef4ff; }

@@ -192,6 +192,17 @@ function widestPill() {
 
 let reported = "";
 function report() {
+  // Measure the popover as part of the view, above every row of controls. Keep it near Font Size,
+  // but inside the view even when there is no navigation pill to its left.
+  const open = !parts.font.hidden && !parts.popover.hidden;
+  const popover = parts.popover.getBoundingClientRect();
+  root.style.minWidth = open ? `${popover.width}px` : "";
+  root.style.paddingTop = open ? `${popover.height + parseFloat(getComputedStyle(root).rowGap)}px` : "";
+  if (open) {
+    const outer = root.getBoundingClientRect();
+    const font = parts.fontPill.getBoundingClientRect();
+    parts.popover.style.left = `${Math.max(0, Math.min(outer.width - popover.width, font.x - outer.x + (font.width - popover.width) / 2))}px`;
+  }
   const { width, height } = root.getBoundingClientRect();
   const minimized = !parts.dock.hidden;
   const size = `${Math.ceil(width)}x${Math.ceil(height)} ${minimized}`;
