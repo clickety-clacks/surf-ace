@@ -168,7 +168,9 @@ in a pane about 185 wide. On the desktop it also shows markdown and HTML in a
 and checks that the buttons share the bottom line beside the uncovered label
 and that the popover sits above its button without clipping. It also opens the
 popover on a blank pane and over wrapped web controls, checking that it remains
-whole and above every control row. With the service
+whole and above every control row. With the service stopped and the markdown
+pane still 512×384, it checks that the notice sits directly above the one-line
+controls, then restarts the service on the same port. With the service
 stopped, it checks that the pane's notice
 sits clear of the controls. It saves a screenshot of each. It uses the
 database, service, CLI, `SURF_ACE_TEST_ELECTRON_A`,

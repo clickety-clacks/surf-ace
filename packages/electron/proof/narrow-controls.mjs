@@ -89,16 +89,21 @@ await once(site, "listening");
 
 const failures = [];
 try {
-  const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
-  let port;
-  for await (const line of createInterface({ input: service.stderr })) {
-    if (line.startsWith("{") && JSON.parse(line).type === "listening") {
-      port = JSON.parse(line).port;
-      break;
+  // The service, on a fixed port once known, so the display reconnects to it after a restart.
+  const launch = async (portSetting) => {
+    const child = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: portSetting }, "service.log");
+    let listening;
+    for await (const line of createInterface({ input: child.stderr })) {
+      if (line.startsWith("{") && JSON.parse(line).type === "listening") {
+        listening = JSON.parse(line).port;
+        break;
+      }
     }
-  }
-  assert(port, "Service did not reach its listening state");
-  service.stderr.resume();
+    assert(listening, "Service did not reach its listening state");
+    child.stderr.resume();
+    return [child, listening];
+  };
+  let [service, port] = await launch("0");
   const address = `ws://127.0.0.1:${port}/ws`;
   const call = async (...args) => {
     const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args])
@@ -385,6 +390,50 @@ try {
         await move({ x:origin.x+left+font.x, y:origin.y+384-inset-font.height+font.y });
         await exec(mouseTool, ["click", "1"]);
         await until(`${kind}: font popover ${open ? "closed" : "open"}`, () => controls(`document.querySelector(".popover").hidden === ${open}`));
+      }
+      // A notice in the markdown pane sits directly above its one-line controls (DESIGN.md 15.7): with the
+      // fleet gone, the pane says so. The service then comes back on the same port for the rest of the journey.
+      if (kind === "markdown") {
+        await stop(service);
+        try {
+          const [geometry, notice] = await until("markdown: the notice and controls", async () => {
+            const read = () => Promise.all([
+              controls(`(() => { const b = document.querySelector("#root").getBoundingClientRect();
+                const bottoms = [...document.querySelectorAll("button")].filter((n) => n.offsetParent && !n.closest(".popover")).map((n) => n.getBoundingClientRect().bottom);
+                return { width: innerWidth, height: innerHeight, rows: new Set(bottoms.map(Math.round)).size }; })()`),
+              inspect((item) => item.url.includes("/chrome.html"), `(() => {
+                const node = [...document.querySelectorAll("#labels .label")].find((item) => !item.hidden &&
+                  item.querySelector(".pane-number").textContent === ${JSON.stringify(String(window.panes[0].paneLabel))});
+                const notice = node?.querySelector(".notice");
+                if (!notice || notice.hidden || !notice.textContent) return null;
+                const [outer, box, mark] = [node.getBoundingClientRect(), notice.getBoundingClientRect(), node.querySelector(".mark").getBoundingClientRect()];
+                return { text: notice.textContent, right: outer.right - box.right, bottom: outer.bottom - box.bottom, width: box.width, height: box.height,
+                  mark: Math.ceil(mark.width), markHeight: Math.ceil(mark.height) };
+              })()`),
+            ]);
+            const one = JSON.stringify(await read());
+            await pause(300);
+            const two = await read();
+            return two.every(Boolean) && one === JSON.stringify(two) && two;
+          });
+          await screen("markdown-notice");
+          const place = { x: Math.max(inset, Math.min(Math.round((512 - geometry.width) / 2), 512 - inset - notice.mark - inset - geometry.width)),
+            y: 384 - inset - geometry.height };
+          const rect = { left: 512 - inset - notice.right - notice.width, right: 512 - inset - notice.right,
+            top: 384 - inset - notice.bottom - notice.height, bottom: 384 - inset - notice.bottom };
+          assert.equal(geometry.rows, 1, "markdown: the controls wrapped while the notice is shown");
+          assert(rect.left < place.x + geometry.width && rect.right > place.x, `markdown: the notice ${JSON.stringify(rect)} is not over the controls`);
+          // Directly above the controls, or above the window letter and pane number when those stand taller.
+          const above = Math.min(place.y - inset, 384 - inset - notice.markHeight - 4);
+          assert(Math.abs(rect.bottom - above) <= 1.5, `markdown: the notice "${notice.text}" at ${JSON.stringify(rect)} is not directly above the controls at ${place.y}`);
+          assert(rect.top >= 0, `markdown: the notice is above the pane: ${JSON.stringify(rect)}`);
+          console.log(`ok markdown 512x384 notice "${notice.text}" directly above the one-line controls`);
+        } catch (error) {
+          failures.push(`markdown notice: ${error.message}`);
+          console.log(`FAILED ${failures.at(-1)}`);
+        }
+        [service] = await launch(String(port));
+        await until("the display rejoined", async () => (await call("list")).windows?.find((item) => item.windowId === window.windowId && item.online), 90);
       }
     }
     await exec(mouseTool, ["windowsize", id, String(Math.round(whole.pane.width * scale)), String(Math.round(whole.pane.height * scale))]);
