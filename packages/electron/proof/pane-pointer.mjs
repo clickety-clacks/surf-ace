@@ -251,16 +251,17 @@ try {
   /** The pane's label, from the window page that lays it out: the left or only one, or the right one. */
   async function labelBox(pane) {
     const boxes = await inspect((item) => item.url.includes("/chrome.html"), `[...document.querySelectorAll("#labels .label")]
-      .filter((node) => !node.hidden).map((node) => node.getBoundingClientRect()).sort((a, b) => a.x - b.x)
-      .map((box) => ({ width: Math.ceil(box.width), height: Math.ceil(box.height) }))`);
-    const { width, height } = titles.get(pane.name) === titles.get("sibling") ? boxes.at(-1) : boxes[0];
-    return { x: pane.width - 8 - width, y: pane.height - 8 - height, width, height };
+      .filter((node) => !node.hidden).map((node) => [node.getBoundingClientRect(), node.querySelector(".mark").getBoundingClientRect()])
+      .sort(([a], [b]) => a.x - b.x).map(([box, mark]) => ({ width: Math.ceil(box.width), height: Math.ceil(box.height), mark: Math.ceil(mark.width) }))`);
+    const { width, height, mark } = titles.get(pane.name) === titles.get("sibling") ? boxes.at(-1) : boxes[0];
+    // markX: where the window letter and pane number begin; a notice above them can be wider.
+    return { x: pane.width - 8 - width, y: pane.height - 8 - height, width, height, markX: pane.width - 8 - mark };
   }
-  /** Where the controls are in the pane: bottom center, or above the label when they would reach it. */
+  /** Where the controls are in the pane: bottom center, or at the bottom left of the pane number when they would reach it. */
   async function controlsAt(pane, { width, height }) {
     const label = await labelBox(pane);
-    const x = Math.round((pane.width - width) / 2);
-    return { x, y: (x + width > label.x ? label.y - 8 : pane.height - 8) - height };
+    const center = Math.round((pane.width - width) / 2);
+    return { x: center + width > label.markX - 8 ? Math.max(8, label.markX - 8 - width) : center, y: pane.height - 8 - height };
   }
   /** Where an element of the controls is on the screen. */
   async function placeOf(pane, selector) {
@@ -302,10 +303,9 @@ try {
     const at = (x, y) => ({ x, y, name, screen: { x: origin.x + x, y: origin.y + y } });
     return {
       name, origin, width, height, digit, at,
-      // Clear of the link at the top left and of open controls, which can sit above the label.
+      // Clear of the link at the top left and of the open controls at the bottom.
       free: at(Math.round(width * 0.3), Math.round(height * 0.2)),
       underLabel: at(Math.round(width - 8 - digit * 0.25), Math.round(height - 8 - digit * 0.45)),
-      underNotice: at(width - 8 - 30, Math.round(height - 8 - digit - 4 - 12)),
       bar: at(Math.round(width / 2), height - 33),
       dock: at(44, height - 44),
     };
@@ -326,7 +326,7 @@ try {
   }
   // Minimized, the bar's place belongs to the page and Restore toolbar is shown; open, the controls cover it.
   // In a narrow pane the open controls can reach the Restore toolbar's corner, so its state comes from the controls.
-  // Open controls that would reach the label sit above it, so the page must also have that place.
+  // Minimized, the page also has the place above the label.
   const barState = (pane) => async () => {
     const above = pane.at(pane.bar.x, (await labelBox(pane)).y - 8 - 40);
     const [bar, dock] = [await pageHas(pane, pane.bar) && await pageHas(pane, above), await shown(pane, ".dock")];
@@ -356,13 +356,29 @@ try {
     await until(`${pane.name}: the label on the screen`, async () =>
       !plain(await screen(name), spread(pane.underLabel.screen, Math.round(pane.digit * 0.2)).map(device)), 10);
   }
+  /** A point inside the notice, near its right end, from the window page that lays it out. Above the pane number,
+   * or directly above the controls when they would cover it. */
+  async function noticeAt(pane) {
+    const found = await until(`${pane.name}: the notice laid out`, () => inspect((item) => item.url.includes("/chrome.html"), `(() => {
+      const nodes = [...document.querySelectorAll("#labels .label")].filter((node) => !node.hidden)
+        .sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x);
+      const node = ${titles.get(pane.name) === titles.get("sibling")} ? nodes.at(-1) : nodes[0];
+      const notice = node?.querySelector(".notice");
+      if (!notice || notice.hidden || !notice.textContent) return null;
+      const [outer, box] = [node.getBoundingClientRect(), notice.getBoundingClientRect()];
+      return { right: outer.right - box.right, middle: outer.bottom - (box.top + box.bottom) / 2 };
+    })()`), 10);
+    return pane.at(Math.round(pane.width - 8 - found.right - 30), Math.round(pane.height - 8 - found.middle));
+  }
   // Straight down through the notice, clear of the scrollbar beside it.
   async function noticeShown(pane, name) {
-    const { x, y } = pane.underNotice.screen;
     await mouse.move(pane.free.screen);
     await pause(300);
-    await until(`${pane.name}: the notice on the screen`, async () =>
-      !plain(await screen(name), Array.from({ length: 33 }, (_, index) => ({ x, y: y + index - 16 })).map(device)), 10);
+    await until(`${pane.name}: the notice on the screen`, async () => {
+      // Read again each time: the notice can move above the controls a moment after it appears.
+      const { x, y } = (await noticeAt(pane)).screen;
+      return !plain(await screen(name), Array.from({ length: 33 }, (_, index) => ({ x, y: y + index - 16 })).map(device));
+    }, 10);
   }
   async function underLabel(pane, what = "label", point = pane.underLabel) {
     await mouse.move(pane.free.screen);
@@ -871,7 +887,7 @@ try {
     await stop(service);
     const left = paneAt("web", web.origin, sizes.get("web"));
     await noticeShown(left, "notice");
-    await underLabel(left, "notice", left.underNotice);
+    await underLabel(left, "notice", await noticeAt(left));
   });
   // The notice can quote any text, such as a file that does not parse.
   for (const [what, text] of [["a control character", '{"color":\u0001 "red"}'], ["half an emoji", `{"a":${"\u{1f600}".repeat(12)}`]]) {

@@ -31,6 +31,12 @@ const spacing = 4;
 // Gap between a floating overlay and the pane edge it is anchored to.
 const overlayInset = 8;
 const minimizedControlsInset = 22;
+// The width the open controls wrap into: the pane, less the window letter and pane number beside them in its
+// bottom-right corner. A notice above them moves clear of the controls instead.
+const controlsRoom = (label: { mark?: { width: number } } | undefined, rect: Rectangle) =>
+  Math.max(0, rect.width - 2 * overlayInset - (label?.mark?.width ? label.mark.width + overlayInset : 0));
+// The gap between the notice and the window letter and pane number (label.css).
+const noticeGap = 4;
 // Content scale steps (the pane controls' Font Size popover and Cmd/Ctrl +, -, 0).
 const scaleStep = 0.1;
 const scaleMin = 0.5;
@@ -167,8 +173,11 @@ type Overlay = {
   bounds?: Rectangle;
 };
 // The window and pane label: a picture laid out by the window's own page.
-type Label = { view: ImageView; size: { width: number; height: number }; image?: string; bounds?: Rectangle };
-type LabelPicture = { ref: string; width: number; height: number; scale: number; image: string };
+// mark is the window letter and pane number alone; noticeLift raises the notice above them clear of the controls.
+type Label = { view: ImageView; size: { width: number; height: number }; mark?: { width: number; height: number }; notice?: number; noticeLift: number;
+  image?: string; bounds?: Rectangle };
+type LabelPicture = { ref: string; width: number; height: number; mark: { width: number; height: number }; notice: number; scale: number;
+  image: string };
 // Floating, chrome-free pane overlays (DESIGN.md 15.1, 15.3, 15.7): the
 // bottom-right identity mark and the bottom-center control pills.
 type PaneOverlays = { label: Label; controls: Overlay; minimized: boolean };
@@ -211,6 +220,10 @@ type DrawingDraft = {
   closing: boolean;
 };
 
+// One update of every window: `given` once each window holds it, and by then `drawn` has, under each
+// window's ref, a promise kept once that window has drawn it.
+type Paint = { given: Promise<void>; drawn: Map<string, Promise<void>> };
+
 export type BrowserLifecycleHooks = {
   onDocumentNavigate?: (contents: WebContents, paneRef: string, documentId: string) => void;
   onUnresponsiveChange?: (contents: WebContents, paneRef: string, unresponsive: boolean) => void;
@@ -224,7 +237,7 @@ export class Views {
   private status = "Looking for fleet";
   private error = "";
   private updateNumber = 0;
-  private painting = Promise.resolve();
+  private painting: Paint = { given: Promise.resolve(), drawn: new Map() };
   private lastTrace = "";
   private presenting?: PresentingSession;
   private badgesConfirmed = false;
@@ -591,15 +604,34 @@ export class Views {
     if (!pane.view.webContents.isDestroyed()) pane.view.webContents.close();
   }
 
-  async present() {
+  /**
+   * Gives every window the latest presentation: its panes, labels and controls. A window draws
+   * it with its next frame. The desktop gives no frame to a window it is not drawing, such as
+   * one covered by another window, so the fleet session and startup do not wait for the drawing.
+   */
+  present() {
+    return this.latest();
+  }
+
+  /**
+   * present() for a request that needs one window drawn. Another window the desktop is not drawing
+   * does not hold the request. The drawing goes on after the request has given up on it.
+   */
+  presented(windowRef: string) {
+    return within(this.latest(windowRef), windowLimitMs, `The window has not been drawn in ${windowLimitMs / 1000} seconds`);
+  }
+
+  private async latest(drawnWindow?: string) {
     if (this.quitting) return;
     const update = ++this.updateNumber;
-    let painting = this.painting = Promise.resolve().then(() => this.paint(update));
+    const drawn: Paint["drawn"] = new Map();
+    let painting = this.painting = { given: Promise.resolve().then(() => this.paint(update, drawn)), drawn };
     // Inventory publication needs the latest completed chrome update. An
     // overlapping resize or viewer update can supersede this paint.
     for (;;) {
       try {
-        await painting;
+        await painting.given;
+        if (drawnWindow !== undefined) await painting.drawn.get(drawnWindow);
       } catch (error) {
         if (painting === this.painting) throw error;
       }
@@ -608,12 +640,7 @@ export class Views {
     }
   }
 
-  /** present() for a request: the drawing goes on after the request has given up on it. */
-  presented() {
-    return within(this.present(), windowLimitMs, `The window has not been drawn in ${windowLimitMs / 1000} seconds`);
-  }
-
-  private async paint(update: number) {
+  private async paint(update: number, drawn: Paint["drawn"]) {
     if (this.quitting || update !== this.updateNumber) return;
     const state = this.state();
     for (const [id, frame] of this.frames) {
@@ -692,7 +719,7 @@ export class Views {
           annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
           provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
-          scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: Math.max(0, rect.width - 2 * overlayInset),
+          scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: controlsRoom(frame.overlays.get(pane.id)?.label, rect),
           browser: web ? { back: history.canGoBack(), forward: history.canGoForward() } : null,
           back: localPane.index > 0 || (localPane.index === -1 && localPane.history.length > 0),
           forward: localPane.index >= 0 && localPane.index + 1 < localPane.history.length,
@@ -700,6 +727,7 @@ export class Views {
         });
         const identity = {
           windowLabel: windowName?.windowLabel, paneLabel: label, fontSize: Math.min(rect.width, rect.height) / 4,
+          noticeLift: frame.overlays.get(pane.id)?.label.noticeLift ?? 0,
           connection: this.connection(), notice: [this.error || (this.connection() === "ok" ? "" : this.status), pane.message, pane.notice]
             .filter(Boolean).join(" · "),
         };
@@ -730,7 +758,7 @@ export class Views {
         if (!labels || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
         if (update > frame.labelled) {
           frame.labelled = update;
-          for (const { ref, width, height, scale, image } of labels) {
+          for (const { ref, width, height, mark, notice, scale, image } of labels) {
             const label = frame.overlays.get(ref)?.label;
             const rect = chrome.find((pane) => pane.ref === ref)?.rect;
             if (!label || !rect) continue;
@@ -738,7 +766,12 @@ export class Views {
               label.image = image;
               label.view.setImage(nativeImage.createFromBuffer(Buffer.from(image, "base64"), { scaleFactor: scale }));
             }
+            // The controls wrap into the room beside the label, so a label of another width lays them out again.
+            const room = controlsRoom(label, rect);
             label.size = { width, height };
+            label.mark = mark;
+            label.notice = notice;
+            if (controlsRoom(label, rect) !== room) this.redraw();
             if (update === this.updateNumber) {
               this.placeLabel(label, rect, label.view.getVisible());
               this.placeControls(frame.overlays.get(ref)!, rect, label.view.getVisible());
@@ -749,12 +782,18 @@ export class Views {
         if (this.frames.get(frame.id) === frame && !frame.window.isDestroyed()) throw error;
         return;
       }
-      if (update === this.updateNumber) {
+      const drawing = Promise.race([frame.window.webContents.executeJavaScript("chromeDrawn()"), frame.closed.promise]).then(() => {
+        if (update !== this.updateNumber || this.frames.get(frame.id) !== frame || frame.window.isDestroyed()) return;
         this.projectAppliance(frame, local, leaves, dividers, bounds);
         const changed = frame.changed;
         frame.changed = Promise.withResolvers<void>();
         changed.resolve();
-      }
+      }, (error) => {
+        if (this.frames.get(frame.id) === frame && !frame.window.isDestroyed()) throw error;
+      });
+      // A request waiting for this window gets the failure too; often none is.
+      drawing.catch((error) => console.error("Desktop presentation:", String(error)));
+      drawn.set(local.ref, drawing);
       if (windowName && this.visible(frame)) {
         visible.push({ ...windowName, panes: windowName.panes.filter(({ ref }) => {
           const leaf = visibleLeaves.find((item) => item.ref === ref);
@@ -787,7 +826,7 @@ export class Views {
   }
 
   private createOverlays(frame: Frame, id: string): PaneOverlays {
-    const label: Label = { view: new ImageView(), size: { width: 0, height: 0 } };
+    const label: Label = { view: new ImageView(), size: { width: 0, height: 0 }, noticeLift: 0 };
     frame.labels.addChildView(label.view);
     // An animated change gives the view a layer of its own, which is what draws it above the pages.
     label.view.setBounds({ x: 0, y: 0, width: 0, height: 0 }, { animate: { duration: 0 } });
@@ -859,13 +898,27 @@ export class Views {
     const { size } = controls;
     const inset = size.minimized ? minimizedControlsInset : overlayInset;
     const width = Math.min(size.width, Math.max(0, rect.width - 2 * inset));
-    const x = size.minimized ? rect.x + inset : Math.round(rect.x + (rect.width - width) / 2);
-    // The label is always shown (DESIGN.md 15.1): open controls that would reach it sit above it.
-    const bottom = !size.minimized && label.bounds && x + width > label.bounds.x
-      ? label.bounds.y - overlayInset : rect.y + rect.height - inset;
-    const height = Math.min(size.height, Math.max(0, bottom - rect.y - inset));
+    let x = size.minimized ? rect.x + inset : Math.round(rect.x + (rect.width - width) / 2);
+    // The controls stay at the bottom of the pane (DESIGN.md 15.3), and the label is always shown (DESIGN.md 15.1):
+    // open controls that would reach the label move left of it, as far as the pane allows.
+    const mark = label.bounds && label.mark && { x: rect.x + rect.width - overlayInset - label.mark.width,
+      y: rect.y + rect.height - overlayInset - label.mark.height };
+    if (!size.minimized && mark && x + width > mark.x - overlayInset) {
+      x = Math.max(rect.x + inset, mark.x - overlayInset - width);
+    }
+    const bottom = rect.y + rect.height - inset;
+    const height = Math.min(size.height, Math.max(0, rect.height - 2 * inset));
     const shown = visible && width > 0 && height > 0;
     controls.bounds = shown ? { x, y: bottom - height, width, height } : undefined;
+    // A notice the controls would cover sits directly above them, so it stays readable, and inside the pane.
+    const notice = label.bounds && label.notice;
+    const lift = notice && mark && controls.bounds && x + width > label.bounds!.x
+      ? Math.max(0, Math.min(mark.y - noticeGap - (controls.bounds.y - overlayInset), mark.y - noticeGap - notice - (rect.y + overlayInset)))
+      : 0;
+    if (lift !== label.noticeLift) {
+      label.noticeLift = lift;
+      this.redraw();
+    }
     // Keep the view laid out while hidden so it can measure its content.
     controls.view.setBounds(controls.bounds ?? { x: rect.x, y: rect.y, width: 0, height: 0 });
     controls.view.setVisible(shown);
@@ -1533,7 +1586,7 @@ export class Views {
             this.recordRendererFrame(frame, pane);
             page = pixels;
           }
-          await this.presented();
+          await this.presented(frame.ref);
           requireReservedPresentation();
         }
         const result = await this.appliance.bridge.capture({ windowRef: frame.ref, paneRef, entryId, presentationRevision });

@@ -132,6 +132,22 @@ Linux compositor, set `SURF_ACE_TEST_COMPOSITOR` to its path and
 `SURF_ACE_TEST_ROTATION` and `SURF_ACE_TEST_SCALE` select the output's rotation
 in degrees and its scale.
 
+## Narrow pane exercise
+
+`pnpm test:e2e:narrow /absolute/evidence` shows a website in a whole window, a
+half-width pane, a quarter-width pane and a quarter-width, half-height pane,
+and checks with the system's mouse that the open controls are at the bottom of
+each pane, centered or beside the pane label, and that the page above them
+still gets the mouse. A pane shorter than the wrapped controls is filled from
+its bottom. It also checks that Back, Forward and Reload for a file stay whole
+in a pane about 185 wide, and, with the service stopped, that the pane's notice
+sits clear of the controls. It saves a screenshot of each. It uses the
+database, service, CLI, `SURF_ACE_TEST_ELECTRON_A`,
+`SURF_ACE_TEST_UNSANDBOXED`, `SURF_ACE_TEST_MOUSE` (xdotool on an isolated X11
+display), `SURF_ACE_TEST_COMPOSITOR` and `SURF_ACE_TEST_SCALE` settings above;
+on the desktop, set `SURF_ACE_TEST_SCALE` to the app's device scale. Linux
+only.
+
 ## Provenance exercise
 
 `pnpm test:e2e:provenance /absolute/evidence` shows content with the real CLI
@@ -150,3 +166,28 @@ while drawing replaces nothing and asks to finish the annotation first, and
 that a file the display can no longer read leaves the content in place with a
 notice. It uses the
 database, service and CLI settings above.
+
+## Covered-window relaunch exercise
+
+`pnpm test:e2e:relaunch /absolute/evidence` runs a packaged display on a desktop
+that draws only the front window. It opens a second window in front of the
+first with the real CLI, then relaunches the display with nothing in flight,
+with an open in flight and with a window just closed. After each relaunch every
+window the display has must be back on the fleet under its own name with its
+content and history, none offline or doubled, and a closed window must stay
+closed. Set `SURF_ACE_TEST_DISPLAY` to the packaged display's executable beside
+the database, service and CLI settings above.
+
+On Linux it starts its own `sway` with no screen, as a Wayland desktop with
+tabbed windows, and needs `sway` and `swaymsg` on the path, or
+`SURF_ACE_TEST_SWAY` for sway's path. There it goes on to show a page in the
+front window and capture it three times with the other window covered: each
+capture must be a picture of that page. It then shows a page in the covered
+window, which stays loaded, brings that window to the front, and checks that
+the same request is then displayed and that a capture is a picture of it.
+
+On macOS the display's windows open in the same place, each in front of the
+last, and the exercise ends after the relaunches: it cannot ask that desktop
+which window is in front or bring another forward. macOS also goes on giving
+frames to a covered window, so the relaunches there run without the condition
+the Linux desktop sets up.
