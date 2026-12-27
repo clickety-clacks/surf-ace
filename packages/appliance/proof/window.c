@@ -1,6 +1,7 @@
 /*
- * Surf Ace appliance proof client. Colors and pointer logs give independent
- * observations of the Wayland surfaces that actually received the frame/input.
+ * Surf Ace appliance proof client. Colors, pointer and keyboard logs give
+ * independent observations of the Wayland surfaces that actually received the
+ * frame/input.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <poll.h>
@@ -80,11 +81,57 @@ static const struct wl_pointer_listener pointer_events = {
     .button = pointer_button, .axis = pointer_axis,
 };
 
+// Keyboard focus and keys are recorded, on request, to their own log so the
+// pointer logs keep their exact sequences.
+static const char *surface_name(struct wl_surface *surface) {
+    return surface == accessory.surface ? "accessory" : surface == second.surface ? "second" :
+           surface == primary.surface ? "primary" : "other";
+}
+static void record_keyboard(const char *line, struct wl_surface *surface, uint32_t key, bool with_key) {
+    const char *path = getenv("SURF_ACE_PROOF_KEYS");
+    FILE *events = path ? fopen(path, "a") : NULL;
+    if (!events) return;
+    if (with_key) fprintf(events, "%s %u\n", line, key);
+    else fprintf(events, "%s %s\n", surface_name(surface), line);
+    fclose(events);
+}
+static struct wl_surface *keyboard_surface;
+static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format, int32_t fd, uint32_t size) {
+    close(fd);
+}
+static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
+                           struct wl_surface *surface, struct wl_array *keys) {
+    keyboard_surface = surface;
+    record_keyboard("keyboard enter", surface, 0, false);
+}
+static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface) {
+    record_keyboard("keyboard leave", surface, 0, false);
+    if (keyboard_surface == surface) keyboard_surface = NULL;
+}
+static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time,
+                         uint32_t key, uint32_t state) {
+    char line[64];
+    snprintf(line, sizeof(line), "%s key %s", surface_name(keyboard_surface),
+             state == WL_KEYBOARD_KEY_STATE_PRESSED ? "pressed" : "released");
+    record_keyboard(line, keyboard_surface, key, true);
+}
+static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t depressed,
+                               uint32_t latched, uint32_t locked, uint32_t group) {}
+static const struct wl_keyboard_listener keyboard_events = {
+    .keymap = keyboard_keymap, .enter = keyboard_enter, .leave = keyboard_leave,
+    .key = keyboard_key, .modifiers = keyboard_modifiers,
+};
+static struct wl_keyboard *keyboard;
+
 static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabilities) {
     if ((capabilities & WL_SEAT_CAPABILITY_POINTER) && !wl_seat_get_user_data(seat)) {
         struct wl_pointer *pointer = wl_seat_get_pointer(seat);
         wl_seat_set_user_data(seat, pointer);
         wl_pointer_add_listener(pointer, &pointer_events, NULL);
+    }
+    if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard && getenv("SURF_ACE_PROOF_KEYS")) {
+        keyboard = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(keyboard, &keyboard_events, NULL);
     }
 }
 static void seat_name(void *data, struct wl_seat *seat, const char *name) {}
