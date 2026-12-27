@@ -1348,7 +1348,7 @@ index 7a815f4..442d01d 100644
              physical_pixel_rect: self.physical_crop(logical_rect),
              coordinate_space: "root4_oriented_logical".to_string(),
 diff --git a/src/runtime.rs b/src/runtime.rs
-index e3b12e9..3782e35 100644
+index e3b12e9..e21a31f 100644
 --- a/src/runtime.rs
 +++ b/src/runtime.rs
 @@ -67,7 +67,7 @@ use smithay::output::{
@@ -3713,7 +3713,7 @@ index e3b12e9..3782e35 100644
          wayland.forward_pointer_motion(popup_center, 10);
          wayland.forward_pointer_button(0x110, ButtonState::Pressed, 11);
          let keyboard_focus = wayland
-@@ -18514,9 +19448,399 @@ mod tests {
+@@ -18514,9 +19448,405 @@ mod tests {
                  .any(|member| member.id == popup_window_id && member.focused),
              "physical accessory click should focus the popup within its own pane group"
          );
@@ -3812,6 +3812,12 @@ index e3b12e9..3782e35 100644
 +            !popup_has_keyboard(&keyboard),
 +            "a popup mapped by a covered pane must not take the keyboard"
 +        );
++        // This socket-pair fixture has no main window, so routing off the
++        // covered pane found no surface and cleared the requested target.
++        // Request the pane again for the rest of this test.
++        lock_state(&shared_state).set_runtime_focus_target(Some(RuntimeFocusTarget::NativePane {
++            pane_id: pane_id.clone(),
++        }));
 +        assert!(wayland.popups.iter().any(|candidate| same_surface(
 +            candidate.surface.wl_surface(),
 +            popup.wl_surface()
