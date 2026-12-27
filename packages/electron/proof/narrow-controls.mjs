@@ -139,6 +139,12 @@ try {
   const window = await until("the display joined", async () => (await call("list")).windows?.find((item) => item.online), 60);
   const label = `${window.windowLabel}${window.panes[0].paneLabel}`;
 
+  if (!compositor) {
+    const id = await until("the desktop window", async () =>
+      (await exec(mouseTool, ["search", "--onlyvisible", "--name", "^Surf Ace"]).catch(() => ({ stdout: "" }))).stdout.trim().split("\n").filter(Boolean).at(-1));
+    await exec(mouseTool, ["windowmove", id, "0", "0"]);
+  }
+
   // A compositor's output is an X window. On the screen, a point is scaled by the display scale.
   let output;
   if (compositor) {
@@ -288,6 +294,69 @@ try {
   }
 
   const whole = await bottom("a whole window", "whole");
+  // Content controls share the bottom line with the identity mark at the narrow size, even while
+  // the Font Size popover is open. Long provenance yields room to the buttons (DESIGN.md 15.3).
+  if (!compositor && whole) {
+    const id = (await exec(mouseTool, ["search", "--onlyvisible", "--name", "^Surf Ace"])).stdout.trim().split("\n").at(-1);
+    await exec(mouseTool, ["windowsize", id, String(Math.round(512 * scale)), String(Math.round(384 * scale))]);
+    await until("the 512x384 pane", () => sizes.get("web")?.width === 512 && sizes.get("web")?.height === 384);
+    for (const kind of ["markdown", "html"]) {
+      const file = join(out, `bottom-line.${kind === "markdown" ? "md" : "html"}`);
+      await writeFile(file, kind === "markdown" ? "# Narrow content\n\nBottom controls beside the label." :
+        "<!doctype html><title>Narrow content</title><h1>Bottom controls beside the label</h1>");
+      await settled("--provider", "A long provider name", "show", label, `--${kind}`, file, "--chat", "A long conversation title that must make room for the buttons");
+      for (const open of [false, true]) {
+        try {
+          const geometry = await until(`${kind}: stable controls`, async () => {
+            const read = () => controls(`(() => {
+              const box = (node) => { const b = node.getBoundingClientRect(); return { x:b.x, y:b.y, width:b.width, height:b.height, right:b.right, bottom:b.bottom }; };
+              const buttons = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && !b.closest(".popover"));
+              const root = document.querySelector("#root");
+              return { width: innerWidth, height: innerHeight, root: box(root), buttons: buttons.map((b) => ({ name:b.getAttribute("aria-label"), ...box(b) })),
+                font: box(buttons.find((b) => b.getAttribute("aria-label") === "Font Size")),
+                popover: document.querySelector(".popover").hidden ? null : box(document.querySelector(".popover")) };
+            })()`);
+            const one = JSON.stringify(await read());
+            await pause(300);
+            const two = await read();
+            return two?.buttons.length && one === JSON.stringify(two) && two;
+          });
+          const mark = await inspect((item) => item.url.includes("/chrome.html"), `(() => {
+            const b = document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect();
+            return { width:b.width, height:b.height };
+          })()`);
+          const x = Math.min(Math.round((512 - geometry.width) / 2), 512 - inset - Math.ceil(mark.width) - inset - geometry.width);
+          const y = 384 - inset - geometry.height;
+          await screen(`${kind}-${open ? "font-open" : "bottom-line"}`);
+          const bottoms = geometry.buttons.map((b) => b.bottom);
+          assert(Math.max(...bottoms) - Math.min(...bottoms) <= 1, `${kind}: buttons wrapped: ${JSON.stringify(geometry)}`);
+          assert(Math.abs(y + bottoms[0] - (384 - inset - 3)) <= 1, `${kind}: buttons left the bottom line`);
+          assert(x >= inset && x + geometry.width <= 512 - inset - mark.width - inset, `${kind}: controls cover the label`);
+          for (const b of geometry.buttons) assert(b.x >= 0 && b.right <= geometry.width, `${kind}: ${b.name} is clipped`);
+          if (open) {
+            assert(geometry.popover && geometry.popover.bottom < geometry.font.y, `${kind}: font popover is not above its button`);
+            assert(geometry.popover.x >= 0 && geometry.popover.right <= geometry.width && y + geometry.popover.y >= inset, `${kind}: font popover is clipped`);
+          }
+          console.log(`ok ${kind} 512x384 ${open ? "font open" : "closed"}: bottom line beside label`);
+        } catch (error) {
+          failures.push(`${kind} ${open ? "font open" : "closed"}: ${error.message}`);
+          console.log(`FAILED ${failures.at(-1)}`);
+        }
+        // Use the real mouse to open/close Font Size at its measured location, even on the regressed layout.
+        const font = await controls(`(() => { const b = document.querySelector(".font > .pill:not(.popover) button").getBoundingClientRect();
+          return { x:b.x+b.width/2, y:b.y+b.height/2, width:innerWidth, height:innerHeight }; })()`);
+        const markWidth = await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`);
+        const left = Math.max(inset, Math.min(Math.round((512-font.width)/2), 512-inset-Math.ceil(markWidth)-inset-font.width));
+        await move({ x:origin.x+left+font.x, y:origin.y+384-inset-font.height+font.y });
+        await exec(mouseTool, ["click", "1"]);
+        await until(`${kind}: font popover ${open ? "closed" : "open"}`, () => controls(`document.querySelector(".popover").hidden === ${open}`));
+      }
+    }
+    await exec(mouseTool, ["windowsize", id, String(Math.round(whole.pane.width * scale)), String(Math.round(whole.pane.height * scale))]);
+    sizes.delete("web");
+    await settled("show", label, `http://127.0.0.1:${site.address().port}/?name=web`);
+    await until("the whole page again", () => sizes.get("web")?.width === whole.pane.width);
+  }
   const panes = (count) => until(`${count} panes`, async () =>
     (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === count);
   await call("split", label, "--direction", "horizontal");

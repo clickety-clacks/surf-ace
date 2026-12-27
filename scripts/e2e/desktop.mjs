@@ -26,6 +26,7 @@ Object.assign(env, {
   SURF_ACE_TEST_SERVICE: join(root, 'packages/allocator/dist/main.js'),
   SURF_ACE_TEST_CLI: join(root, 'packages/cli/target/debug/surf-ace'),
   SURF_ACE_TEST_XDOTOOL: 'xdotool',
+  SURF_ACE_TEST_MOUSE: 'xdotool',
   // The disposable container is the sandbox for this Linux Chromium exercise.
   SURF_ACE_TEST_UNSANDBOXED: '1',
 });
@@ -61,6 +62,9 @@ try {
   await run('bash', [join(root, 'scripts/release/with-qualification-postgres.sh'),
     'xvfb-run', '--auto-servernum', '--server-args=-screen 0 1600x1200x24',
     process.execPath, 'proof/exercise.mjs', join(evidence, 'journey')], join(root, 'packages/electron'));
+  await run('bash', [join(root, 'scripts/release/with-qualification-postgres.sh'),
+    'xvfb-run', '--auto-servernum', '--server-args=-screen 0 1600x1200x24',
+    process.execPath, 'proof/narrow-controls.mjs', join(evidence, 'narrow')], join(root, 'packages/electron'));
   result = 'passed';
 } catch (failure) {
   error = failure.message;

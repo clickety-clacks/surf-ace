@@ -168,7 +168,16 @@ function renderControls(state) {
   parts.pop.hidden = state.minimized || !state.canPop;
   icon(parts.toggle, state.popped ? "restore" : "expand", state.popped ? "Restore pane layout" : "Expand pane");
   parts.toggle.setAttribute("aria-pressed", String(state.popped));
-  // The pills wrap into the room beside the pane label, but no narrower than the widest pill, which cannot wrap.
+  // Give provenance only the room left by the other controls before flex decides to wrap a pill.
+  root.style.maxWidth = "none";
+  parts.nav.style.maxWidth = "none";
+  const pills = [...root.children].filter((node) => node.offsetParent);
+  const navWidth = parts.nav.getBoundingClientRect().width -
+    (!parts.provenance.hidden ? parts.provenance.getBoundingClientRect().width : 0);
+  const neighbors = pills.filter((node) => node !== parts.nav).reduce((sum, node) => sum + node.getBoundingClientRect().width, 0);
+  const gap = parseFloat(getComputedStyle(root).columnGap);
+  parts.nav.style.maxWidth = `${Math.max(navWidth, state.room - neighbors - gap * (pills.length - 1))}px`;
+  // Below the buttons' combined width, retain the existing wrap at whole-pill boundaries.
   root.style.maxWidth = `${Math.max(state.room, widestPill())}px`;
   fitProvenance();
 }
