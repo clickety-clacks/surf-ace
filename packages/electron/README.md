@@ -147,7 +147,10 @@ itself, before anything asks about it: the window goes and neither program
 remains. An edit in another window meanwhile does not stop it. With
 `SURF_ACE_TEST_CLOSE_SUPERSEDED=1` a program is launched in the closing window
 after the close began; it is not detached, keeps its pane, and the close fails
-once the second release is confirmed. It uses the database, service, CLI,
+once the second release is confirmed. With `SURF_ACE_TEST_CLOSE_PANE_CLOSED=1`
+a third program, which the close never reaches, stays running when the pane
+the close was addressed through is closed on its own: the close settles the
+second release and then fails. It uses the database, service, CLI,
 `SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above,
 `SURF_ACE_TEST_COMPOSITOR`, `SURF_ACE_TEST_NATIVE` and an isolated X11 display.
 Linux only.

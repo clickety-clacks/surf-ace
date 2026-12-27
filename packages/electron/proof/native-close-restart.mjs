@@ -10,7 +10,9 @@
 // neither program remains. An edit in another window meanwhile does not stop it. With
 // SURF_ACE_TEST_CLOSE_SUPERSEDED=1, a program launched in the closing window after the close began
 // is not detached and keeps its pane: the close fails once the second release is confirmed, and the
-// window stays.
+// window stays. With SURF_ACE_TEST_CLOSE_PANE_CLOSED=1 a third program, which the close never reached,
+// is never detached once the pane the close was addressed through has been closed on its own: the
+// close settles the second release and then fails.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -41,6 +43,9 @@ const children = new Set();
 const displayGivesUp = 15_000;
 // SURF_ACE_TEST_CLOSE_SUPERSEDED=1 launches a program in the closing window after the close began.
 const superseded = process.env.SURF_ACE_TEST_CLOSE_SUPERSEDED === "1";
+// SURF_ACE_TEST_CLOSE_PANE_CLOSED=1 adds a third program, which the close never reaches, and closes the
+// pane the close was addressed through on its own while the close is pending.
+const paneClosed = process.env.SURF_ACE_TEST_CLOSE_PANE_CLOSED === "1";
 
 async function until(what, read, seconds = 30) {
   const deadline = performance.now() + seconds * 1000;
@@ -128,8 +133,12 @@ try {
   const labels = (window) => (window?.panes ?? []).map((pane) => `${window.windowLabel}${pane.paneLabel}`);
   const sameWindow = async () => (await call("list")).windows?.find((item) => item.windowId === windowId);
   const first = labels(initial)[0];
-  assert.equal((await settled(await call("split", first, "--direction", "horizontal", "--count", "2"))).state, "committed");
-  const second = await until("the second pane", async () => labels(await sameWindow()).find((label) => label !== first));
+  const count = paneClosed ? 3 : 2;
+  assert.equal((await settled(await call("split", first, "--direction", "horizontal", "--count", String(count)))).state, "committed");
+  const [, second, third] = await until("the new panes", async () => {
+    const now = labels(await sameWindow());
+    return now.length === count && now;
+  });
 
   async function launch(label, name) {
     const receipt = await settled(await call("native", "launch", label, "--app", nativeProgram, "--confirm", "--", name));
@@ -144,6 +153,7 @@ try {
   }
   const one = await launch(first, "close-first");
   const two = await launch(second, "close-second");
+  const three = paneClosed ? await launch(third, "close-third") : undefined;
   await writeFile(join(fault, "arm.json"), JSON.stringify(two));
 
   const original = await call("close", first, "--window");
@@ -163,7 +173,8 @@ try {
   assert.equal(held.state, "pending", `the close ended while the second program's release was unconfirmed: ${JSON.stringify(held)}`);
   const active = new Set((await groups()).filter((group) => group.primaryWindowId).map((group) => group.launchToken));
   assert(!active.has(one.launch_token) && !active.has(two.launch_token), "a released program is still on the compositor");
-  assert.deepEqual(new Set(labels(await sameWindow())), new Set([first, second]));
+  assert.deepEqual(new Set(labels(await sameWindow())), new Set([first, second, third].filter(Boolean)));
+  assert(!trace.some((row) => row.binding.launch_token === three?.launch_token), "the close reached the third program");
   assert(!(await call("native", "status", first)).launchToken, "the confirmed program's binding remains");
   console.log("ok the close stays pending while the second program's release is unconfirmed");
 
@@ -173,6 +184,8 @@ try {
   assert.equal((await settled(await call("rename", labels(other)[0], "elsewhere"))).state, "committed");
   // Superseded: a program launched in the closing window after the close began is not the close's to end.
   const later = superseded ? await launch(first, "close-later") : undefined;
+  // The pane the close was addressed through is closed on its own.
+  if (paneClosed) assert.equal((await settled(await call("close", first))).state, "committed");
 
   // Kill the display, as a crash would, and let the compositor launch it again.
   const pids = [];
@@ -194,7 +207,18 @@ try {
     const rows = (await detaches()).slice(before);
     return rows.some((row) => row.acknowledged && JSON.stringify(row.binding) === JSON.stringify(two)) && rows;
   }, 90);
-  if (!superseded) {
+  if (paneClosed) {
+    const finished = await settled(original);
+    assert.equal(finished.state, "failed", JSON.stringify(finished));
+    assert.equal(finished.code, "stale_target", JSON.stringify(finished));
+    const after = (await detaches()).slice(before);
+    assert(!after.some((row) => row.binding.launch_token === three.launch_token), `the third program was detached: ${JSON.stringify(after)}`);
+    assert.deepEqual(new Set(labels(await sameWindow())), new Set([second, third]), "the window's other panes changed");
+    assert.equal((await call("native", "status", third)).launchToken, three.launch_token, "the third program's binding was dropped");
+    assert(!(await groups()).some((group) => group.launchToken === two.launch_token), "the second program remains");
+    console.log("ok with its pane gone the close settles the second release, ends, and never detaches the third program");
+    await writeFile(join(out, "result.json"), JSON.stringify({ original, held, finished, trace, released, afterRelaunch: after }, null, 2));
+  } else if (!superseded) {
     await until("the closed window left the fleet", async () => !(await sameWindow()), 60);
     const finished = await settled(original);
     assert.equal(finished.requestId, original.requestId);

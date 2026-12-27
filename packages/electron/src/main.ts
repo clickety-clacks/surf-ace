@@ -159,16 +159,19 @@ class NativeReleaseStopped extends EditError {
   }
 }
 
+// An unsent or still attached token keeps its owner, and its route.
+function returnToHolder(target: NativeTarget) {
+  target.ownedRoute ??= target.detachPending;
+  delete target.detachPending;
+  delete target.release;
+}
+
 // The compositor released nothing in this attempt.
 class NativeHandoffRefused extends NativeReleaseStopped {
   clearPending(state: State) {
     for (const { binding, target } of this.targets(state)) {
       // A binding uncertain before this attempt may already be gone; this refusal cannot settle it.
-      if (binding.release === "uncertain") continue;
-      // The intent failed, but its unsent or still attached token has the same owner.
-      target.ownedRoute ??= target.detachPending;
-      delete target.detachPending;
-      delete target.release;
+      if (binding.release !== "uncertain") returnToHolder(target);
     }
   }
 }
@@ -184,13 +187,24 @@ class NativeCloseSuperseded extends EditError {
   }
 }
 
-// The panes whose recorded release is still pending or uncertain.
-function releasingPanes(state: State, windowRef: string, releases: readonly NativeReleaseKey[]) {
-  const window = state.windows.find(({ ref }) => ref === windowRef);
-  return (window ? panes(window.tree) : []).filter((pane) => {
+// The recorded releases still held by a pane, wherever the close's window now is.
+function recordedTargets(state: State, releases: readonly NativeReleaseKey[]) {
+  return state.windows.flatMap((window) => panes(window.tree).flatMap((pane) => {
     const target = activeNativeTarget(pane);
-    return !!target?.detachPending && !!target.launchToken && recorded(releases, pane.blankEntryId, target.launchToken);
-  });
+    return target?.launchToken && recorded(releases, pane.blankEntryId, target.launchToken) ? [{ window, pane, target }] : [];
+  }));
+}
+
+// The recorded releases that were sent without an answer, and the window that holds them. They are
+// settled before anything else about the close, even when the pane it was addressed through is gone.
+function uncertainReleases(state: State, releases: readonly NativeReleaseKey[]) {
+  const uncertain = recordedTargets(state, releases).filter(({ target }) => releaseOf(target) === "uncertain");
+  return uncertain.length ? { windowRef: uncertain[0].window.ref, panes: uncertain.map(({ pane }) => pane) } : undefined;
+}
+
+// A close that ends without closing sends nothing more: releases it never sent return to their panes.
+function returnUnsent(state: State, releases: readonly NativeReleaseKey[]) {
+  for (const { target } of recordedTargets(state, releases)) if (releaseOf(target) === "pending") returnToHolder(target);
 }
 
 function supersedes(affected: readonly Pane[], releases: readonly NativeReleaseKey[]) {
@@ -508,9 +522,9 @@ async function localEdit(edit: LocalEdit) {
         (edit.action === "forward" && historyIndex(found.pane, 1) !== found.pane.index))) affected = [found.pane];
     const releases = closing ? active?.localNativeClose?.releases : undefined;
     try {
+      const uncertain = releases && uncertainReleases(store.state, releases);
+      if (uncertain) await detachNative(uncertain.windowRef, uncertain.panes, undefined, releases);
       if (releases) {
-        // A close under way first finishes the releases it began.
-        await detachNative(edit.windowRef, releasingPanes(store.state, edit.windowRef, releases), undefined, releases);
         affected = affected.flatMap(({ ref }) => locate(store.state, edit.windowRef, ref)?.pane ?? []);
         if (supersedes(affected, releases)) throw new NativeCloseSuperseded();
       }
@@ -523,6 +537,7 @@ async function localEdit(edit: LocalEdit) {
           const state = structuredClone(store.state);
           const window = state.windows.find(({ ref }) => ref === edit.windowRef);
           if (window) delete window.localNativeClose;
+          returnUnsent(state, releases!);
           await store.save(state);
         });
       }
@@ -761,15 +776,13 @@ async function command(message: Command, media: MediaLane) {
 
 async function executeCommand(message: Command, key: string, signature: string, staged?: string) {
   let detachFailure: EditError | undefined;
-  if (appliance.bridge && resolve(store.state, message.target)) {
+  if (appliance.bridge) {
     try {
       const resuming = !!store.state.receipts[key]?.nativeClose;
       const releases = resuming ? store.state.receipts[key].nativeCloseReleases : undefined;
-      if (releases) {
-        // A close under way first finishes the releases it began, whatever has changed since.
-        const windowRef = resolve(store.state, message.target)!.window.ref;
-        await detachNative(windowRef, releasingPanes(store.state, windowRef, releases), undefined, releases);
-      }
+      // A close under way first settles the releases it sent without an answer, whatever has changed since.
+      const uncertain = releases && uncertainReleases(store.state, releases);
+      if (uncertain) await detachNative(uncertain.windowRef, uncertain.panes, undefined, releases);
       const found = resolve(store.state, message.target);
       const affected = found ? nativeHandoffPanes(store.state, found.window, found.pane, message, staged, resuming) : [];
       if (releases && supersedes(affected, releases)) throw new NativeCloseSuperseded();
@@ -787,11 +800,20 @@ async function executeCommand(message: Command, key: string, signature: string, 
   return store.order(() => commitCommand(message, key, signature, staged, detachFailure));
 }
 
+// The window a pending close works in: through the pane it was addressed to, or, once that pane is gone,
+// through the releases it recorded.
+function closeWindowRef(receipt: Receipt) {
+  const message = receipt.nativeClose;
+  if (!message) return;
+  return resolve(store.state, message.target)?.window.ref ??
+    (receipt.nativeCloseReleases && recordedTargets(store.state, receipt.nativeCloseReleases)[0]?.window.ref);
+}
+
 function resumeNativeClose(key: string, receipt: Receipt) {
   const message = receipt.nativeClose;
   if (!appliance.bridge || !message || !receipt.fingerprint || inFlight.has(key)) return;
   const signature = receipt.fingerprint;
-  const windowRef = resolve(store.state, message.target)?.window.ref ?? message.target.windowId;
+  const windowRef = closeWindowRef(receipt) ?? message.target.windowId;
   inFlight.set(key, { target: message.target, fingerprint: signature });
   void windowEdit(windowRef, () => executeCommand(message, key, signature))
     .catch((error) => { if (!views.quitting) views.setError(String(error)); })
@@ -1429,6 +1451,7 @@ function nativeHandoffPanes(state: State, window: LocalWindow, pane: Pane, messa
 async function commitCommand(message: Command, key: string, signature: string, staged?: string, detachFailure?: EditError) {
   const { controllerId, requestId, target, action, args } = message;
   const state = structuredClone(store.state);
+  const releases = state.receipts[key]?.nativeClose ? state.receipts[key].nativeCloseReleases : undefined;
   if (detachFailure instanceof NativeHandoffRefused) detachFailure.clearPending(state);
   if (detachFailure instanceof NativeReleaseStopped && state.receipts[key]?.nativeClose && detachFailure.releasing(state)) {
     // The close stays pending while any of its bindings is releasing. A status request or a restart resumes it.
@@ -1601,6 +1624,7 @@ async function commitCommand(message: Command, key: string, signature: string, s
       else receipt.stage = receipt.code === "capture_unavailable" ? "capture" : "save";
     }
   }
+  if (receipt.state === "failed" && releases) returnUnsent(state, releases);
   state.receipts[key] = receipt;
   await store.save(state);
   refresh();
@@ -1816,9 +1840,10 @@ async function start() {
   await views.present();
   if (quitting) return;
   if (moveTo && !expectedFleet) views.setError("A deliberate fleet move requires the expected fleet ID");
-  const remoteCloses = new Set(Object.values(store.state.receipts).flatMap(({ nativeClose }) => {
-    const target = nativeClose && resolve(store.state, nativeClose.target);
-    return target ? [target.window.ref] : [];
+  // A pending close owns the release work in its window, so its window is not recovered separately.
+  const remoteCloses = new Set(Object.values(store.state.receipts).flatMap((receipt) => {
+    const ref = closeWindowRef(receipt);
+    return ref ? [ref] : [];
   }));
   if (appliance.bridge) {
     for (const window of store.state.windows) {
