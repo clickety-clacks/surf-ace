@@ -135,8 +135,9 @@ function unavailable(): FleetError {
 //                             continuity failure
 //   any        -> stopping    close()
 // lost and stopping are final. Storage work runs only while owning. While
-// recovering the service keeps fleet ownership, so cached routes stay usable
-// and storage work fails at once instead of waiting for a primary.
+// recovering the service keeps fleet ownership, so cached routes stay usable;
+// storage work waits for an active reconnection attempt and is refused
+// between attempts.
 type Writer =
   | { state: 'starting' }
   | { state: 'owning'; primary: Client }
@@ -258,24 +259,28 @@ export class FleetStore {
   }
 
   private async recoverPrimary(): Promise<void> {
-    // The previous writer's queued work finishes or fails before a new
-    // connection can reconcile. Later storage work fails at once while
-    // recovering, so nothing waits on this attempt.
-    await this.queue;
     let backoff = 250;
     while (this.writer.state === 'recovering') {
-      let primary: Client | undefined;
       try {
-        primary = await this.openPrimary();
-        await this.reconcile(primary);
-        const snapshot = await this.readSnapshot(primary);
-        if (this.writer.state !== 'recovering') throw unavailable();
-        this.current = snapshot;
-        this.writer = { state: 'owning', primary };
-        this.options.onRecovered(snapshot);
+        // Each attempt enters the same queue as storage work. The previous
+        // writer finishes or fails before a new connection can refresh the
+        // cache, and work arriving during an attempt waits for its outcome.
+        await this.ordered(async () => {
+          const primary = await this.openPrimary();
+          try {
+            await this.reconcile(primary);
+            const snapshot = await this.readSnapshot(primary);
+            if (this.writer.state !== 'recovering') throw unavailable();
+            this.current = snapshot;
+            this.writer = { state: 'owning', primary };
+            this.options.onRecovered(snapshot);
+          } catch (error) {
+            await primary.end().catch(() => {});
+            throw error;
+          }
+        });
         return;
       } catch (error) {
-        await primary?.end().catch(() => {});
         if (error instanceof ContinuityError) {
           this.lose(error);
           return;

@@ -1037,8 +1037,8 @@ try {
     }));
 
     // The next refusal starts a recovery whose own acceptance waits. Losing
-    // the reconnecting primary meanwhile must still end in recovery, and
-    // displays are refused at once instead of waiting on the absent writer.
+    // the reconnecting primary meanwhile must still end in recovery. Losing
+    // the primary that recovery has just installed must start another one.
     await interruptAcceptance('held_acceptances', true);
     await witnessFault.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 3)');
     const beforeHold = recoveries();
@@ -1050,21 +1050,24 @@ try {
         AND wait_event = 'advisory' AND query LIKE '%SET accepted_head%'`, [fifth.applicationName + '-witness']);
       return blocked.rows.length === 1;
     });
-    const refusedPromptly = await Promise.race([
-      cFifth.peer.ask('announce', claimDuringRecovery).then(reply => expect(reply, 'error').code),
-      delay(5_000).then(() => 'still waiting on the absent writer'),
-    ]);
-    assert.equal(refusedPromptly, 'service_unavailable');
+    // A claim made during the attempt waits for its outcome.
+    const claimedDuringAttempt = cFifth.peer.ask('announce', claimDuringRecovery);
     const cachedDuringRecovery = await list(fifthReader);
     assert(cachedDuringRecovery.windows.some(window => window.windowId === duringOutage.windowId && window.online));
-    const reconnecting = await store.query(
+    const terminateWriter = async () => (await store.query(
       `SELECT pg_terminate_backend(activity.pid) AS stopped FROM pg_stat_activity activity
        JOIN pg_locks writer ON writer.pid = activity.pid AND writer.locktype = 'advisory' AND writer.granted
          AND writer.classid = 1396786245 AND writer.objid = 1 AND writer.objsubid = 2
-       WHERE activity.datname = current_database() AND activity.application_name = $1`, [fifth.applicationName]);
-    assert.deepEqual(reconnecting.rows, [{ stopped: true }]);
+       WHERE activity.datname = current_database() AND activity.application_name = $1`, [fifth.applicationName])).rows;
+    assert.deepEqual(await terminateWriter(), [{ stopped: true }]);
+    const decidedBeforeRelease = decisions(fifth).length;
     await witnessFault.query('ROLLBACK');
-    await until(() => recoveries() > beforeHold);
+    // The failed attempt refuses the waiting claim; the next attempt installs.
+    assert.equal(expect(await claimedDuringAttempt, 'error').code, 'service_unavailable');
+    await until(() => decisions(fifth).length > decidedBeforeRelease);
+    assert.equal(decisions(fifth).at(-1), 'agreed');
+    assert.deepEqual(await terminateWriter(), [{ stopped: true }]);
+    await until(() => decisions(fifth).length > decidedBeforeRelease + 1 && recoveries() >= beforeHold + 2);
     await restoreAcceptance();
     assert.equal(decisions(fifth).at(-1), 'agreed');
     await assertHeadsAgree();
@@ -1076,7 +1079,7 @@ try {
     await Promise.all([witnessFault.end(), store.end()]);
   }
   console.log(JSON.stringify({
-    type: 'lossDuringRecoveryVerified', recovered: true, refusedWhileRecovering: true, routedWhileRecovering: true,
+    type: 'lossDuringRecoveryVerified', recovered: true, lossAfterInstallRecovered: true, routedWhileRecovering: true,
   }));
 
   const historicalAppend = expect(await append(cFifth.peer, {

@@ -58,8 +58,8 @@ necessary to distinguish a stale restore.
 
 During primary-store interruption, confirmed routes and protocol heartbeats
 remain usable while the same service holds witness ownership. New
-enrollments, inventory changes and journal writes are refused as
-temporarily unavailable until storage reconciliation finishes. Losing the witness closes the service endpoint. On
+enrollments, inventory changes and journal writes wait for storage
+reconciliation. Losing the witness closes the service endpoint. On
 process restart the display can reconcile an interrupted request with
 its original target. The service stores no offline command queue.
 
@@ -78,7 +78,7 @@ the package's foreground entry, and saves the output and service trace
 in its disposable proof directory. It exercises real backup rejection,
 bootstrap and inventory interruption, duplicate releases and reuse,
 binary transfer backpressure, pending status, a stopped primary, a
-refused witness acceptance and a lost connection during reconnection, and
-witness loss. Its WebSocket peers exercise the service; platform rendering,
-network discovery and packaged CLI use are covered by the integrated
-product exercise.
+refused witness acceptance, a lost connection during and just after
+reconnection, and witness loss. Its WebSocket peers exercise the
+service; platform rendering, network discovery and packaged CLI use are
+covered by the integrated product exercise.
