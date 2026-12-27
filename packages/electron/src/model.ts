@@ -35,12 +35,14 @@ export type Pane = {
 export type Tree = Pane | {
   splitId: string; children: Tree[]; direction: "horizontal" | "vertical"; weights: number[];
 };
+/** One native launch a close set out to release: the pane's blank entry ID and that launch's token. */
+export type NativeReleaseKey = { paneId: string; token: string };
 export type LocalWindow = {
   ref: string;
   viewId?: string;
   historicalRefs?: string[];
   fleetRefs?: Record<string, string>;
-  localNativeClose?: { paneId?: string };
+  localNativeClose?: { paneId?: string; releases?: NativeReleaseKey[] };
   tree: Tree; topologyRevision: number; name?: string | null;
   bounds?: { x: number; y: number; width: number; height: number };
 };
@@ -78,6 +80,8 @@ export type Receipt = {
   captureReservation?: CaptureReservation;
   nativeIntent?: import("./appliance-host.js").NativeIntent;
   nativeClose?: import("./fleet.js").Command;
+  /** The launches the close set out to release, saved with the close. */
+  nativeCloseReleases?: NativeReleaseKey[];
   capture?: {
     asset: string;
     width: number;
@@ -493,7 +497,7 @@ function document({ nextRef, windows }: State): Document {
     if (!("ref" in tree)) return { ...tree, children: tree.children.map(portable) };
     const { drawings: _drawings, fleetRefs: _fleetRefs, ...pane } = tree;
     if (pane.targets) pane.targets = Object.fromEntries(Object.entries(pane.targets).map(([id, target]) => {
-      const { launchToken: _launchToken, detachPending: _detachPending, ownedRoute: _ownedRoute, ...descriptor } = target;
+      const { launchToken: _launchToken, detachPending: _detachPending, release: _release, ownedRoute: _ownedRoute, ...descriptor } = target;
       return [id, descriptor];
     }));
     return pane;

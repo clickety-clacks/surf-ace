@@ -74,8 +74,12 @@ does not accept the window, or no longer draws it fails each step after
 
 Closing or replacing a native program's pane fails in the same way while the
 compositor is down. The pane and its record of the program stay, so the same
-request works once the compositor is back. A program that could not be
-launched is reported as failed, and can be launched again.
+request works once the compositor is back. A close whose request reached the
+compositor but was never answered stays pending instead, because the program
+may already be gone: the display asks again, also after a relaunch, and the
+close finishes once the compositor has confirmed every program in it. A
+program that could not be launched is reported as failed, and can be launched
+again.
 
 A browser snapshot fails when the page leaves it unanswered for 30 seconds. A
 browser action then ends as `unknown`, because the page may still carry it out.
@@ -131,6 +135,25 @@ Linux compositor, set `SURF_ACE_TEST_COMPOSITOR` to its path and
 `SURF_ACE_TEST_NATIVE` to the appliance's built proof window.
 `SURF_ACE_TEST_ROTATION` and `SURF_ACE_TEST_SCALE` select the output's rotation
 in degrees and its scale.
+
+## Native close restart exercise
+
+`pnpm test:e2e:native-close /absolute/evidence` closes a window that holds two
+native programs beneath the Linux compositor. The first program closes; the
+compositor's answer for the second is lost, and its later answers are held
+until the display gives up. The close must stay pending. The display is then
+killed and relaunched, and the relaunched display must finish the same close by
+itself, before anything asks about it: the window goes and neither program
+remains. An edit in another window meanwhile does not stop it. With
+`SURF_ACE_TEST_CLOSE_SUPERSEDED=1` a program is launched in the closing window
+after the close began; it is not detached, keeps its pane, and the close fails
+once the second release is confirmed. With `SURF_ACE_TEST_CLOSE_PANE_CLOSED=1`
+a third program, which the close never reaches, stays running when the pane
+the close was addressed through is closed on its own: the close settles the
+second release and then fails. It uses the database, service, CLI,
+`SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above,
+`SURF_ACE_TEST_COMPOSITOR`, `SURF_ACE_TEST_NATIVE` and an isolated X11 display.
+Linux only.
 
 ## Narrow pane exercise
 

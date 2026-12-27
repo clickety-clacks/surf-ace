@@ -11,6 +11,17 @@ import {
 
 type NativeRoute = { surfaceRef: string; paneRef: string };
 
+/**
+ * How far a launch binding's release from the compositor has gone. A window close completes only when
+ * every binding it holds is confirmed, and stays recorded while any is still releasing.
+ * - held (no `detachPending`): the pane owns the program named by `launchToken`.
+ * - pending: the release route is saved and no detach request for it has been sent.
+ * - uncertain: a detach request was, or may have been, sent and was not acknowledged. The program may
+ *   already be gone, so only a later acknowledgement settles it, never a refusal.
+ * - confirmed: the compositor acknowledged; `launchToken` and its routes are removed together.
+ */
+export type NativeRelease = "pending" | "uncertain";
+
 export type NativeTarget = {
   targetId: string;
   targetEpoch: number;
@@ -18,6 +29,8 @@ export type NativeTarget = {
   spec: NativeSpec;
   launchToken?: string;
   detachPending?: NativeRoute;
+  /** Set with `detachPending`. A route saved without it may already have been sent and counts as uncertain. */
+  release?: NativeRelease;
   ownedRoute?: NativeRoute;
 };
 

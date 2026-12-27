@@ -115,10 +115,19 @@ class CompositorConnectionError extends Error {
   }
 }
 
+/** The compositor released nothing for this detach: none of its requests reached it, or the first answer refused. */
 export class NativeDetachRefused extends Error {
   constructor(message: string) {
     super(message);
     this.name = "NativeDetachRefused";
+  }
+}
+
+/** A detach request reached, or may have reached, the compositor and no acknowledgement followed. Its program may be gone. */
+export class NativeDetachUncertain extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NativeDetachUncertain";
   }
 }
 
@@ -237,21 +246,27 @@ export class ApplianceBridge {
       launch_token: launchToken,
     };
     const deadline = performance.now() + COMPOSITOR_LIMIT_MS;
+    // The compositor releases the program when it receives the request, before it answers. Once one
+    // request may have arrived, no later answer or silence can say the program is still there.
+    let delivered = false;
     for (;;) {
       let waiting = "The compositor has not cleared the program from the screen";
       const reply = await this.serial(() => this.request(request)).catch((error: unknown) => {
         if (!(error instanceof CompositorConnectionError) || this.lifetime.signal.aborted) throw error;
         waiting = error.message;
+        delivered ||= error.sent;
         return undefined;
       });
       if (reply?.ok === true) return;
       if (reply?.ok === false && reply.pending !== true) {
-        throw new NativeDetachRefused(String(reply.error));
+        throw delivered ? new NativeDetachUncertain(String(reply.error)) : new NativeDetachRefused(String(reply.error));
       }
       if (reply && reply.pending !== true) throw new Error("compositor returned no detach disposition");
+      delivered ||= !!reply;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
-        throw new NativeDetachRefused(`${waiting}. The pane is still open, but its program may still close. Try again when the compositor is back`);
+        const text = `${waiting}. The pane is still open, but its program may still close. Try again when the compositor is back`;
+        throw delivered ? new NativeDetachUncertain(text) : new NativeDetachRefused(text);
       }
       await pause(Math.min(this.retryDelay, remaining), undefined, { signal: this.lifetime.signal });
     }
