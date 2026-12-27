@@ -98,6 +98,7 @@ def main():
     socket_path = scratch / "control"
     client = str(options.window.resolve())
     main_log, native_log = scratch / "main.events", scratch / "native.events"
+    main_keys, native_keys = scratch / "main.keys", scratch / "native.keys"
     renderer_color = scratch / "renderer.color"
     renderer_color.write_text("183c90\n")
     env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(scratch / "config"),
@@ -107,6 +108,7 @@ def main():
     intent = {
         "process": {"command": client, "args": ["proof-main"], "env": {"SURF_ACE_PROOF_EVENTS": str(main_log),
                                                                  "SURF_ACE_PROOF_COLOR_FILE": str(renderer_color),
+                                                                 "SURF_ACE_PROOF_KEYS": str(main_keys),
                                                                  "SURF_ACE_PROOF_FIXED_SIBLING": "1"}},
         "binding": {"kind": "app_id", "app_id": "proof-main"},
     }
@@ -194,7 +196,8 @@ def main():
                 id="native", revision=1, content_id="target", binding_id="binding", launchToken="fixture-launch",
                 geometry=dict(**left, coordinateSpace="compositor_logical"), target="native_app",
                 process=dict(command=client, args=["proof-native", "accessory"],
-                             env={"SURF_ACE_PROOF_EVENTS": str(native_log)}),
+                             env={"SURF_ACE_PROOF_EVENTS": str(native_log),
+                                  "SURF_ACE_PROOF_KEYS": str(native_keys)}),
                 windowGroup=dict(launchIdentity=dict(launchToken="fixture-launch", paneId="native",
                                                      paneInstanceId="lineage", surfaceId="proof-surface", targetId="target"),
                                  policy=dict(accessoryVisibility="focused_pane_only", clipToPane=False,
@@ -304,6 +307,87 @@ def main():
                              if member["id"] == accessory["id"] and member["bounds"] == bounds), None)
 
             until("client did not restore the surviving accessory bounds", restored_accessory)
+
+            # Keyboard and pointer serve the same front surface. A presentation
+            # that covers the focused native pane takes the keyboard off it at
+            # once, not at the next key, so its held key cannot keep typing into
+            # a pane the user can no longer see or click.
+            def lines(path):
+                return path.read_text().splitlines() if path.exists() else []
+
+            def keyboard_on(path):
+                focus_lines = [line for line in lines(path) if " keyboard " in line]
+                return bool(focus_lines) and focus_lines[-1].endswith("keyboard enter")
+
+            until("focused native pane did not hold the keyboard", lambda: keyboard_on(native_keys))
+            assert not keyboard_on(main_keys), "main surface and native pane both hold the keyboard"
+            # The private X display has no window manager; give the nested
+            # compositor window X input focus so the keys reach its seat.
+            subprocess.run(["xdotool", "windowfocus", "--sync", window_id], check=True)
+            subprocess.run(["xdotool", "keydown", "a"], check=True)
+            held_key = until("native pane did not receive the pressed key", lambda: next(
+                (line.split()[-1] for line in lines(native_keys) if " key pressed " in line), None))
+            native_before = len(lines(native_keys))
+            main_before = len(lines(main_keys))
+            covered = layout_for(observed, 5, dict(generation, geometry_revision=3), tiles, overlays)
+            covered.update(selected=dict(host="renderer", renderer_pane_id=2, pane_lineage_id="renderer-lineage"),
+                           overlay_rect=rect(0, 0, root["width"], root["height"]),
+                           content_rect=rect(2, 2, root["width"] - 4, root["height"] - 4))
+            applied(request("pane_presentation.set", request=covered))
+            try:
+                until("covered native pane kept the keyboard until the next key", lambda:
+                      any(line.endswith("keyboard leave") for line in lines(native_keys)[native_before:]))
+                until("the front surface did not receive the keyboard", lambda: keyboard_on(main_keys))
+            finally:
+                subprocess.run(["xdotool", "keyup", "a"], check=True)
+            assert not [line for line in lines(native_keys)[native_before:] if " key pressed " in line], \
+                "the covered pane kept receiving the held key"
+            subprocess.run(["xdotool", "key", "b"], check=True)
+            typed = until("typing did not reach the front surface", lambda: next(
+                (line.split()[-1] for line in lines(main_keys)[main_before:] if " key pressed " in line), None))
+            assert typed != held_key
+            assert not [line for line in lines(native_keys)[native_before:] if " key " in line], \
+                "typing reached the covered native pane"
+            until("covered pane's accessory still drew over the front surface", lambda:
+                  request("capture_screen", output_path=str(scratch / "covered.png"))["ok"] and
+                  ORANGE not in palette(scratch / "covered.png"))
+            # The pointer agrees: a click where the covered pane sits reaches the
+            # front surface, not the pane.
+            native_presses = len(lines(native_log))
+            main_presses = len(lines(main_log))
+            click(left["width"] / 2, left["height"] / 2, "click", "1")
+            until("click over the covered pane did not reach the front surface", lambda:
+                  "primary pressed 272" in lines(main_log)[main_presses:])
+            assert lines(native_log)[native_presses:] == [], "click reached the covered native pane"
+            uncovered = layout_for(observed, 6, dict(generation, geometry_revision=3), tiles, overlays)
+            applied(request("pane_presentation.set", request=uncovered))
+            click(left["width"] / 2, left["height"] / 2, "click", "1")
+            until("native pane did not regain focus after the cover was removed",
+                  lambda: status()["runtime"].get("active_focus_target") == focus)
+            until("uncovered native pane did not get the keyboard back", lambda: keyboard_on(native_keys))
+            until("client did not restore the accessory after the cover was removed", restored_accessory)
+            # A click that focuses the pane, then a cover before any key: the
+            # click alone must not leave the keyboard on the covered pane.
+            native_before = len(lines(native_keys))
+            main_before = len(lines(main_keys))
+            covered_again = dict(covered, request_revision=7)
+            applied(request("pane_presentation.set", request=covered_again))
+            until("pane covered right after its click kept the keyboard", lambda:
+                  any(line.endswith("keyboard leave") for line in lines(native_keys)[native_before:]))
+            until("the front surface did not receive the keyboard after a click and cover",
+                  lambda: keyboard_on(main_keys))
+            assert not [line for line in lines(native_keys)[native_before:] + lines(main_keys)[main_before:]
+                        if " key " in line], "a key arrived during the click-then-cover step"
+            applied(request("pane_presentation.set", request=layout_for(
+                observed, 8, dict(generation, geometry_revision=3), tiles, overlays)))
+            click(left["width"] / 2, left["height"] / 2, "click", "1")
+            until("native pane did not regain focus after the second cover was removed",
+                  lambda: status()["runtime"].get("active_focus_target") == focus)
+            until("native pane did not get the keyboard back after the second cover",
+                  lambda: keyboard_on(native_keys))
+            until("client did not restore the accessory after the second cover", restored_accessory)
+            (scratch / "front-focus.keys").write_text(
+                "native\n" + native_keys.read_text() + "main\n" + main_keys.read_text())
             click(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2, "mousedown", "1")
             until("accessory did not receive the held press", lambda: "accessory pressed" in native_log.read_text())
             host_pane = next(pane for pane in status()["panes"] if pane["id"] == "native")
@@ -349,7 +433,8 @@ def main():
             raise
         finally:
             stop(compositor)
-    print("verified nested host, native accessory overlap/input, composed capture and compositor restart")
+    print("verified nested host, native accessory overlap/input, front-surface keyboard and pointer, "
+          "composed capture and compositor restart")
 
 
 if __name__ == "__main__":
