@@ -7,7 +7,10 @@
 // held until the display gives up. The close must stay pending, with the second program's release
 // still open, not fail with that release handed back to a program that is gone. The display is then
 // killed and relaunched, and the same close request must finish by itself: the window goes away and
-// neither program remains.
+// neither program remains. An edit in another window meanwhile does not stop it. With
+// SURF_ACE_TEST_CLOSE_SUPERSEDED=1, a program launched in the closing window after the close began
+// is not detached and keeps its pane: the close fails once the second release is confirmed, and the
+// window stays.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -36,6 +39,8 @@ const profile = join(out, "display");
 const children = new Set();
 // The display's whole wait for one detach acknowledgement (COMPOSITOR_LIMIT_MS), and some slack.
 const displayGivesUp = 15_000;
+// SURF_ACE_TEST_CLOSE_SUPERSEDED=1 launches a program in the closing window after the close began.
+const superseded = process.env.SURF_ACE_TEST_CLOSE_SUPERSEDED === "1";
 
 async function until(what, read, seconds = 30) {
   const deadline = performance.now() + seconds * 1000;
@@ -162,6 +167,13 @@ try {
   assert(!(await call("native", "status", first)).launchToken, "the confirmed program's binding remains");
   console.log("ok the close stays pending while the second program's release is unconfirmed");
 
+  // An edit in another window changes the display's inventory, but not the window being closed.
+  assert.equal((await settled(await call("open", first))).state, "committed");
+  const other = await until("the other window", async () => (await call("list")).windows?.find((item) => item.windowId !== windowId));
+  assert.equal((await settled(await call("rename", labels(other)[0], "elsewhere"))).state, "committed");
+  // Superseded: a program launched in the closing window after the close began is not the close's to end.
+  const later = superseded ? await launch(first, "close-later") : undefined;
+
   // Kill the display, as a crash would, and let the compositor launch it again.
   const pids = [];
   for (const entry of await readdir("/proc")) {
@@ -177,17 +189,36 @@ try {
   const relaunched = await rpc({ type: "set_main_app_launch_intent", intent });
   assert.equal(relaunched.ok, true, JSON.stringify(relaunched));
 
-  const finished = await settled(original);
-  assert.equal(finished.requestId, original.requestId);
-  assert.equal(finished.state, "committed", JSON.stringify(finished));
-  await until("the closed window left the fleet", async () => !(await sameWindow()), 60);
-  const after = (await detaches()).slice(before);
-  assert(after.length && after.every((row) => JSON.stringify(row.binding) === JSON.stringify(two)), JSON.stringify(after));
-  assert(after.at(-1).acknowledged, JSON.stringify(after));
-  const left = (await groups()).filter((group) => [one.launch_token, two.launch_token].includes(group.launchToken));
-  assert.deepEqual(left, [], "a program of the closed window remains");
-  console.log("ok after a relaunch the same close finishes the second program's release and closes the window");
-  await writeFile(join(out, "result.json"), JSON.stringify({ original, held, finished, trace, afterRelaunch: after }, null, 2));
+  // The relaunched display resumes the close by itself; nothing asks about the request until it has.
+  const released = await until("the relaunched display confirmed the second program's release", async () => {
+    const rows = (await detaches()).slice(before);
+    return rows.some((row) => row.acknowledged && JSON.stringify(row.binding) === JSON.stringify(two)) && rows;
+  }, 90);
+  if (!superseded) {
+    await until("the closed window left the fleet", async () => !(await sameWindow()), 60);
+    const finished = await settled(original);
+    assert.equal(finished.requestId, original.requestId);
+    assert.equal(finished.state, "committed", JSON.stringify(finished));
+    const after = (await detaches()).slice(before);
+    assert(after.every((row) => JSON.stringify(row.binding) === JSON.stringify(two)), JSON.stringify(after));
+    const left = (await groups()).filter((group) => [one.launch_token, two.launch_token].includes(group.launchToken));
+    assert.deepEqual(left, [], "a program of the closed window remains");
+    assert((await call("list")).windows.some((item) => item.windowId === other.windowId), "the other window was closed");
+    console.log("ok after a relaunch the same close finishes the second program's release and closes the window");
+    await writeFile(join(out, "result.json"), JSON.stringify({ original, held, finished, trace, afterRelaunch: after }, null, 2));
+  } else {
+    const finished = await settled(original);
+    assert.equal(finished.state, "failed", JSON.stringify(finished));
+    assert.equal(finished.code, "native_detach_failed", JSON.stringify(finished));
+    const after = (await detaches()).slice(before);
+    assert(!after.some((row) => row.binding.launch_token === later.launch_token), `the later program was detached: ${JSON.stringify(after)}`);
+    assert.deepEqual(new Set(labels(await sameWindow())), new Set([first, second]), "the closing window lost a pane");
+    // Whether a program survives the display's own relaunch is not this close's concern; its pane keeps it.
+    assert.equal((await call("native", "status", first)).launchToken, later.launch_token, "the later program's binding was dropped");
+    assert(!(await groups()).some((group) => group.launchToken === two.launch_token), "the second program remains");
+    console.log("ok a program launched after the close began keeps its pane and is not detached; the close ends after the second release");
+    await writeFile(join(out, "result.json"), JSON.stringify({ original, held, finished, trace, released, afterRelaunch: after }, null, 2));
+  }
 } finally {
   for (const child of [...children].reverse()) await stop(child).catch(() => {});
 }

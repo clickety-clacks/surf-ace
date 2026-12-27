@@ -142,8 +142,12 @@ in degrees and its scale.
 native programs beneath the Linux compositor. The first program closes; the
 compositor's answer for the second is lost, and its later answers are held
 until the display gives up. The close must stay pending. The display is then
-killed and relaunched, and the same close request must finish: the window goes
-and neither program remains. It uses the database, service, CLI,
+killed and relaunched, and the relaunched display must finish the same close by
+itself, before anything asks about it: the window goes and neither program
+remains. An edit in another window meanwhile does not stop it. With
+`SURF_ACE_TEST_CLOSE_SUPERSEDED=1` a program is launched in the closing window
+after the close began; it is not detached, keeps its pane, and the close fails
+once the second release is confirmed. It uses the database, service, CLI,
 `SURF_ACE_TEST_ELECTRON_A` and `SURF_ACE_TEST_UNSANDBOXED` settings above,
 `SURF_ACE_TEST_COMPOSITOR`, `SURF_ACE_TEST_NATIVE` and an isolated X11 display.
 Linux only.
