@@ -34,7 +34,8 @@ function launch(database, witness, fault) {
   databaseURL.searchParams.set('application_name', applicationName);
   const witnessURL = new URL(witness);
   witnessURL.searchParams.set('application_name', applicationName + '-witness');
-  const nodeArgs = fault ? ['--require', './exercise-before-commit.cjs'] : [];
+  const nodeArgs = fault === 'hold-recovery' ? ['--import', './exercise-hold-recovery.mjs']
+    : fault ? ['--require', './exercise-before-commit.cjs'] : [];
   const child = spawn(process.execPath, [...nodeArgs, 'dist/main.js'], {
     env: {
       ...process.env,
@@ -343,12 +344,26 @@ async function until(predicate) {
   while (!await predicate()) await delay(10);
 }
 
+// Fails instead of waiting forever when an expected service event never comes.
+async function within(seconds, failure, predicate) {
+  const deadline = Date.now() + seconds * 1000;
+  while (!await predicate()) {
+    assert(Date.now() < deadline, failure);
+    await delay(10);
+  }
+}
+
 async function atPrecommit(run) {
   await until(() => {
     assert.equal(run.child.exitCode, null, 'Service exited before the precommit gate');
     assert.equal(run.child.signalCode, null, 'Service stopped before the precommit gate');
     return traces.some(event => event.run === run.run && event.type === 'beforeStoreCommit');
   });
+}
+
+// Startup and primary reconnection log the one recovery decision they took.
+function decisions(run) {
+  return traces.filter(event => event.run === run.run && event.type === 'storeReconciled').map(event => event.decision);
 }
 
 async function readWitness() {
@@ -399,6 +414,7 @@ try {
 
   const first = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
   assert.notEqual(first.fleetId, bootstrapWitness.fleet_id);
+  assert.deepEqual(decisions(first), ['discard_first_preparation']);
   const restartedBootstrap = await readWitness();
   assert.equal(restartedBootstrap.fleet_id, first.fleetId);
   assert(restartedBootstrap.accepted_head);
@@ -891,6 +907,7 @@ try {
     await witness.end();
   }
   const fourth = await launch(DATABASE_URL, WITNESS_DATABASE_URL, 'armed').ready;
+  assert.deepEqual(decisions(fourth), ['accept_prepared']);
   const cFourth = await display(fourth, c.welcome);
   assert.deepEqual(await announce(cFourth, revisedC), cNames);
   await confirm(cFourth, 2);
@@ -925,8 +942,9 @@ try {
   assert(traces.some(event => event.run === staleWhilePrepared.run && event.message?.includes('does not match the durable witness')));
   assert.deepEqual(await readWitness(), interruptedWitness);
 
-  const fifth = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  const fifth = await launch(DATABASE_URL, WITNESS_DATABASE_URL, 'hold-recovery').ready;
   assert.equal(fifth.fleetId, first.fleetId);
+  assert.deepEqual(decisions(fifth), ['drop_preparation']);
   const [cFifth, fifthReader] = await Promise.all([display(fifth, c.welcome), agent(fifth, 'reader')]);
   assert.equal(cFifth.welcome.installationId, c.welcome.installationId);
   const priorDirectory = await list(fifthReader);
@@ -965,10 +983,133 @@ try {
   assert.equal(expect(await cFifth.peer.ask('announce', offlineClaim), 'error').code, 'service_unavailable');
   await controlPrimary('start');
   await until(() => traces.some(event => event.run === fifth.run && event.type === 'storeRecovered'));
+  assert.deepEqual(decisions(fifth), ['drop_preparation', 'agreed']);
   const recoveredClaims = await announce(cFifth, offlineClaim);
   assert.equal(recoveredClaims.length, 3);
   await confirm(cFifth, 4);
   console.log(JSON.stringify({ type: 'primaryOutageVerified', routedWhileDown: true, resumedWithoutRejoin: true }));
+
+  // The store commits an inventory change and the witness refuses to accept
+  // it, while the service keeps running. These are the heads a crash between
+  // the two steps leaves, so reconnection must take the decision restart
+  // took above and resume from the committed head.
+  const recoveries = () => traces.filter(event => event.run === fifth.run && event.type === 'storeRecovered').length;
+  const witnessFault = new Client({ connectionString: WITNESS_DATABASE_URL });
+  await witnessFault.connect();
+  // The stopped primary ended the exercise's first store connection.
+  const store = new Client({ connectionString: DATABASE_URL });
+  await store.connect();
+  const allocationRevision = async () => Number((await store.query('SELECT allocation_revision FROM outbound_fleet'))
+    .rows[0].allocation_revision);
+  const interruptAcceptance = async (sequence, hold) => witnessFault.query(`
+    CREATE SEQUENCE ${sequence};
+    CREATE FUNCTION interrupt_acceptance() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE attempt bigint;
+    BEGIN
+      IF OLD.prepared_head IS NOT NULL AND NEW.prepared_head IS NULL THEN
+        attempt := nextval('${sequence}');
+        IF attempt = 1 THEN RAISE EXCEPTION 'exercise refused witness acceptance'; END IF;
+        IF attempt = 2 AND ${hold} THEN PERFORM pg_advisory_xact_lock(1396786245, 3); END IF;
+      END IF;
+      RETURN NEW;
+    END
+    $$;
+    CREATE TRIGGER interrupt_acceptance BEFORE UPDATE ON outbound_fleet_witness
+      FOR EACH ROW EXECUTE FUNCTION interrupt_acceptance();
+  `);
+  const restoreAcceptance = () => witnessFault.query(
+    'DROP TRIGGER interrupt_acceptance ON outbound_fleet_witness; DROP FUNCTION interrupt_acceptance()');
+  const assertHeadsAgree = async () => {
+    const pin = await readWitness();
+    const head = await store.query('SELECT continuity_head FROM outbound_fleet');
+    assert.equal(pin.accepted_head, head.rows[0].continuity_head);
+    assert.equal(pin.prepared_head, null);
+  };
+  const committedClaim = inventory(5, [...offlineClaim.windows, localWindow('14', '15')], ['1']);
+  const queuedClaim = inventory(6, [...committedClaim.windows, localWindow('20', '21')], ['1']);
+  const heldClaim = inventory(7, [...queuedClaim.windows, localWindow('16', '17')], ['1']);
+  const claimDuringRecovery = inventory(8, [...heldClaim.windows, localWindow('18', '19')], ['1']);
+  const acceptanceHeld = () => until(async () => {
+    await witnessFault.query('SELECT pg_stat_clear_snapshot()');
+    const blocked = await witnessFault.query(`SELECT pid FROM pg_stat_activity
+      WHERE datname = current_database() AND application_name = $1
+      AND wait_event = 'advisory' AND query LIKE '%SET accepted_head%'`, [fifth.applicationName + '-witness']);
+    return blocked.rows.length === 1;
+  });
+  try {
+    // Reconnection's own acceptance is held, so a claim made meanwhile waits
+    // for that attempt and succeeds once it does, without being resent.
+    await interruptAcceptance('refused_acceptances', true);
+    await witnessFault.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 3)');
+    const beforeRefusal = recoveries();
+    const allocationBeforeRefusal = await allocationRevision();
+    assert.equal(expect(await cFifth.peer.ask('announce', committedClaim), 'error').code, 'service_unavailable');
+    await acceptanceHeld();
+    const claimedDuringSuccessfulAttempt = cFifth.peer.ask('announce', queuedClaim);
+    await witnessFault.query('ROLLBACK');
+    const queuedNames = expect(await claimedDuringSuccessfulAttempt, 'assign').windows;
+    assert.equal(queuedNames.length, 5);
+    await until(() => recoveries() > beforeRefusal);
+    await restoreAcceptance();
+    assert.equal(decisions(fifth).at(-1), 'accept_prepared');
+    await assertHeadsAgree();
+    assert.equal(await allocationRevision(), allocationBeforeRefusal + 2);
+    const committedNames = queuedNames.slice(0, 4);
+    assert.deepEqual(await announce(cFifth, queuedClaim), queuedNames);
+    assert.equal(await allocationRevision(), allocationBeforeRefusal + 2);
+    await confirm(cFifth, 6);
+    console.log(JSON.stringify({
+      type: 'reconnectedPreparedHeadRecovered', decision: 'accept_prepared', sameAsRestart: true,
+      queuedClaimSucceeded: true, replayAllocated: false,
+    }));
+
+    // The next refusal starts a recovery whose own acceptance waits. Losing
+    // the reconnecting primary meanwhile fails that attempt and the claim
+    // waiting on it. The next attempt installs a primary and its recovery is
+    // held open; losing that new primary must start another recovery.
+    await interruptAcceptance('held_acceptances', true);
+    await witnessFault.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 3)');
+    const beforeHold = recoveries();
+    assert.equal(expect(await cFifth.peer.ask('announce', heldClaim), 'error').code, 'service_unavailable');
+    await acceptanceHeld();
+    const claimedDuringAttempt = cFifth.peer.ask('announce', claimDuringRecovery);
+    claimedDuringAttempt.catch(() => {});
+    const cachedDuringRecovery = await list(fifthReader);
+    assert(cachedDuringRecovery.windows.some(window => window.windowId === duringOutage.windowId && window.online));
+    const terminateWriter = async () => (await store.query(
+      `SELECT pg_terminate_backend(activity.pid) AS stopped FROM pg_stat_activity activity
+       JOIN pg_locks writer ON writer.pid = activity.pid AND writer.locktype = 'advisory' AND writer.granted
+         AND writer.classid = 1396786245 AND writer.objid = 1 AND writer.objsubid = 2
+       WHERE activity.datname = current_database() AND activity.application_name = $1`, [fifth.applicationName])).rows;
+    assert.deepEqual(await terminateWriter(), [{ stopped: true }]);
+    const holdArmed = once(fifth.child, 'message');
+    fifth.child.send('hold-next-recovery');
+    assert.equal((await holdArmed)[0], 'holding-next-recovery');
+    const decidedBeforeRelease = decisions(fifth).length;
+    const heldOpen = () => traces.some(event => event.run === fifth.run && event.type === 'recoveryHeldOpen');
+    await witnessFault.query('ROLLBACK');
+    assert.equal(expect(await claimedDuringAttempt, 'error').code, 'service_unavailable');
+    await until(heldOpen);
+    assert.equal(decisions(fifth).length, decidedBeforeRelease + 1);
+    assert.equal(decisions(fifth).at(-1), 'agreed');
+    assert.deepEqual(await terminateWriter(), [{ stopped: true }]);
+    await within(30, 'Losing the newly installed primary started no recovery',
+      () => decisions(fifth).length > decidedBeforeRelease + 1);
+    assert.equal(decisions(fifth).at(-1), 'agreed');
+    await until(() => recoveries() >= beforeHold + 2 &&
+      traces.some(event => event.run === fifth.run && event.type === 'recoveryReleased'));
+    await restoreAcceptance();
+    await assertHeadsAgree();
+    const heldNames = await announce(cFifth, heldClaim);
+    assert.deepEqual(heldNames.slice(0, 4), committedNames);
+    assert.equal((await announce(cFifth, claimDuringRecovery)).length, 7);
+    await confirm(cFifth, 8);
+  } finally {
+    await Promise.all([witnessFault.end(), store.end()]);
+  }
+  console.log(JSON.stringify({
+    type: 'lossDuringRecoveryVerified', recovered: true, lossAfterInstallRecovered: true, routedWhileRecovering: true,
+  }));
 
   const historicalAppend = expect(await append(cFifth.peer, {
     ...frame, sourceEventId: 'closed-after-unseen-claim', entryId: 'entry-before-unseen-claim',
