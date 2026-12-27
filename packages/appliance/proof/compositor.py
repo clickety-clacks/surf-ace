@@ -366,6 +366,26 @@ def main():
                   lambda: status()["runtime"].get("active_focus_target") == focus)
             until("uncovered native pane did not get the keyboard back", lambda: keyboard_on(native_keys))
             until("client did not restore the accessory after the cover was removed", restored_accessory)
+            # A click that focuses the pane, then a cover before any key: the
+            # click alone must not leave the keyboard on the covered pane.
+            native_before = len(lines(native_keys))
+            main_before = len(lines(main_keys))
+            covered_again = dict(covered, request_revision=7)
+            applied(request("pane_presentation.set", request=covered_again))
+            until("pane covered right after its click kept the keyboard", lambda:
+                  any(line.endswith("keyboard leave") for line in lines(native_keys)[native_before:]))
+            until("the front surface did not receive the keyboard after a click and cover",
+                  lambda: keyboard_on(main_keys))
+            assert not [line for line in lines(native_keys)[native_before:] + lines(main_keys)[main_before:]
+                        if " key " in line], "a key arrived during the click-then-cover step"
+            applied(request("pane_presentation.set", request=layout_for(
+                observed, 8, dict(generation, geometry_revision=3), tiles, overlays)))
+            click(left["width"] / 2, left["height"] / 2, "click", "1")
+            until("native pane did not regain focus after the second cover was removed",
+                  lambda: status()["runtime"].get("active_focus_target") == focus)
+            until("native pane did not get the keyboard back after the second cover",
+                  lambda: keyboard_on(native_keys))
+            until("client did not restore the accessory after the second cover", restored_accessory)
             (scratch / "front-focus.keys").write_text(
                 "native\n" + native_keys.read_text() + "main\n" + main_keys.read_text())
             click(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2, "mousedown", "1")
