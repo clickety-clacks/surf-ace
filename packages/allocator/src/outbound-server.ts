@@ -112,10 +112,13 @@ export async function startFleetService(options: Options) {
     witnessURL: options.witnessURL,
     journalSchema: options.journalSchema,
     onPrimaryLost: error => options.log({ type: 'storeUnavailable', message: error.message }),
-    onRecovered: snapshot => {
+    onRecovered: () => {
       options.log({ type: 'storeReconciled', fleetId: store.fleetId, decision: store.recoveryDecision });
       journal?.restored();
       void ordered(async () => {
+        // Work queued during the reconnection may already have advanced the
+        // store, so publish its current snapshot rather than the recovered one.
+        const snapshot = store.snapshot;
         traceAllocation(snapshot);
         await advanceDirectory(() => updateDirectory(snapshot));
         options.log({ type: 'storeRecovered', fleetId: store.fleetId });

@@ -34,7 +34,8 @@ function launch(database, witness, fault) {
   databaseURL.searchParams.set('application_name', applicationName);
   const witnessURL = new URL(witness);
   witnessURL.searchParams.set('application_name', applicationName + '-witness');
-  const nodeArgs = fault ? ['--require', './exercise-before-commit.cjs'] : [];
+  const nodeArgs = fault === 'hold-recovery' ? ['--import', './exercise-hold-recovery.mjs']
+    : fault ? ['--require', './exercise-before-commit.cjs'] : [];
   const child = spawn(process.execPath, [...nodeArgs, 'dist/main.js'], {
     env: {
       ...process.env,
@@ -341,6 +342,15 @@ function receipts(display, hold = () => false) {
 
 async function until(predicate) {
   while (!await predicate()) await delay(10);
+}
+
+// Fails instead of waiting forever when an expected service event never comes.
+async function within(seconds, failure, predicate) {
+  const deadline = Date.now() + seconds * 1000;
+  while (!await predicate()) {
+    assert(Date.now() < deadline, failure);
+    await delay(10);
+  }
 }
 
 async function atPrecommit(run) {
@@ -932,7 +942,7 @@ try {
   assert(traces.some(event => event.run === staleWhilePrepared.run && event.message?.includes('does not match the durable witness')));
   assert.deepEqual(await readWitness(), interruptedWitness);
 
-  const fifth = await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+  const fifth = await launch(DATABASE_URL, WITNESS_DATABASE_URL, 'hold-recovery').ready;
   assert.equal(fifth.fleetId, first.fleetId);
   assert.deepEqual(decisions(fifth), ['drop_preparation']);
   const [cFifth, fifthReader] = await Promise.all([display(fifth, c.welcome), agent(fifth, 'reader')]);
@@ -1016,42 +1026,54 @@ try {
     assert.equal(pin.prepared_head, null);
   };
   const committedClaim = inventory(5, [...offlineClaim.windows, localWindow('14', '15')], ['1']);
-  const heldClaim = inventory(6, [...committedClaim.windows, localWindow('16', '17')], ['1']);
-  const claimDuringRecovery = inventory(7, [...heldClaim.windows, localWindow('18', '19')], ['1']);
+  const queuedClaim = inventory(6, [...committedClaim.windows, localWindow('20', '21')], ['1']);
+  const heldClaim = inventory(7, [...queuedClaim.windows, localWindow('16', '17')], ['1']);
+  const claimDuringRecovery = inventory(8, [...heldClaim.windows, localWindow('18', '19')], ['1']);
+  const acceptanceHeld = () => until(async () => {
+    await witnessFault.query('SELECT pg_stat_clear_snapshot()');
+    const blocked = await witnessFault.query(`SELECT pid FROM pg_stat_activity
+      WHERE datname = current_database() AND application_name = $1
+      AND wait_event = 'advisory' AND query LIKE '%SET accepted_head%'`, [fifth.applicationName + '-witness']);
+    return blocked.rows.length === 1;
+  });
   try {
-    await interruptAcceptance('refused_acceptances', false);
+    // Reconnection's own acceptance is held, so a claim made meanwhile waits
+    // for that attempt and succeeds once it does, without being resent.
+    await interruptAcceptance('refused_acceptances', true);
+    await witnessFault.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 3)');
     const beforeRefusal = recoveries();
     const allocationBeforeRefusal = await allocationRevision();
     assert.equal(expect(await cFifth.peer.ask('announce', committedClaim), 'error').code, 'service_unavailable');
+    await acceptanceHeld();
+    const claimedDuringSuccessfulAttempt = cFifth.peer.ask('announce', queuedClaim);
+    await witnessFault.query('ROLLBACK');
+    const queuedNames = expect(await claimedDuringSuccessfulAttempt, 'assign').windows;
+    assert.equal(queuedNames.length, 5);
     await until(() => recoveries() > beforeRefusal);
     await restoreAcceptance();
     assert.equal(decisions(fifth).at(-1), 'accept_prepared');
     await assertHeadsAgree();
-    assert.equal(await allocationRevision(), allocationBeforeRefusal + 1);
-    const committedNames = await announce(cFifth, committedClaim);
-    assert.equal(committedNames.length, 4);
-    assert.equal(await allocationRevision(), allocationBeforeRefusal + 1);
-    await confirm(cFifth, 5);
+    assert.equal(await allocationRevision(), allocationBeforeRefusal + 2);
+    const committedNames = queuedNames.slice(0, 4);
+    assert.deepEqual(await announce(cFifth, queuedClaim), queuedNames);
+    assert.equal(await allocationRevision(), allocationBeforeRefusal + 2);
+    await confirm(cFifth, 6);
     console.log(JSON.stringify({
-      type: 'reconnectedPreparedHeadRecovered', decision: 'accept_prepared', sameAsRestart: true, replayAllocated: false,
+      type: 'reconnectedPreparedHeadRecovered', decision: 'accept_prepared', sameAsRestart: true,
+      queuedClaimSucceeded: true, replayAllocated: false,
     }));
 
     // The next refusal starts a recovery whose own acceptance waits. Losing
-    // the reconnecting primary meanwhile must still end in recovery. Losing
-    // the primary that recovery has just installed must start another one.
+    // the reconnecting primary meanwhile fails that attempt and the claim
+    // waiting on it. The next attempt installs a primary and its recovery is
+    // held open; losing that new primary must start another recovery.
     await interruptAcceptance('held_acceptances', true);
     await witnessFault.query('BEGIN; SELECT pg_advisory_xact_lock(1396786245, 3)');
     const beforeHold = recoveries();
     assert.equal(expect(await cFifth.peer.ask('announce', heldClaim), 'error').code, 'service_unavailable');
-    await until(async () => {
-      await witnessFault.query('SELECT pg_stat_clear_snapshot()');
-      const blocked = await witnessFault.query(`SELECT pid FROM pg_stat_activity
-        WHERE datname = current_database() AND application_name = $1
-        AND wait_event = 'advisory' AND query LIKE '%SET accepted_head%'`, [fifth.applicationName + '-witness']);
-      return blocked.rows.length === 1;
-    });
-    // A claim made during the attempt waits for its outcome.
+    await acceptanceHeld();
     const claimedDuringAttempt = cFifth.peer.ask('announce', claimDuringRecovery);
+    claimedDuringAttempt.catch(() => {});
     const cachedDuringRecovery = await list(fifthReader);
     assert(cachedDuringRecovery.windows.some(window => window.windowId === duringOutage.windowId && window.online));
     const terminateWriter = async () => (await store.query(
@@ -1060,21 +1082,28 @@ try {
          AND writer.classid = 1396786245 AND writer.objid = 1 AND writer.objsubid = 2
        WHERE activity.datname = current_database() AND activity.application_name = $1`, [fifth.applicationName])).rows;
     assert.deepEqual(await terminateWriter(), [{ stopped: true }]);
+    const holdArmed = once(fifth.child, 'message');
+    fifth.child.send('hold-next-recovery');
+    assert.equal((await holdArmed)[0], 'holding-next-recovery');
     const decidedBeforeRelease = decisions(fifth).length;
+    const heldOpen = () => traces.some(event => event.run === fifth.run && event.type === 'recoveryHeldOpen');
     await witnessFault.query('ROLLBACK');
-    // The failed attempt refuses the waiting claim; the next attempt installs.
     assert.equal(expect(await claimedDuringAttempt, 'error').code, 'service_unavailable');
-    await until(() => decisions(fifth).length > decidedBeforeRelease);
+    await until(heldOpen);
+    assert.equal(decisions(fifth).length, decidedBeforeRelease + 1);
     assert.equal(decisions(fifth).at(-1), 'agreed');
     assert.deepEqual(await terminateWriter(), [{ stopped: true }]);
-    await until(() => decisions(fifth).length > decidedBeforeRelease + 1 && recoveries() >= beforeHold + 2);
-    await restoreAcceptance();
+    await within(30, 'Losing the newly installed primary started no recovery',
+      () => decisions(fifth).length > decidedBeforeRelease + 1);
     assert.equal(decisions(fifth).at(-1), 'agreed');
+    await until(() => recoveries() >= beforeHold + 2 &&
+      traces.some(event => event.run === fifth.run && event.type === 'recoveryReleased'));
+    await restoreAcceptance();
     await assertHeadsAgree();
     const heldNames = await announce(cFifth, heldClaim);
     assert.deepEqual(heldNames.slice(0, 4), committedNames);
-    assert.equal((await announce(cFifth, claimDuringRecovery)).length, 6);
-    await confirm(cFifth, 7);
+    assert.equal((await announce(cFifth, claimDuringRecovery)).length, 7);
+    await confirm(cFifth, 8);
   } finally {
     await Promise.all([witnessFault.end(), store.end()]);
   }
