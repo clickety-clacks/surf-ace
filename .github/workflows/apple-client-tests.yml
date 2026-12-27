@@ -1,64 +1,51 @@
 name: Apple client tests
-
 on:
   pull_request:
     branches: [main, redesign/integration]
     paths:
-      - "packages/ios/**"
-      - "packages/protocol/**"
-      - ".github/workflows/apple-client-tests.yml"
-      - "integrations/tightbeam/skills/surf-ace/SKILL.md"
-
+      - 'packages/ios/**'
+      - 'packages/protocol/**'
+      - 'scripts/e2e/apple*'
+      - 'scripts/e2e/run.mjs'
+      - '.github/workflows/apple-client-tests.yml'
+  workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
+  cancel-in-progress: true
 permissions:
   contents: read
-
 jobs:
-  ipad:
-    # The repository's own Mac runner; pull requests from forks do not run on it.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+  apple:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64, surf-ace-ios]
-    timeout-minutes: 30
-    env:
-      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: [iphone, ipad, visionos]
+    # DESIGN keeps visionOS advisory, outside the iOS delivery gate.
+    continue-on-error: ${{ matrix.target == 'visionos' }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-      - name: Create a job-owned iPad simulator
+      - name: Allocate job-owned evidence
+        id: evidence
+        env:
+          JOURNEY: ${{ matrix.target }}
         run: |
-          xcrun simctl create "Surf Ace pull request tests $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB \
-            com.apple.CoreSimulator.SimRuntime.iOS-27-0 > "$RUNNER_TEMP/simulator-id.txt"
-      - name: Test the canonical iPad app
+          evidence=$(mktemp -d "$RUNNER_TEMP/surf-ace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$JOURNEY.XXXXXX")
+          printf 'path=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+      - name: Run isolated Apple journey under the shared resource lock
+        env:
+          JOURNEY: ${{ matrix.target }}
+          EVIDENCE_DIR: ${{ steps.evidence.outputs.path }}
         run: |
-          git rev-parse HEAD HEAD^{tree}
-          xcodebuild -version
-          xcodebuild test \
-            -project packages/ios/SurfAce.xcodeproj \
-            -scheme SurfAce \
-            -configuration Release \
-            -derivedDataPath "$RUNNER_TEMP/surf-ace-ipad-derived" \
-            ENABLE_TESTABILITY=YES \
-            -parallel-testing-enabled NO \
-            -destination "platform=iOS Simulator,id=$(cat "$RUNNER_TEMP/simulator-id.txt")" \
-            -resultBundlePath "$RUNNER_TEMP/apple-ipad-tests.xcresult"
+          python3 /Users/Shared/mac-test-resources/mac-test-resources.py run --worker-pid "$PPID" -- \
+            node scripts/e2e/run.mjs "$JOURNEY" "$EVIDENCE_DIR"
       - name: Preserve test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: apple-ipad-tests
-          path: ${{ runner.temp }}/apple-ipad-tests.xcresult
+          name: apple-${{ matrix.target }}-journey
+          path: ${{ steps.evidence.outputs.path }}
           if-no-files-found: warn
           retention-days: 3
-      - name: Delete the job simulator
-        if: always()
-        run: |
-          if [[ -s "$RUNNER_TEMP/simulator-id.txt" ]]; then
-            simulator_id="$(cat "$RUNNER_TEMP/simulator-id.txt")"
-            xcrun simctl shutdown "$simulator_id" || true
-            xcrun simctl delete "$simulator_id"
-          fi

@@ -3,7 +3,9 @@
   "private": true,
   "packageManager": "pnpm@10.15.1",
   "scripts": {
-    "test:release": "node --test scripts/release/*.test.mjs"
+    "test:release": "node --test scripts/release/*.test.mjs",
+    "postinstall": "node scripts/e2e/setup.mjs",
+    "e2e:setup": "node scripts/e2e/setup.mjs"
   },
   "workspaces": [
     "packages/allocator",

@@ -30,6 +30,8 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for cluster in primary witness; do
   pg_ctl -D "$proof/$cluster" -l "$proof/$cluster.log" -w start
 done

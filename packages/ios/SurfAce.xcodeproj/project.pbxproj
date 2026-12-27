@@ -547,7 +547,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = co.clicketyclacks.SurfAceTests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator xros xrsimulator";
+				TARGETED_DEVICE_FAMILY = "1,2,7";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SurfAce.app/SurfAce";
 			};
 			name = Debug;
@@ -719,7 +720,8 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = co.clicketyclacks.SurfAceTests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator xros xrsimulator";
+				TARGETED_DEVICE_FAMILY = "1,2,7";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SurfAce.app/SurfAce";
 			};
 			name = Release;

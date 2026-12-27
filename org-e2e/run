@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+launcher=${ORG_E2E_RUNNER:-$(command -v org-e2e || true)}
+: "${launcher:?Set ORG_E2E_RUNNER or install org-e2e on PATH}"
+repo=$(cd "$(dirname "$0")/.." && pwd)
+platform=${1:?Usage: org-e2e/run linux|macos [--target TARGET] [shared runner arguments]}
+shift
+target=
+if [[ ${1:-} == --target ]]; then
+  target=${2:?Supply a journey target}
+  shift 2
+fi
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/org-e2e/inputs"
+cp "${SURF_ACE_E2E_JOURNEY:-$repo/org-e2e/journey.sh}" "$stage/org-e2e/journey.sh"
+# Carry exactly the committed candidate, with its revision for receipts.
+git -C "$repo" bundle create "$stage/source.bundle" HEAD
+git clone --quiet "$stage/source.bundle" "$stage/source"
+git -C "$stage/source" remote remove origin
+tar -czf "$stage/org-e2e/inputs/source.tar.gz" -C "$stage" source
+if [[ -n $target ]]; then
+  printf '%s\n' "$target" | tr ',' '\n'
+else
+case "$platform" in
+ linux) printf '%s\n' fleet cli desktop appliance ;;
+ macos) printf '%s\n' iphone ipad visionos ;;
+ *) exit 2 ;;
+esac
+fi > "$stage/org-e2e/inputs/targets"
+exec_status=0
+python3 "$launcher" run "$stage" "$platform" "$@" || exec_status=$?
+exit "$exec_status"
