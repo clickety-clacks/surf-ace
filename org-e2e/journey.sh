@@ -10,10 +10,19 @@ if [[ $ORG_E2E_PLATFORM == linux ]]; then
   fi
   export PATH="$HOME/.cargo/bin:$PATH"
   # The CLI peer needs Python websockets; the container CI image bakes it in,
-  # the shared guest does not. Install the same pin into this run only.
+  # the shared guest has neither it nor pip. Unpack the same pinned
+  # pure-Python wheel, checked by hash, into this run only.
   if grep -qx cli "$ORG_E2E_INPUTS/targets" && ! python3 -c 'import websockets' 2>/dev/null; then
-    python3 -m pip install --quiet --disable-pip-version-check \
-      --target "$ORG_E2E_WORK/python" websockets==15.0.1
+    python3 - "$ORG_E2E_WORK/python" <<'PY'
+import hashlib, io, sys, urllib.request, zipfile
+url = ("https://files.pythonhosted.org/packages/fa/a8/5b41e0da817d64113292ab1f8247140aac61cbf6cfd085d6a0fa77f4984f/"
+       "websockets-15.0.1-py3-none-any.whl")
+data = urllib.request.urlopen(url, timeout=120).read()
+digest = hashlib.sha256(data).hexdigest()
+if digest != "f7a866fbc1e97b5c617ee4116daaa09b722101d4a3c170c787450ba409f9736f":
+    sys.exit(f"websockets wheel hash mismatch: {digest}")
+zipfile.ZipFile(io.BytesIO(data)).extractall(sys.argv[1])
+PY
     export PYTHONPATH="$ORG_E2E_WORK/python${PYTHONPATH:+:$PYTHONPATH}"
   fi
 fi
