@@ -321,7 +321,9 @@ def main():
 
             until("focused native pane did not hold the keyboard", lambda: keyboard_on(native_keys))
             assert not keyboard_on(main_keys), "main surface and native pane both hold the keyboard"
-            click(left["width"] / 2, left["height"] / 2)
+            # The private X display has no window manager; give the nested
+            # compositor window X input focus so the keys reach its seat.
+            subprocess.run(["xdotool", "windowfocus", "--sync", window_id], check=True)
             subprocess.run(["xdotool", "keydown", "a"], check=True)
             held_key = until("native pane did not receive the pressed key", lambda: next(
                 (line.split()[-1] for line in lines(native_keys) if " key pressed " in line), None))
