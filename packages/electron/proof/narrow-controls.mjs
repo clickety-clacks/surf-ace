@@ -89,16 +89,21 @@ await once(site, "listening");
 
 const failures = [];
 try {
-  const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
-  let port;
-  for await (const line of createInterface({ input: service.stderr })) {
-    if (line.startsWith("{") && JSON.parse(line).type === "listening") {
-      port = JSON.parse(line).port;
-      break;
+  // The service, on a fixed port once known, so the display reconnects to it after a restart.
+  const launch = async (portSetting) => {
+    const child = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: portSetting }, "service.log");
+    let listening;
+    for await (const line of createInterface({ input: child.stderr })) {
+      if (line.startsWith("{") && JSON.parse(line).type === "listening") {
+        listening = JSON.parse(line).port;
+        break;
+      }
     }
-  }
-  assert(port, "Service did not reach its listening state");
-  service.stderr.resume();
+    assert(listening, "Service did not reach its listening state");
+    child.stderr.resume();
+    return [child, listening];
+  };
+  let [service, port] = await launch("0");
   const address = `ws://127.0.0.1:${port}/ws`;
   const call = async (...args) => {
     const { stdout } = await exec(cli, ["--service", address, "--state-root", join(out, "controller"), ...args])
@@ -139,6 +144,12 @@ try {
   const window = await until("the display joined", async () => (await call("list")).windows?.find((item) => item.online), 60);
   const label = `${window.windowLabel}${window.panes[0].paneLabel}`;
 
+  if (!compositor) {
+    const id = await until("the desktop window", async () =>
+      (await exec(mouseTool, ["search", "--onlyvisible", "--name", "^Surf Ace"]).catch(() => ({ stdout: "" }))).stdout.trim().split("\n").filter(Boolean).at(-1));
+    await exec(mouseTool, ["windowmove", id, "0", "0"]);
+  }
+
   // A compositor's output is an X window. On the screen, a point is scaled by the display scale.
   let output;
   if (compositor) {
@@ -171,6 +182,41 @@ try {
     return result?.result?.value;
   }
   const controls = (expression) => inspect((item) => item.url.includes("/overlay.html") && item.title === label, expression);
+
+  async function fontPopover(what, pane) {
+    // Also exercise compact controls without provenance and wrapped controls: the popover must fit the
+    // measured view and stay above every button, even when Font Size is on a later row.
+    async function toggle() {
+      const font = await controls(`(() => { const b = document.querySelector(".font > .pill:not(.popover) button").getBoundingClientRect();
+        return { x:b.x+b.width/2, y:b.y+b.height/2, width:innerWidth, height:innerHeight }; })()`);
+      const mark = await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`);
+      const x = Math.max(inset, Math.min(Math.round((pane.width-font.width)/2), pane.width-inset-Math.ceil(mark)-inset-font.width));
+      await move({ x:x+font.x, y:pane.height-inset-font.height+font.y });
+      await exec(mouseTool, ["click", "1"]);
+    }
+    await toggle();
+    await until(`${what}: font open`, () => controls(`!document.querySelector(".popover").hidden`));
+    await pause(300);
+    try {
+      const result = await controls(`(() => {
+        const root = document.querySelector("#root").getBoundingClientRect();
+        const pop = document.querySelector(".popover").getBoundingClientRect();
+        const buttons = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && !b.closest(".popover")).map((b) => b.getBoundingClientRect());
+        return { inside:pop.left >= root.left && pop.right <= root.right && pop.top >= root.top && pop.bottom <= root.bottom,
+          above:buttons.every((b) => pop.bottom < b.top) };
+      })()`);
+      await screen(what);
+      assert(result.inside, `${what}: font popover is clipped`);
+      assert(result.above, `${what}: font popover covers controls`);
+      console.log(`ok ${what}: whole font popover above controls`);
+    } catch (error) { failures.push(error.message); console.log(`FAILED ${error.message}`); }
+    await toggle();
+    await until(`${what}: font closed`, () => controls(`document.querySelector(".popover").hidden`));
+  }
+  if (!compositor) {
+    const pane = await inspect((item) => item.url.includes("/chrome.html"), `({ width:innerWidth, height:innerHeight })`);
+    await fontPopover("blank-font", pane);
+  }
 
   await settled("show", label, `http://127.0.0.1:${site.address().port}/?name=web`);
   // Where the page is on the screen, from where the mouse is seen in it.
@@ -288,6 +334,113 @@ try {
   }
 
   const whole = await bottom("a whole window", "whole");
+  // Content controls share the bottom line with the identity mark at the narrow size, even while
+  // the Font Size popover is open. Long provenance yields room to the buttons (DESIGN.md 15.3).
+  if (!compositor && whole) {
+    const id = (await exec(mouseTool, ["search", "--onlyvisible", "--name", "^Surf Ace"])).stdout.trim().split("\n").at(-1);
+    await exec(mouseTool, ["windowsize", id, String(Math.round(512 * scale)), String(Math.round(384 * scale))]);
+    await until("the 512x384 pane", () => sizes.get("web")?.width === 512 && sizes.get("web")?.height === 384);
+    for (const kind of ["markdown", "html"]) {
+      const file = join(out, `bottom-line.${kind === "markdown" ? "md" : "html"}`);
+      await writeFile(file, kind === "markdown" ? "# Narrow content\n\nBottom controls beside the label." :
+        "<!doctype html><title>Narrow content</title><h1>Bottom controls beside the label</h1>");
+      await settled("--provider", "A long provider name", "show", label, `--${kind}`, file, "--chat", "A long conversation title that must make room for the buttons");
+      for (const open of [false, true]) {
+        try {
+          const geometry = await until(`${kind}: stable controls`, async () => {
+            const read = () => controls(`(() => {
+              const box = (node) => { const b = node.getBoundingClientRect(); return { x:b.x, y:b.y, width:b.width, height:b.height, right:b.right, bottom:b.bottom }; };
+              const buttons = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && !b.closest(".popover"));
+              const root = document.querySelector("#root");
+              return { width: innerWidth, height: innerHeight, root: box(root), buttons: buttons.map((b) => ({ name:b.getAttribute("aria-label"), ...box(b) })),
+                font: box(buttons.find((b) => b.getAttribute("aria-label") === "Font Size")),
+                popover: document.querySelector(".popover").hidden ? null : box(document.querySelector(".popover")) };
+            })()`);
+            const one = JSON.stringify(await read());
+            await pause(300);
+            const two = await read();
+            return two?.buttons.length && one === JSON.stringify(two) && two;
+          });
+          const mark = await inspect((item) => item.url.includes("/chrome.html"), `(() => {
+            const b = document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect();
+            return { width:b.width, height:b.height };
+          })()`);
+          const x = Math.min(Math.round((512 - geometry.width) / 2), 512 - inset - Math.ceil(mark.width) - inset - geometry.width);
+          const y = 384 - inset - geometry.height;
+          await screen(`${kind}-${open ? "font-open" : "bottom-line"}`);
+          const bottoms = geometry.buttons.map((b) => b.bottom);
+          assert(Math.max(...bottoms) - Math.min(...bottoms) <= 1, `${kind}: buttons wrapped: ${JSON.stringify(geometry)}`);
+          assert(Math.abs(y + bottoms[0] - (384 - inset - 3)) <= 1, `${kind}: buttons left the bottom line`);
+          assert(x >= inset && x + geometry.width <= 512 - inset - mark.width - inset, `${kind}: controls cover the label`);
+          for (const b of geometry.buttons) assert(b.x >= 0 && b.right <= geometry.width, `${kind}: ${b.name} is clipped`);
+          if (open) {
+            assert(geometry.popover && geometry.popover.bottom < geometry.font.y, `${kind}: font popover is not above its button`);
+            assert(geometry.popover.x >= 0 && geometry.popover.right <= geometry.width && y + geometry.popover.y >= inset, `${kind}: font popover is clipped`);
+          }
+          console.log(`ok ${kind} 512x384 ${open ? "font open" : "closed"}: bottom line beside label`);
+        } catch (error) {
+          failures.push(`${kind} ${open ? "font open" : "closed"}: ${error.message}`);
+          console.log(`FAILED ${failures.at(-1)}`);
+        }
+        // Use the real mouse to open/close Font Size at its measured location, even on the regressed layout.
+        const font = await controls(`(() => { const b = document.querySelector(".font > .pill:not(.popover) button").getBoundingClientRect();
+          return { x:b.x+b.width/2, y:b.y+b.height/2, width:innerWidth, height:innerHeight }; })()`);
+        const markWidth = await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`);
+        const left = Math.max(inset, Math.min(Math.round((512-font.width)/2), 512-inset-Math.ceil(markWidth)-inset-font.width));
+        await move({ x:origin.x+left+font.x, y:origin.y+384-inset-font.height+font.y });
+        await exec(mouseTool, ["click", "1"]);
+        await until(`${kind}: font popover ${open ? "closed" : "open"}`, () => controls(`document.querySelector(".popover").hidden === ${open}`));
+      }
+      // A notice in the markdown pane sits directly above its one-line controls (DESIGN.md 15.7): with the
+      // fleet gone, the pane says so. The service then comes back on the same port for the rest of the journey.
+      if (kind === "markdown") {
+        await stop(service);
+        try {
+          const [geometry, notice] = await until("markdown: the notice and controls", async () => {
+            const read = () => Promise.all([
+              controls(`(() => { const b = document.querySelector("#root").getBoundingClientRect();
+                const bottoms = [...document.querySelectorAll("button")].filter((n) => n.offsetParent && !n.closest(".popover")).map((n) => n.getBoundingClientRect().bottom);
+                return { width: innerWidth, height: innerHeight, rows: new Set(bottoms.map(Math.round)).size }; })()`),
+              inspect((item) => item.url.includes("/chrome.html"), `(() => {
+                const node = [...document.querySelectorAll("#labels .label")].find((item) => !item.hidden &&
+                  item.querySelector(".pane-number").textContent === ${JSON.stringify(String(window.panes[0].paneLabel))});
+                const notice = node?.querySelector(".notice");
+                if (!notice || notice.hidden || !notice.textContent) return null;
+                const [outer, box, mark] = [node.getBoundingClientRect(), notice.getBoundingClientRect(), node.querySelector(".mark").getBoundingClientRect()];
+                return { text: notice.textContent, right: outer.right - box.right, bottom: outer.bottom - box.bottom, width: box.width, height: box.height,
+                  mark: Math.ceil(mark.width), markHeight: Math.ceil(mark.height) };
+              })()`),
+            ]);
+            const one = JSON.stringify(await read());
+            await pause(300);
+            const two = await read();
+            return two.every(Boolean) && one === JSON.stringify(two) && two;
+          });
+          await screen("markdown-notice");
+          const place = { x: Math.max(inset, Math.min(Math.round((512 - geometry.width) / 2), 512 - inset - notice.mark - inset - geometry.width)),
+            y: 384 - inset - geometry.height };
+          const rect = { left: 512 - inset - notice.right - notice.width, right: 512 - inset - notice.right,
+            top: 384 - inset - notice.bottom - notice.height, bottom: 384 - inset - notice.bottom };
+          assert.equal(geometry.rows, 1, "markdown: the controls wrapped while the notice is shown");
+          assert(rect.left < place.x + geometry.width && rect.right > place.x, `markdown: the notice ${JSON.stringify(rect)} is not over the controls`);
+          // Directly above the controls, or above the window letter and pane number when those stand taller.
+          const above = Math.min(place.y - inset, 384 - inset - notice.markHeight - 4);
+          assert(Math.abs(rect.bottom - above) <= 1.5, `markdown: the notice "${notice.text}" at ${JSON.stringify(rect)} is not directly above the controls at ${place.y}`);
+          assert(rect.top >= 0, `markdown: the notice is above the pane: ${JSON.stringify(rect)}`);
+          console.log(`ok markdown 512x384 notice "${notice.text}" directly above the one-line controls`);
+        } catch (error) {
+          failures.push(`markdown notice: ${error.message}`);
+          console.log(`FAILED ${failures.at(-1)}`);
+        }
+        [service] = await launch(String(port));
+        await until("the display rejoined", async () => (await call("list")).windows?.find((item) => item.windowId === window.windowId && item.online), 90);
+      }
+    }
+    await exec(mouseTool, ["windowsize", id, String(Math.round(whole.pane.width * scale)), String(Math.round(whole.pane.height * scale))]);
+    sizes.delete("web");
+    await settled("show", label, `http://127.0.0.1:${site.address().port}/?name=web`);
+    await until("the whole page again", () => sizes.get("web")?.width === whole.pane.width);
+  }
   const panes = (count) => until(`${count} panes`, async () =>
     (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === count);
   await call("split", label, "--direction", "horizontal");
@@ -318,7 +471,8 @@ try {
   // A quarter-width pane: the controls wrap and stay at its bottom.
   await call("split", label, "--direction", "horizontal");
   await panes(3);
-  await bottom("a quarter-width pane", "quarter");
+  const quarter = await bottom("a quarter-width pane", "quarter");
+  if (!compositor && quarter) await fontPopover("wrapped-font", quarter.pane);
   // Narrow and short.
   await call("split", label, "--direction", "vertical");
   await panes(4);

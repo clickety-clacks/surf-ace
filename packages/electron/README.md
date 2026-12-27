@@ -163,7 +163,15 @@ and checks with the system's mouse that the open controls are at the bottom of
 each pane, centered or beside the pane label, and that the page above them
 still gets the mouse. A pane shorter than the wrapped controls is filled from
 its bottom. It also checks that Back, Forward and Reload for a file stay whole
-in a pane about 185 wide, and, with the service stopped, that the pane's notice
+in a pane about 185 wide. On the desktop it also shows markdown and HTML in a
+512×384 pane with long provenance, opens the Font Size popover with the mouse,
+and checks that the buttons share the bottom line beside the uncovered label
+and that the popover sits above its button without clipping. It also opens the
+popover on a blank pane and over wrapped web controls, checking that it remains
+whole and above every control row. With the service stopped and the markdown
+pane still 512×384, it checks that the notice sits directly above the one-line
+controls, then restarts the service on the same port. With the service
+stopped, it checks that the pane's notice
 sits clear of the controls. It saves a screenshot of each. It uses the
 database, service, CLI, `SURF_ACE_TEST_ELECTRON_A`,
 `SURF_ACE_TEST_UNSANDBOXED`, `SURF_ACE_TEST_MOUSE` (xdotool on an isolated X11
