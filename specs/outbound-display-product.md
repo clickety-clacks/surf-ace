@@ -81,7 +81,11 @@ with its identity and geometry, or report the specific failure.
 
 ## Finding the fleet and resuming work
 
-Restore the committed screen before network work. Search a runtime hint,
+Restore the committed screen before network work. A display that is asleep
+or off does not hold up that work. While the app is running, it joins or
+rejoins the fleet and accepts content once its saved state is loaded, without
+waiting for a paint, and shows the current entry when the display wakes.
+Search a runtime hint,
 last successful location and current Bonjour answers in that order, removing
 duplicates. Only the fleet service advertises. Choose the first valid fleet
 on first use. Bind both the display and the CLI context to that fleet
