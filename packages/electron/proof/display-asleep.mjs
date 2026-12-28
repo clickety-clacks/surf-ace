@@ -54,6 +54,7 @@ function start(binary, args, env, log) {
 let failed = false;
 let runtime;
 let relay;
+let display;
 try {
   const service = start(process.execPath, [serviceEntry], { ...process.env, HOST: "127.0.0.1", PORT: "0" }, "service.log");
   let port;
@@ -167,7 +168,7 @@ try {
 
   // (a) The output is off before the display starts. The display joins the fleet for the first time.
   await power(false);
-  start(packaged, displayArgs, displayEnv, "display.log");
+  display = start(packaged, displayArgs, displayEnv, "display.log");
   let window;
   if (!await step("the display joins the fleet for the first time with the output off", async () => {
     [window] = await until("the display's window online on the fleet", online, 60);
@@ -228,6 +229,13 @@ try {
 } finally {
   await writeFile(join(out, "result.json"), JSON.stringify({ passed: !failed, steps }, null, 2));
   relay?.close();
+  // The display quits before its desktop goes away. A display that loses its desktop while it is
+  // quitting aborts, and the abort's crash dump can hold the exercise for minutes.
+  if (display && children.has(display)) {
+    const exited = once(display, "exit");
+    display.kill("SIGTERM");
+    await exited;
+  }
   for (const child of children) child.kill("SIGTERM");
   await Promise.all([...children].map((child) => once(child, "exit")));
   if (runtime) await rm(runtime, { recursive: true, force: true });
