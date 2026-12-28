@@ -164,6 +164,14 @@ jobs:
             SURF_ACE_TEST_DISPLAY="$PWD/packaged/Surf Ace/surf-ace" \
             bash tooling/scripts/release/with-qualification-postgres.sh \
             node tooling/packages/electron/proof/covered-window-relaunch.mjs "$PWD/covered-window-relaunch-evidence"
+      - name: Join the fleet and take content with the packaged Linux display's output powered off
+        run: |
+          set -euo pipefail
+          SURF_ACE_TEST_SERVICE="$PWD/packaged/surf-ace-server/server/dist/main.mjs" \
+            SURF_ACE_TEST_CLI="$PWD/packaged/surf-ace-cli/bin/surf-ace" \
+            SURF_ACE_TEST_DISPLAY="$PWD/packaged/Surf Ace/surf-ace" \
+            bash tooling/scripts/release/with-qualification-postgres.sh \
+            node tooling/packages/electron/proof/display-asleep.mjs "$PWD/display-asleep-evidence"
       - name: Retain Linux smoke results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -174,4 +182,5 @@ jobs:
             linux-smoke-stderr.log
             linux-smoke-evidence/
             covered-window-relaunch-evidence/
+            display-asleep-evidence/
           retention-days: 3

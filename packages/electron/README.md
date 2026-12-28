@@ -222,3 +222,17 @@ last, and the exercise ends after the relaunches: it cannot ask that desktop
 which window is in front or bring another forward. macOS also goes on giving
 frames to a covered window, so the relaunches there run without the condition
 the Linux desktop sets up.
+
+## Display-asleep exercise
+
+`pnpm test:e2e:asleep /absolute/evidence` runs a packaged display on a Wayland
+desktop whose output is powered off, as when a screen is asleep or off. With
+the output off, the display must join the fleet for the first time, take a
+page sent with the real CLI, rejoin after its fleet connection is cut, and take
+another page. Each page must stay loaded, not displayed, while the output is
+off. Once the output is powered on the latest page must be displayed, and a
+capture must be a picture of it. Each step is judged on its own: after a failed
+step the exercise powers the output on so the next step can start, records how
+long the display then took, and fails at the end. It runs on Linux only, with
+the settings of the covered-window relaunch exercise above, and starts its own
+`sway` with no screen.
