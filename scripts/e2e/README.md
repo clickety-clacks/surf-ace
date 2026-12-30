@@ -121,3 +121,11 @@ context and verifies a new immutable child revision, stable retry identity, and
 preservation of the sent parent and its reply. This tests the startup migration
 boundary; it does not claim an interactive Step 3 edit composer. The Apple
 journey also sends the saved view after Done and background/foreground recovery.
+
+The display repair follow-up also drops Notes save receipts while allowing the
+legacy journal to drain, then restarts offline. It asserts unchanged revision
+identity and captured content, raw migration input custody including original
+source event/epoch/sequence, and reuse of that revision on retry. The reply
+assertion checks the separate reply surface within its viewport after resizing
+and restoring the window. These extend the existing journey; no runtime pass is
+claimed by the static syntax check.
