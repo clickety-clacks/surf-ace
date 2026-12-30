@@ -909,6 +909,8 @@ export type AnnotationAppended = {
   cursor: Cursor;
   duplicate: boolean;
   committedAt: string;
+  noteId?: string;
+  revisionId?: string;
 };
 
 export type AnnotationWatch = {
@@ -1170,6 +1172,7 @@ export type NotesRevision = {
   savedAt: number;
   text?: string;
   views: Array<NotesView>;
+  legacy?: NotesLegacy;
 };
 
 export type NotesSummary = {
@@ -1354,6 +1357,17 @@ export type NotesChanged = {
   sequence: string;
   reset: boolean;
   notes: Array<NotesSummary>;
+};
+
+export type NotesLegacy = {
+  record: Record<string, unknown>;
+  installationId: string;
+  sourceId: string;
+  windowId: string | null;
+  paneId: string | null;
+  committedAt: number;
+  cleanImage: NotesAsset;
+  conversationRef?: string;
 };
 
 export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged;

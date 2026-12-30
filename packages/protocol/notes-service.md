@@ -118,3 +118,29 @@ local-queue changes. They must not edit allocator/service or shared schema
 files concurrently; route needed contract corrections to the service owner.
 Integrate the finished service before consumers, then join migration evidence
 before changing legacy feed retention. Step 3 composer work is separate.
+
+### Legacy frame representation
+
+The service backfills retained completed journal frames before compaction and
+preserves new completed frames in the journal's own transaction. Their stable
+note/revision ID is `legacyNoteId(installationId, sourceEpoch, sourceEventId)`,
+exported from the shared protocol. Completed-frame `annotation.appended` replies
+include optional `noteId` and `revisionId` so consumers can reconcile without
+reimplementing ID encoding. This keeps old-source receipt-loss retries
+and display migration on the same identity. `NotesRevision.legacy` retains the
+original canonical record, historical source/pane identity, commit time and
+clean image asset. Original v1 captures also populate ordinary `views`; older
+captures retain their original geometry in `legacy.record` without inventing
+units or a missing marked image. For a legacy revision with no ordinary view,
+Send uses `viewId: null` and the original captured conversation when present.
+
+A display migrating a saved local legacy record must retain its original
+pending journal operation and sequence until that operation is receipted; it
+must not replace that event with a new journal event. Reconcile its store note
+by the exported legacy identity after source receipt. If a saved local record
+has no remaining journal operation, first query/reconcile its existing store
+revision. Preserve locally held material that is absent from the store through
+`notes.save`, retaining original fields and any known original event identity. Imported authoritative Notes do not
+relax the legacy journal's consumer/retention rules in this service chunk;
+local preservation evidence and the consumer transition still belong to the
+coordinated migration before those rules can change.

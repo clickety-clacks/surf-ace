@@ -18,6 +18,7 @@ export interface AnnotationJournalStore {
   read<T>(work: (db: AnnotationQuery) => Promise<T>): Promise<T>;
   write<T>(work: (db: AnnotationQuery) => Promise<T>): Promise<T>;
   resolveOrigin(db: AnnotationQuery, producer: Producer, origin: AnnotationOrigin): Promise<HistoricalOrigin>;
+  preserve?(db: AnnotationQuery, producer: Producer, sourceId: string, record: StoredRecord, image: Buffer | undefined, origin: HistoricalOrigin, committedAt: number): Promise<void>;
 }
 
 export type Producer = { fleetId: string; installationId: string };
@@ -126,6 +127,8 @@ export class AnnotationJournal {
           ? receipt.canonical_digest === canonicalDigest && receipt.canonical_length === canonicalLength
           : canonicalJson(receipt.record as Parameters<typeof canonicalJson>[0]) === canonical;
         if (prior.rows.length !== 1 || !exact) throw new JournalError("annotation_source_event_conflict");
+        if (this.store.preserve) await this.store.preserve(db, source, receipt.source_id, stored, image,
+          await this.store.resolveOrigin(db, source, record.source), receipt.committed_at.getTime());
         return { sourceId: receipt.source_id, cursor: cursor(head.epoch, receipt.sequence), duplicate: true, committedAt: receipt.committed_at.toISOString() };
       }
       const historical = await this.store.resolveOrigin(db, source, record.source);
@@ -146,6 +149,7 @@ export class AnnotationJournal {
       const bytes = canonicalLength + (image?.length ?? 0);
       const usage = await retainPrefix(db, source.fleetId, head, { bytes, sourceRows: metadataRows, sourceBytes: metadataBytes });
       const committedAt = (await db.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now.toISOString();
+      await this.store.preserve?.(db, source, sourceId, stored, image, historical, new Date(committedAt).getTime());
       const receiptBytes = Buffer.byteLength(JSON.stringify({
         v: 1, source, sourceEpoch: record.sourceEpoch, windowRef: record.source.windowRef,
         sourceId, sourceSequence: record.sourceSequence, sourceEventId: record.sourceEventId,
