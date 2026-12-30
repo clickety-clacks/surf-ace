@@ -115,10 +115,16 @@ acceptance and reply display still require isolated runtime qualification.
 
 The repaired display journey sends after Done without reopening Draw, asserting
 the original capture/revision is sent. Answer status and reply panel text are
-checked separately. A stopped-profile legacy edit fixture changes captured
-context and verifies a new immutable child revision, stable retry identity, and
-preservation of the sent parent and its reply. This tests the startup migration
-boundary; it does not claim an interactive Step 3 edit composer. The Apple
+checked separately. A stopped-profile archive fixture changes historical captured context for an
+already-known source event and verifies migration idempotency: no additional
+revision, unchanged sent original and source identity, stable request identity,
+and intact request/reply history across restart and retry. Startup migration
+cannot manufacture an explicit edit. The active-draft child recovery path
+requires a Done transaction that committed locally but returned an uncertain
+failure, followed by added ink and another Done. The existing filesystem-failure
+fixture blocks stroke staging before commit and cannot establish that precise
+postcommit condition; child recovery remains unqualified. Step 2 has no ordinary
+edit-after-Done surface, and this journey adds no edit UI or test hook. The Apple
 journey also sends the saved view after Done and background/foreground recovery.
 
 The display repair follow-up also drops Notes save receipts and asserts that the linked frame cannot append

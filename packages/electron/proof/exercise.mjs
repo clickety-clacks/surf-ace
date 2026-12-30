@@ -1009,15 +1009,19 @@ productExercise: try {
         "The journal still exposes the earlier completed drawing after a fresh one");
       await writeFile(join(out, "portable-drawings.json"), JSON.stringify({ portable, fresh: next.record.frame }, null, 2));
 
-      // Exercise conversion of an edited legacy capture through the real startup
-      // migration boundary. Only the saved input changes; sent Notes originals
-      // and their replies stay byte-for-byte intact.
+      // An already-known source event remains the same original even if a
+      // historical archive differs. Startup migration is not an explicit edit.
+      // Keep every sent original and its request/reply history intact.
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       chrome.close();
       await stop(desktop);
       const editedEnvelope = JSON.parse(await readFile(statePath, "utf8"));
       const editedFrameId = pendingSend.revision.views[0].origin.frameId;
+      const retainedOriginal = structuredClone(editedEnvelope.state.notes.records.find(note =>
+        note.requestId === pendingSend.requestId));
+      const retainedRevisionIds = editedEnvelope.state.notes.records.map(note => note.revision.revisionId).sort();
+      assert(retainedOriginal.history.replies.some(reply => reply.text === "The captured view is understood."));
       function editLegacyInput(value) {
         if (!value || typeof value !== "object") return;
         if (value.frameId === editedFrameId && value.strokes && value.image) {
@@ -1032,28 +1036,28 @@ productExercise: try {
       desktop = launch(buildB, "desktop-edited-notes.log");
       ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
       id = await windowId();
-      const editedState = await until(localState, state => state.notes.records.some(note =>
-        note.revision.parentRevisionId === pendingSend.revision.revisionId));
-      const childNote = editedState.notes.records.find(note =>
-        note.revision.parentRevisionId === pendingSend.revision.revisionId);
-      assert.equal(childNote.revision.noteId, pendingSend.revision.noteId);
-      assert.notEqual(childNote.revision.revisionId, pendingSend.revision.revisionId);
-      assert.equal(childNote.requestId, undefined, "Changed content saves quietly as a child");
-      const originalAfterEdit = editedState.notes.records.find(note => note.requestId === pendingSend.requestId);
-      assert.deepEqual(originalAfterEdit.revision, pendingSend.revision);
-      assert(originalAfterEdit.history.replies.some(reply => reply.text === "The captured view is understood."));
-      await clickControl("Send", secondLabel);
-      const childSend = await until(localState, state => state.notes.records.find(note =>
-        note.revision.revisionId === childNote.revision.revisionId)?.requestId);
-      const childRequest = childSend.notes.records.find(note => note.revision.revisionId === childNote.revision.revisionId);
+      function assertOriginalUnchanged(state) {
+        const original = state.notes.records.find(note => note.requestId === pendingSend.requestId);
+        assert(original, "Sent original remains readable after archive reconciliation");
+        assert.deepEqual(original.revision, retainedOriginal.revision);
+        assert.equal(original.requestId, retainedOriginal.requestId);
+        assert.equal(original.sourceKey, retainedOriginal.sourceKey);
+        assert.deepEqual(original.history, retainedOriginal.history, "Original requests and replies remain readable");
+        assert.deepEqual(state.notes.records.map(note => note.revision.revisionId).sort(), retainedRevisionIds,
+          "An altered archive for a known source cannot mint another revision");
+        assert(!state.notes.records.some(note =>
+          note.revision.parentRevisionId === pendingSend.revision.revisionId),
+          "Migration must not manufacture an explicit child edit");
+      }
+      assertOriginalUnchanged(await localState());
+      // The existing retry control retries synchronization, not an archive edit.
       await pressOverlay(secondLabel, await noteStatusText());
-      const retriedChild = (await localState()).notes.records.find(note => note.revision.revisionId === childNote.revision.revisionId);
-      assert.equal(retriedChild.requestId, childRequest.requestId);
-      assert.deepEqual(retriedChild.revision, childNote.revision);
+      assertOriginalUnchanged(await localState());
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
-      await until(localState, state => state.notes.records.find(note =>
-        note.revision.revisionId === childNote.revision.revisionId)?.sendReceipt);
+      await until(() => call("list"), value => value.windows?.[0]?.online);
+      await until(localState, state => state.notes.records.every(note => note.saveReceipt || note.remoteVerified));
+      assertOriginalUnchanged(await localState());
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
       if (primaryControl) {
