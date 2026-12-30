@@ -157,6 +157,10 @@ fn committed(connection: &mut Connection, message: Value) -> Result<Value> {
         .to_owned();
     let entity = match operation.as_str() {
         "reply" => message["replyId"].clone(),
+        "accept" => message
+            .get("acceptanceId")
+            .cloned()
+            .unwrap_or_else(|| message["requestId"].clone()),
         "requeue" => message["retirementId"].clone(),
         _ => message["requestId"].clone(),
     };
@@ -449,8 +453,11 @@ fn reconcile_acceptance(
     let Some(destination) = exact_destination(&request["acceptingConversationRef"]) else {
         return Ok(false);
     };
-    // Never derive acceptance ownership from the captured route or responder UUID.
-    let expected = json!({"requestId":request["requestId"],"acceptanceId":request["acceptanceId"],
+    let Some(acceptance_id) = request["acceptanceId"].as_str() else {
+        return Ok(false);
+    };
+    // ID-less legacy claims cannot be released; never derive ownership from the captured route.
+    let expected = json!({"requestId":request["requestId"],"acceptanceId":acceptance_id,
         "responderId":request["responderId"],"acceptingConversationRef":request["acceptingConversationRef"]});
     let key = format!("accepting:{}:{}", connection.fleet.id, expected);
     let path = state.notes_path(&key);
@@ -505,7 +512,7 @@ fn reconcile_acceptance(
 }
 
 // The installed Tightbeam interface has no advertised retirement event. Keep
-// Notes delivery responsive while a bounded read-only pass observes pending routes.
+// Notes delivery responsive while bounded destination lookups can requeue retired routes.
 const BRIDGE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 fn bridge_changes(
@@ -553,11 +560,14 @@ fn bridge_changes(
 
 fn bridge(
     state: &State,
-    mut connection: Connection,
+    connection: Connection,
     controller: &str,
     hint: Option<&str>,
 ) -> Result<Option<Value>> {
-    let monitor = reconnect(state, &connection, controller, hint)?;
+    let fleet = connection.fleet.id.clone();
+    let service_url = connection.fleet.url.clone();
+    // The only idle connection belongs to the reader, which services heartbeats.
+    let monitor = connection;
     let (events, changes) = mpsc::channel();
     let reader_state = state.clone();
     let reader_controller = controller.to_owned();
@@ -590,6 +600,8 @@ fn bridge(
         };
         changed?;
         let round = (|| -> Result<bool> {
+            // Command sockets exist only while their replies are being consumed.
+            let mut connection = wire::locate(hint, controller, Some(&fleet), &[&service_url])?;
             let listed = expect_type(
                 connection
                     .exchange(json!({"type":"notes.list", "filter":{"status":"outstanding"}}))?,
@@ -600,7 +612,8 @@ fn bridge(
                 .ok_or_else(|| protocol("Missing Notes requests"))?;
             let routable = |request: &&Value| match request["status"].as_str() {
                 Some("accepted") => {
-                    exact_destination(&request["acceptingConversationRef"]).is_some()
+                    request["acceptanceId"].is_string()
+                        && exact_destination(&request["acceptingConversationRef"]).is_some()
                 }
                 Some("pending") => {
                     request["unassigned"] != true
@@ -728,16 +741,11 @@ fn bridge(
                 reconcile_at = Instant::now() + BRIDGE_RECONCILE_INTERVAL;
                 bridge_delay = 250;
             }
-            Err(error) if error["code"] == "bridge_failed" => {
+            Err(error) if error["code"] == "bridge_failed" || interrupted(&error) => {
                 thread::sleep(Duration::from_millis(
                     (Uuid::new_v4().as_u128() % u128::from(bridge_delay + 1)) as u64,
                 ));
                 bridge_delay = (bridge_delay * 2).min(30_000);
-                reconcile_outstanding = true;
-                reconcile_at = Instant::now();
-            }
-            Err(error) if interrupted(&error) => {
-                connection = reconnect(state, &connection, controller, hint)?;
                 reconcile_outstanding = true;
                 reconcile_at = Instant::now();
             }

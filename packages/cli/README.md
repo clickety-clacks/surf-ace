@@ -69,11 +69,15 @@ interfaces in the caller's existing CLI context, with no credentials or
 organization destinations embedded in Surf Ace. Other harnesses use list/wait.
 The bridge stores successful request dispositions in the selected state root,
 queries pending requests after reconnect, and keeps Notes change delivery
-responsive on a separate outbound connection. While routed pending work
-remains it also performs read-only destination reconciliation every 30 seconds;
+responsive on its continuously serviced monitor connection. Each reconciliation
+round opens and closes its own command connection, so no unread socket idles
+between rounds. While routed pending work
+remains it also performs read-only destination lookup every 30 seconds (and unassigns confirmed retired routes);
 without that work it blocks on store changes with no periodic Tightbeam lookup.
-Use an authenticated Tightbeam context with authoritative exact-destination
-visibility; lookup failure or unknown visibility cannot establish retirement. Lookup/transport failures keep work pending and retry with backoff.
+Use the same configured Tightbeam org/read principal with stable visibility
+of every exact destination. The lookup has no completeness proof and cannot
+distinguish hidden sessions from retired ones if that visibility changes.
+Lookup failure or unknown visibility cannot establish retirement. Lookup/transport failures keep work pending and retry with backoff.
 Concurrent retirement can redirect a wake; the bridge attempts cancellation,
 records the readback, and unassigns the request. A structured disposition reports
 if the hint could not be recalled. Redirects never count as delivery to the
@@ -117,5 +121,5 @@ positive visibility of the exact accepting session under the same configured
 Tightbeam org/read principal (`identity current`); unknown visibility or an
 unobserved accepting session leaves ownership intact. The saved permanent
 retirement operation compares the full current acceptance tuple and unanswered
-state in the service. A racing reply/replacement returns applied:false. Original
+state in the service. ID-less legacy acceptances never qualify for release. A racing reply/replacement returns applied:false. Original
 request/revision, acceptance receipts, and reply history remain available.

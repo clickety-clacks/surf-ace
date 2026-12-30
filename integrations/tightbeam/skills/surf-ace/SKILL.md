@@ -185,9 +185,12 @@ surf-ace notes bridge --tightbeam enabled
 ```
 
 This opt-in command requires `tightbeam` on PATH in its normal authenticated
-context with authoritative visibility of the exact destinations. A failed
-lookup or a context outside that visibility is not retirement evidence. For
-Tightbeam content, pass the full session key from
+session context, in the same configured org and read principal throughout.
+The installed lookup lists sessions that principal can address; it provides no
+completeness proof. Run the bridge only with visibility of every destination
+and keep that visibility stable. It cannot distinguish a hidden session from
+a retired one under an otherwise unchanged principal. Failed or malformed
+lookups never establish retirement. For Tightbeam content, pass the full session key from
 `tightbeam identity current` as `show ... --conversation-ref`, optionally
 prefixed with `tightbeam:`. Friendly chat names are never routing keys.
 Other harness references remain available through Notes list/wait.
@@ -206,8 +209,11 @@ arrived. The hint contains only a durable request lookup and expected exact
 destination, never note contents, and tells a different receiving session to
 leave the request queued. The bridge saves successful dispositions,
 recovers pending work after reconnect, and keeps a blocking Notes changes
-reader open. While routed pending work or identifiable accepted work remains, it also
-reconciles exact destinations every 30 seconds without another wake. When none remain,
+reader open to service protocol heartbeats. It opens a separate command
+connection only during each reconciliation round and closes it afterward.
+While routed pending work or identifiable accepted work remains, it also looks
+up exact destinations every 30 seconds without another wake. These lookups are
+read-only; confirmed retirement can commit unassignment or guarded requeue. When none remain,
 it blocks until the store changes, without periodic Tightbeam lookups. A
 repeated wake uses the same fleet/request key. Notification deduplication does
 not prevent a still-pending request from becoming unassigned if its destination
@@ -216,8 +222,9 @@ Done, pause, transfer receipts and journal acknowledgements never wake anyone.
 Accepted work is silent: the bridge reads the exact `acceptingConversationRef`,
 not the captured route. It records positive visibility under the supported
 `identity current` read principal and only interprets later disappearance under
-that same configured org/principal as retirement. Never-observed or
-visibility-unknown accepting sessions remain accepted. Keep that authority and
+that same configured org/principal as retirement. Visibility depends on that
+configured authority, not on a completeness assertion from the CLI.
+Never-observed or visibility-unknown accepting sessions remain accepted. Keep that authority and
 its visibility stable; the interface has no completeness flag, so this bridge
 cannot establish retirement across an unknown visibility change.
 
@@ -229,7 +236,8 @@ claim yields `applied: false`; its ownership/history stays intact. Receipt
 `applied` is reported in structured `notes.bridge.retirement` output. Reconnect
 reuses the saved retirement ID; an uncertain saved operation is also recoverable
 with `notes pending` and `notes retry`. Get returns acceptance history when
-provided by the service. Unknown legacy accepting conversations are not retired.
+provided by the service. Legacy claims without an explicit acceptance ID, or
+with unknown accepting conversations, are not eligible for retirement release.
 Stop the bridge process to opt out; requests remain queryable in the store.
 
 ## Work with panes
