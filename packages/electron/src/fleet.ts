@@ -640,9 +640,11 @@ export class Fleet {
       } catch (error) { if (error instanceof FleetReplyError && error.code === "notes_not_found") continue; throw error; }
       candidates++;
       for (const revision of history.revisions) {
-        const original = revision.legacy?.record as { entryId?: string; frame?: Record<string, unknown> } | undefined;
+        const material = history.journalRecords?.find(material => material.revisionId === revision.revisionId &&
+          (typeof event !== "string" || material.record.sourceEventId === event));
+        const original = (material?.record ?? revision.legacy?.record) as { entryId?: string; frame?: Record<string, unknown> } | undefined;
         const view = revision.views.find(view => view.origin.frameId === frame.frameId || view.viewId === frame.frameId);
-        const clean = revision.legacy?.cleanImage ?? view?.cleanImage;
+        const clean = material?.cleanImage ?? revision.legacy?.cleanImage ?? view?.cleanImage;
         const localAsset = Object.values(note.assets).find(bytes => bytes === frame.image);
         const localHash = note.revision.legacy?.cleanImage.sha256 ?? note.revision.views[0]?.cleanImage.sha256;
         if (!localAsset || !clean || clean.sha256 !== localHash) continue;

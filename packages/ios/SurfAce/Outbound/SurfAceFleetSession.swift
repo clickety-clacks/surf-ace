@@ -581,7 +581,12 @@ extension SurfAceFleetSession {
             for value in result.fields["revisions"]?.fleetArray ?? [] {
                 guard let revision = value.fleetObject else { continue }
                 let legacy = revision["legacy"]?.fleetObject
-                let original = legacy?["record"]?.fleetObject
+                let material = result.fields["journalRecords"]?.fleetArray?.compactMap(\.fleetObject).first(where: {
+                    guard $0["revisionId"] == revision["revisionId"], let source = $0["record"]?.fleetObject else { return false }
+                    let event = context["origin"]?.fleetObject?["sourceEventId"]
+                    return event == nil || source["sourceEventId"] == event
+                })
+                let original = material?["record"]?.fleetObject ?? legacy?["record"]?.fleetObject
                 let originalFrame = original?["frame"]?.fleetObject
                 let view = revision["views"]?.fleetArray?.compactMap(\.fleetObject).first(where: {
                     $0["viewId"]?.fleetString == frameId || $0["origin"]?.fleetObject?["frameId"]?.fleetString == frameId
@@ -590,7 +595,7 @@ extension SurfAceFleetSession {
                 let matched: Bool
                 if let migration {
                     let local = migration.frame
-                    let clean = legacy?["cleanImage"]?.fleetObject ?? view?["cleanImage"]?.fleetObject
+                    let clean = material?["cleanImage"]?.fleetObject ?? legacy?["cleanImage"]?.fleetObject ?? view?["cleanImage"]?.fleetObject
                     let localClean = note.revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject
                     let expectedViewport = try SurfAceLocklessJSON.fleetEncode(local.viewport)
                     let expectedStrokes = try SurfAceLocklessJSON.fleetEncode(local.strokes)
