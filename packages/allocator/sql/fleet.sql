@@ -189,3 +189,9 @@ CREATE TABLE IF NOT EXISTS notes_journal_material (
   PRIMARY KEY(fleet_id,installation_id,source_epoch,source_event_id),
   FOREIGN KEY(fleet_id,note_id) REFERENCES notes ON DELETE CASCADE
 );
+-- Retain first-closure identity metadata when history expires. Alias recovery
+-- must not reset a closed note's retention clock or reopen an expired identity.
+ALTER TABLE notes_receipts ADD COLUMN IF NOT EXISTS archived_note_id text;
+ALTER TABLE notes_receipts ADD COLUMN IF NOT EXISTS archived_closed_at bigint;
+CREATE INDEX IF NOT EXISTS notes_archived_identity ON notes_receipts(fleet_id,archived_note_id)
+  WHERE archived_closed_at IS NOT NULL;
