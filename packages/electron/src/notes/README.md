@@ -42,3 +42,8 @@ and context. Missing originals import through `NotesRevision.legacy`, retaining
 unknown historical metadata as unknown. Historical captures are never rendered
 or relabeled during migration. Each failed record remains retryable without
 preventing unrelated notes from saving or sending.
+
+`notes_link_pending` is a retryable linked-append outcome: keep the original
+event, sequence and capture and retry with backoff. It is never mapped to the
+legacy record-rejection/source-gap path. Source-link conflict remains a visible
+failure with the original repairable payload retained.

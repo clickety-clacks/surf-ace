@@ -715,7 +715,7 @@ export class Fleet {
       try {
         return await this.sendAnnotation(connection, pending);
       } catch (error) {
-        if (!(error instanceof FleetReplyError) || error.code !== "service_unavailable") throw error;
+        if (!(error instanceof FleetReplyError) || !["service_unavailable", "notes_link_pending"].includes(error.code)) throw error;
         const backoff = Math.min(30_000, 250 * 2 ** attempt++);
         await pause(Math.random() * backoff, undefined, { signal: connection.lifetime.signal });
       }

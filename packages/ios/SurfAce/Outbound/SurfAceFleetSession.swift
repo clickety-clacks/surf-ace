@@ -194,6 +194,20 @@ final class SurfAceFleetSession {
 
     private func appendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
         async throws -> OutboundAnnotationCursor {
+        var ceiling = 0.25
+        while socket === connection, !Task.isCancelled {
+            do { return try await sendAnnotation(pending, on: socket) }
+            catch let error as SurfAceFleetError where error.code == "notes_link_pending" {
+                // Retry this exact original event; it is never a record rejection or source gap.
+                try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling)))
+                ceiling = min(30, ceiling * 2)
+            }
+        }
+        throw CancellationError()
+    }
+
+    private func sendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
+        async throws -> OutboundAnnotationCursor {
         guard socket === connection, let runtime, let binding,
               confirmed == runtime.outboundInventoryRevision else {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
