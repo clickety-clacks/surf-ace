@@ -9,7 +9,7 @@ runtime=${2:?expected private XDG_RUNTIME_DIR}
 socket=${3:?expected private Weston socket name}
 
 fail() { printf 'guard_failed=%s\n' "$1" >&2; exit 1; }
-[[ $(id -un) == mike ]] || fail wrong_user
+[[ -n ${SURF_ACE_QUALIFICATION_USER:-} && $(id -un) == "$SURF_ACE_QUALIFICATION_USER" ]] || fail wrong_user
 [[ -d $root && ! -L $root ]] || fail fixture_root_missing
 [[ $(stat -c %a "$root") == 700 ]] || fail fixture_root_permissions
 [[ -d $home && ! -L $home ]] || fail disposable_home_missing

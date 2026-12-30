@@ -87,10 +87,10 @@ test("macOS SRV target uses IPv4 transport records without waiting for missing A
   const calls: string[] = [];
   const addresses = await __test.resolveIpv4TransportAddresses("host-a.local", async (host) => {
     calls.push(host);
-    return ["192.168.50.216", "192.168.50.216", "100.92.53.87", "::1"];
+    return ["192.168.50.216", "192.168.50.216", "100.64.0.10", "::1"];
   });
   assert.deepEqual(calls, ["host-a.local"]);
-  assert.deepEqual(addresses, ["192.168.50.216", "100.92.53.87"]);
+  assert.deepEqual(addresses, ["192.168.50.216", "100.64.0.10"]);
   assert.deepEqual(await __test.resolveIpv4TransportAddresses("missing.local", async () => {
     throw new Error("DNS-SD address lookup unavailable");
   }), []);

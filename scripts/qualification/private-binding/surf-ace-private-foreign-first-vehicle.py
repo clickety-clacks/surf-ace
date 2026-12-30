@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Unrun private no-crash foreign-first binding qualification vehicle.
 
-Source review is required before any invocation. Invoke as user mike from an
-already-created network namespace with only lo, no default route, and no
-global address. This script creates only a fresh /tmp fixture home. It never
+Source review is required before any invocation. Invoke as the user named in
+SURF_ACE_QUALIFICATION_USER from an already-created network namespace with
+only lo, no default route, and no global address. This script creates only a fresh /tmp fixture home. It never
 uses an installed profile, serving registry, host service, or live LAN.
 """
 import hashlib
@@ -67,7 +67,8 @@ def command(argv, *, timeout=45, env=None, log=None):
 
 
 def safety(stage):
-    if pwd.getpwuid(os.getuid()).pw_name != "mike":
+    expected_user = os.environ.get("SURF_ACE_QUALIFICATION_USER")
+    if not expected_user or pwd.getpwuid(os.getuid()).pw_name != expected_user:
         fail(f"{stage}_wrong_user")
     links = command([IP, "-o", "link", "show"]).splitlines()
     names = {line.split(":", 2)[1].strip().split("@", 1)[0] for line in links}
