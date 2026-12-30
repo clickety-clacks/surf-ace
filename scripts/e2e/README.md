@@ -135,3 +135,10 @@ absence and unassigns. A further cadence with no eligible routes stays quiet.
 Accepted-responder retirement is a separate service contract and is not exercised
 here. Reply-ID conflicts retain the original saved payload and leave the pending queue;
 accept/responder conflicts, lost replies and malformed receipts retain retry intent.
+
+
+The same pending-route fixture pings every idle bridge transport before a later
+Send and verifies one wake to the captured destination. It also pings after the
+last routed request drains, preserving the blocked feed and quiet scan assertions.
+This covers the serviced idle connection lifecycle, without a live heartbeat
+service or a release acceptance claim.

@@ -156,6 +156,14 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
 
     async with serve(peer, "127.0.0.1", 0, max_size=None) as server:
         url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/ws"
+        async def heartbeat_idle():
+            # Ping every idle transport, including any unread command socket.
+            sockets = tuple(server.connections)
+            assert sockets, "bridge disconnected while Notes feed was idle"
+            for socket in sockets:
+                pong = await socket.ping()
+                await asyncio.wait_for(pong, 5)
+
         async def start(*args, home="reader", env=None):
             return await asyncio.create_subprocess_exec(
                 binary, "--state-root", str(root / home), "--service", url, "notes", *args,
@@ -314,6 +322,20 @@ else:
                     await asyncio.sleep(.15)
                     assert len(change_calls) == baseline and change_calls[-1]["after"] == "0"
                     assert scanned.empty() and (root / "calls").read_text() == ""
+                    await heartbeat_idle()
+                    # A later explicit Send still works after the idle heartbeat.
+                    requests[:] = [dict(request, requestId="idle-send", status="pending", unassigned=False)]
+                    changed.set()
+                    key = hashlib.sha256(b"bridge:NOTES:idle-send").hexdigest()
+                    marker = root / "bridge-quiet" / "notes" / (key + ".json")
+                    deadline = time.monotonic() + 5
+                    while not marker.exists():
+                        assert time.monotonic() < deadline, "Send after idle heartbeat was lost"
+                        await asyncio.sleep(.02)
+                    assert json.loads(marker.read_text())["result"] == "notified"
+                    calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+                    wakes = [c for c in calls if c[0] == "wake"]
+                    assert len(wakes) == 1 and wakes[0][wakes[0].index("--session") + 1] == DESTINATION
                     continue
                 # The independent feed reader can block before route processing finishes.
                 await asyncio.wait_for(bridge_idle.get(), 5)
@@ -356,6 +378,7 @@ else:
                     await asyncio.sleep(31)
                     assert len(reads) == before_reads
                     assert (root / "calls").read_text() == before_calls
+                    await heartbeat_idle()  # Drained routes leave a serviced feed.
                 else:
                     while not scanned.empty():
                         scanned.get_nowait()
