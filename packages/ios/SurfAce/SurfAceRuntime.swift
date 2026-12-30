@@ -4960,6 +4960,10 @@ final class SurfAceRuntime {
 
     private func restorePaneDrawing(surfaceId: String, pane: SurfAcePaneModel) {
         guard let bridge = pane.bridge else { return }
+        if let outbound = committedOutboundState?.outbound,
+           let ref = outbound.windows[surfaceId]?.panes[pane.paneLineageId] {
+            bridge.setAnnotationBackground(pane.annotationMode ? outbound.drawingDrafts?[ref]?.image : nil)
+        }
         let restored = pane.currentEntry.drawingData.isEmpty && !pane.activeStrokes.isEmpty
             ? bridge.restoreDrawingStrokes(pane.activeStrokes)
             : bridge.restoreDrawing(from: pane.currentEntry.drawingData, strokes: pane.activeStrokes)
@@ -7383,6 +7387,7 @@ extension SurfAceRuntime {
             try projectLocklessAuthorityState(adapter.committedRegistrationSnapshot())
             activateKeyboardPane(surfaceId: surfaceId, paneId: paneId)
             pane.fingerDrawEnabled = enabled && finger
+            restorePaneDrawing(surfaceId: surfaceId, pane: pane)
             pane.bridge?.setInteraction(annotationMode: enabled, fingerDrawEnabled: pane.fingerDrawEnabled)
             if let done {
                 pane.pendingFlushTask?.cancel()

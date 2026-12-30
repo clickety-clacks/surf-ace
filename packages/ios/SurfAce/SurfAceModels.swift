@@ -1078,6 +1078,7 @@ protocol SurfAcePaneBridging: AnyObject {
     func setInteraction(annotationMode: Bool, fingerDrawEnabled: Bool)
     func restoreDrawing(from drawingData: Data, strokes: [SurfAceStroke]) -> Bool
     func restoreDrawingStrokes(_ strokes: [SurfAceStroke]) -> Bool
+    func setAnnotationBackground(_ image: Data?)
     func captureDrawingData() -> Data
     func captureStrokes() -> [SurfAceStroke]
     func fetchSnapshot() async -> SurfAceSurfaceSnapshot?
@@ -1092,6 +1093,7 @@ protocol SurfAcePaneBridging: AnyObject {
 }
 
 extension SurfAcePaneBridging {
+    func setAnnotationBackground(_ image: Data?) {}
     func adoptBrowserEntry(_ entry: SurfAcePaneEntry) -> Bool { false }
     func retainBrowserResponses(for entryIDs: Set<String>) {}
     func observeBrowserPresentation(contentId: String) {}
