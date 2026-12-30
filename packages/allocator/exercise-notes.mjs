@@ -2,180 +2,190 @@
 // Local display queues and bridge wake delivery have separate client journeys.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
 
-export async function exerciseNotes({ service, display, agent, expect, db, restart, legacy }) {
-  // Mint while disconnected; these are write identities, never envelope IDs.
-  const revision = {
-    noteId: randomUUID(), revisionId: randomUUID(), parentRevisionId: null,
-    savedAt: Date.now(), text: 'Saved quietly before Send', views: [],
-  };
-  const requestId = randomUUID();
-  const writer = await display(service);
-  let reader = await agent(service, 'notes-reader');
-  const call = async (peer, type, fields, response) => expect(await peer.ask(type, fields), response);
-  const write = async (peer, type, fields) =>
-    (await call(peer, type, fields, 'notes.committed')).receipt;
-  const get = () => call(reader, 'notes.get', { noteId: revision.noteId }, 'notes.got');
-  const list = filter => call(reader, 'notes.list', { filter }, 'notes.listed');
-  const receipt = await write(writer.peer, 'notes.save', { revision });
-  const saved = await get();
-  assert.deepEqual(saved.revisions, [revision]);
-  assert.equal(saved.note.state, 'open');
-  assert.deepEqual(saved.requests, []);
-  assert(!(await list({ status: 'outstanding' })).requests.some(r => r.noteId === revision.noteId));
+export async function exerciseNotes({ service, display, agent, expect, restart, legacy }) {
+  // The fleet exercise deliberately interrupted the primary before this phase.
+  // Its original fixture client is closed; retain the durability assertion on
+  // a fresh connection scoped to the Notes phase and close it on every exit.
+  const db = new Client({ connectionString: process.env.DATABASE_URL });
+  await db.connect();
+  try {
+    // Mint while disconnected; these are write identities, never envelope IDs.
+    const revision = {
+      noteId: randomUUID(), revisionId: randomUUID(), parentRevisionId: null,
+      savedAt: Date.now(), text: 'Saved quietly before Send', views: [],
+    };
+    const requestId = randomUUID();
+    const writer = await display(service);
+    let reader = await agent(service, 'notes-reader');
+    const call = async (peer, type, fields, response) => expect(await peer.ask(type, fields), response);
+    const write = async (peer, type, fields) =>
+      (await call(peer, type, fields, 'notes.committed')).receipt;
+    const get = () => call(reader, 'notes.get', { noteId: revision.noteId }, 'notes.got');
+    const list = filter => call(reader, 'notes.list', { filter }, 'notes.listed');
+    const receipt = await write(writer.peer, 'notes.save', { revision });
+    const saved = await get();
+    assert.deepEqual(saved.revisions, [revision]);
+    assert.equal(saved.note.state, 'open');
+    assert.deepEqual(saved.requests, []);
+    assert(!(await list({ status: 'outstanding' })).requests.some(r => r.noteId === revision.noteId));
 
-  // Drop the session after commit, then retry the retained original on a new
-  // connection/envelope. A receipt must not manufacture another revision.
-  writer.peer.socket.terminate();
-  await writer.peer.closed;
-  const reconnected = await display(service, writer.welcome);
-  const retry = await write(reconnected.peer, 'notes.save', { revision });
-  assert.equal(retry.duplicate, true);
-  for (const key of ['operation', 'entityId', 'committedAt', 'sequence']) {
-    assert.deepEqual(retry[key], receipt[key]);
+    // Drop the session after commit, then retry the retained original on a new
+    // connection/envelope. A receipt must not manufacture another revision.
+    writer.peer.socket.terminate();
+    await writer.peer.closed;
+    const reconnected = await display(service, writer.welcome);
+    const retry = await write(reconnected.peer, 'notes.save', { revision });
+    assert.equal(retry.duplicate, true);
+    for (const key of ['operation', 'entityId', 'committedAt', 'sequence']) {
+      assert.deepEqual(retry[key], receipt[key]);
+    }
+    assert.equal((await get()).revisions.length, 1);
+    assert.equal(expect(await reconnected.peer.ask('notes.save', {
+      revision: { ...revision, text: 'Changed content under the same identity' },
+    }), 'error').code, 'notes_conflict');
+
+    const sent = { requestId, noteId: revision.noteId, revisionId: revision.revisionId, viewId: null };
+    const hintPeer = await agent(service, 'notes-wait-before-send');
+    const pendingHint = hintPeer.ask('notes.wait', { filter: { unassigned: true } });
+    // Barrier: the waiting call is registered before Send, with no quiet-save hint.
+    let hinted = false;
+    const durableHint = pendingHint.then(async hint => {
+      hinted = true;
+      assert.equal((await db.query('SELECT request_id FROM notes_requests WHERE request_id=$1', [requestId])).rowCount, 1);
+      return hint;
+    });
+    await call(hintPeer, 'list', {}, 'directory');
+    assert.equal(hinted, false);
+    await write(reconnected.peer, 'notes.send', sent);
+    const hint = expect(await durableHint, 'notes.available');
+    assert(hint.requests.some(r => r.requestId === requestId));
+
+    // A late consumer has missed every notification. Query and wait must still
+    // discover the durable request, without a feed read/ack or acceptance.
+    const late = await agent(service, 'notes-late-reader');
+    const available = await call(late, 'notes.wait', { filter: { unassigned: true } }, 'notes.available');
+    const request = available.requests.find(r => r.requestId === requestId);
+    assert(request);
+    assert.equal(request.unassigned, true);
+    assert.equal(request.conversationRef, null);
+    assert.equal(request.status, 'pending');
+    assert.equal(request.revisionId, revision.revisionId);
+    const sendRetry = await write(reconnected.peer, 'notes.send', sent);
+    assert.equal(sendRetry.duplicate, true);
+    assert.equal((await get()).requests.filter(r => r.requestId === requestId).length, 1);
+    const feed = await call(reader, 'notes.changes', { after: '0' }, 'notes.changed');
+    assert.equal((await get()).requests[0].status, 'pending');
+
+    // A later save cannot replace the view of the revision that was sent.
+    const edited = { ...revision, revisionId: randomUUID(), parentRevisionId: revision.revisionId,
+      savedAt: Date.now(), text: 'Later edit, not the sent text' };
+    // A new revision for an existing note must name its saved parent. Rejection
+    // leaves the original intact; the identical operation can then use its parent.
+    assert.equal(expect(await reconnected.peer.ask('notes.save', {
+      revision: { ...edited, parentRevisionId: null },
+    }), 'error').code, 'notes_parent_required');
+    assert.deepEqual((await get()).revisions, [revision]);
+    const editReceipt = await write(reconnected.peer, 'notes.save', { revision: edited });
+    const editRetry = await write(reconnected.peer, 'notes.save', { revision: edited });
+    assert.equal(editRetry.duplicate, true);
+    for (const key of ['operation', 'entityId', 'committedAt', 'sequence']) {
+      assert.deepEqual(editRetry[key], editReceipt[key]);
+    }
+    assert.equal((await get()).revisions.filter(r => r.revisionId === edited.revisionId).length, 1);
+    const exact = await call(reader, 'notes.get', {
+      noteId: revision.noteId, revisionId: revision.revisionId,
+    }, 'notes.got');
+    assert.deepEqual(exact.revisions, [revision]);
+
+    // A second change coalesces the prior note summary with no reader ACK.
+    const anotherEdit = { ...edited, revisionId: randomUUID(), parentRevisionId: edited.revisionId };
+    await write(reconnected.peer, 'notes.save', { revision: anotherEdit });
+    const gap = await call(reader, 'notes.changes', { after: feed.sequence }, 'notes.changed');
+    assert.equal(gap.reset, true);
+    assert(gap.notes.some(n => n.noteId === revision.noteId));
+    assert((await list({ status: 'outstanding' })).requests.some(r => r.requestId === requestId));
+
+    const candidates = ['notes-responder-a', 'notes-responder-b'];
+    const claims = await Promise.all(candidates.map(responderId => reader.ask('notes.accept', { requestId, responderId })));
+    assert.equal(claims.filter(r => r.type === 'notes.committed').length, 1);
+    assert.equal(claims.filter(r => r.type === 'error').length, 1);
+    const winner = candidates[claims.findIndex(r => r.type === 'notes.committed')];
+    assert.equal((await write(reader, 'notes.accept', { requestId, responderId: winner })).duplicate, true);
+    const reply = { replyId: randomUUID(), requestId, responderId: winner, text: 'Answer to the original revision' };
+    await write(reader, 'notes.reply', reply);
+    assert.equal((await write(reader, 'notes.reply', reply)).duplicate, true);
+    const answered = await get();
+    assert.equal(answered.replies.length, 1);
+    assert.equal(answered.replies[0].revisionId, revision.revisionId);
+    assert.equal(answered.replies[0].responderId, winner);
+    assert.equal(answered.requests[0].status, 'answered');
+    assert.equal(answered.note.state, 'open');
+    assert.equal(answered.note.latestRevisionId, anotherEdit.revisionId);
+    assert(!(await list({ status: 'outstanding' })).requests.some(r => r.requestId === requestId));
+    // Captured context and both assets survive independently of live pane state.
+    const clean = legacy.png;
+    const marked = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64');
+    const asset = bytes => ({ sha256: createHash('sha256').update(bytes).digest('hex'),
+      byteLength: String(bytes.length), mediaType: 'image/png' });
+    const captured = {
+      ...revision, noteId: randomUUID(), revisionId: randomUUID(),
+      views: [{ viewId: randomUUID(), formatVersion: 1, coordinateSpace: 'viewport-points',
+        viewport: { x: 0, y: 0, width: 12, height: 8, scale: 2, scrollOffset: { x: 0, y: 3 } },
+        presentationRevision: 7, cleanImage: asset(clean), markedPreview: asset(marked), strokes: [],
+        origin: { installationId: reconnected.welcome.installationId, paneId: 'original-pane', entryId: 'original-entry' },
+        context: { url: 'https://example.org/original', selection: 'captured selection', page: 3 },
+        conversationRef: 'conversation-original' }],
+    };
+    assert.equal(expect(await reconnected.peer.ask('notes.save', { revision: captured }), 'error').code, 'notes_asset_missing');
+    expect(await reader.ask('notes.get', { noteId: captured.noteId }), 'error');
+    await write(reconnected.peer, 'notes.save', { revision: captured,
+      uploads: [clean, marked].map(bytes => ({ ...reconnected.peer.offer(bytes), mediaType: 'image/png' })) });
+    const routedId = randomUUID();
+    await write(reconnected.peer, 'notes.send', { requestId: routedId, noteId: captured.noteId,
+      revisionId: captured.revisionId, viewId: captured.views[0].viewId });
+    const routed = (await list({ conversationRef: 'conversation-original' })).requests.find(r => r.requestId === routedId);
+    assert.equal(routed.conversationRef, 'conversation-original');
+    assert.equal(routed.unassigned, false);
+    await write(reader, 'notes.unassign', { requestId: routedId });
+    const retired = (await list({ unassigned: true, status: 'outstanding' })).requests.find(r => r.requestId === routedId);
+    assert.equal(retired.conversationRef, 'conversation-original');
+    assert.equal(retired.unassigned, true);
+
+    // Restart the actual service before reading the immutable records and assets.
+    service = await restart();
+    reader = await agent(service, 'notes-after-restart');
+    const recovered = await call(reader, 'notes.get', { noteId: captured.noteId }, 'notes.got');
+    assert.deepEqual(recovered.revisions, [captured]);
+    for (const bytes of [clean, marked]) {
+      const download = await call(reader, 'notes.asset.get', { asset: asset(bytes) }, 'notes.asset');
+      assert.deepEqual(await reader.take(download.asset), bytes);
+    }
+    const pendingAfterRestart = await call(reader, 'notes.wait', { filter: { status: 'outstanding', unassigned: true } }, 'notes.available');
+    assert(pendingAfterRestart.requests.some(r => r.requestId === routedId));
+    const afterRestart = await get();
+    assert.equal(afterRestart.replies[0].revisionId, revision.revisionId);
+    const restartedWriter = await display(service, reconnected.welcome);
+    assert.equal((await write(restartedWriter.peer, 'notes.save', { revision })).duplicate, true);
+
+    // Old journal work must be independently readable without changing the
+    // existing journal retention/ACK journey. Preserve its identity and bytes.
+    const old = await call(reader, 'notes.get', { noteId: legacy.noteId }, 'notes.got');
+    const original = old.revisions[0].legacy;
+    assert.equal(original.record.sourceEventId, legacy.frame.sourceEventId);
+    assert.equal(original.record.sourceEpoch, legacy.frame.sourceEpoch);
+    assert.equal(original.record.entryId, legacy.frame.entryId);
+    assert.deepEqual(original.record.frame.strokes, legacy.frame.frame.strokes);
+    const oldAsset = await call(reader, 'notes.asset.get', { asset: original.cleanImage }, 'notes.asset');
+    assert.deepEqual(await reader.take(oldAsset.asset), legacy.png);
+    assert.equal((await db.query('SELECT revision_id FROM notes_revisions WHERE note_id=$1', [legacy.noteId])).rowCount, 1);
+
+    console.log(JSON.stringify({ type: 'notesStoreJourneyVerified', retry: true, exclusiveResponder: true,
+      sentRevisionPreserved: true, missedNotificationRecovered: true }));
+  } finally {
+    await db.end();
   }
-  assert.equal((await get()).revisions.length, 1);
-  assert.equal(expect(await reconnected.peer.ask('notes.save', {
-    revision: { ...revision, text: 'Changed content under the same identity' },
-  }), 'error').code, 'notes_conflict');
-
-  const sent = { requestId, noteId: revision.noteId, revisionId: revision.revisionId, viewId: null };
-  const hintPeer = await agent(service, 'notes-wait-before-send');
-  const pendingHint = hintPeer.ask('notes.wait', { filter: { unassigned: true } });
-  // Barrier: the waiting call is registered before Send, with no quiet-save hint.
-  let hinted = false;
-  const durableHint = pendingHint.then(async hint => {
-    hinted = true;
-    assert.equal((await db.query('SELECT request_id FROM notes_requests WHERE request_id=$1', [requestId])).rowCount, 1);
-    return hint;
-  });
-  await call(hintPeer, 'list', {}, 'directory');
-  assert.equal(hinted, false);
-  await write(reconnected.peer, 'notes.send', sent);
-  const hint = expect(await durableHint, 'notes.available');
-  assert(hint.requests.some(r => r.requestId === requestId));
-
-  // A late consumer has missed every notification. Query and wait must still
-  // discover the durable request, without a feed read/ack or acceptance.
-  const late = await agent(service, 'notes-late-reader');
-  const available = await call(late, 'notes.wait', { filter: { unassigned: true } }, 'notes.available');
-  const request = available.requests.find(r => r.requestId === requestId);
-  assert(request);
-  assert.equal(request.unassigned, true);
-  assert.equal(request.conversationRef, null);
-  assert.equal(request.status, 'pending');
-  assert.equal(request.revisionId, revision.revisionId);
-  const sendRetry = await write(reconnected.peer, 'notes.send', sent);
-  assert.equal(sendRetry.duplicate, true);
-  assert.equal((await get()).requests.filter(r => r.requestId === requestId).length, 1);
-  const feed = await call(reader, 'notes.changes', { after: '0' }, 'notes.changed');
-  assert.equal((await get()).requests[0].status, 'pending');
-
-  // A later save cannot replace the view of the revision that was sent.
-  const edited = { ...revision, revisionId: randomUUID(), parentRevisionId: revision.revisionId,
-    savedAt: Date.now(), text: 'Later edit, not the sent text' };
-  // A new revision for an existing note must name its saved parent. Rejection
-  // leaves the original intact; the identical operation can then use its parent.
-  assert.equal(expect(await reconnected.peer.ask('notes.save', {
-    revision: { ...edited, parentRevisionId: null },
-  }), 'error').code, 'notes_parent_required');
-  assert.deepEqual((await get()).revisions, [revision]);
-  const editReceipt = await write(reconnected.peer, 'notes.save', { revision: edited });
-  const editRetry = await write(reconnected.peer, 'notes.save', { revision: edited });
-  assert.equal(editRetry.duplicate, true);
-  for (const key of ['operation', 'entityId', 'committedAt', 'sequence']) {
-    assert.deepEqual(editRetry[key], editReceipt[key]);
-  }
-  assert.equal((await get()).revisions.filter(r => r.revisionId === edited.revisionId).length, 1);
-  const exact = await call(reader, 'notes.get', {
-    noteId: revision.noteId, revisionId: revision.revisionId,
-  }, 'notes.got');
-  assert.deepEqual(exact.revisions, [revision]);
-
-  // A second change coalesces the prior note summary with no reader ACK.
-  const anotherEdit = { ...edited, revisionId: randomUUID(), parentRevisionId: edited.revisionId };
-  await write(reconnected.peer, 'notes.save', { revision: anotherEdit });
-  const gap = await call(reader, 'notes.changes', { after: feed.sequence }, 'notes.changed');
-  assert.equal(gap.reset, true);
-  assert(gap.notes.some(n => n.noteId === revision.noteId));
-  assert((await list({ status: 'outstanding' })).requests.some(r => r.requestId === requestId));
-
-  const candidates = ['notes-responder-a', 'notes-responder-b'];
-  const claims = await Promise.all(candidates.map(responderId => reader.ask('notes.accept', { requestId, responderId })));
-  assert.equal(claims.filter(r => r.type === 'notes.committed').length, 1);
-  assert.equal(claims.filter(r => r.type === 'error').length, 1);
-  const winner = candidates[claims.findIndex(r => r.type === 'notes.committed')];
-  assert.equal((await write(reader, 'notes.accept', { requestId, responderId: winner })).duplicate, true);
-  const reply = { replyId: randomUUID(), requestId, responderId: winner, text: 'Answer to the original revision' };
-  await write(reader, 'notes.reply', reply);
-  assert.equal((await write(reader, 'notes.reply', reply)).duplicate, true);
-  const answered = await get();
-  assert.equal(answered.replies.length, 1);
-  assert.equal(answered.replies[0].revisionId, revision.revisionId);
-  assert.equal(answered.replies[0].responderId, winner);
-  assert.equal(answered.requests[0].status, 'answered');
-  assert.equal(answered.note.state, 'open');
-  assert.equal(answered.note.latestRevisionId, anotherEdit.revisionId);
-  assert(!(await list({ status: 'outstanding' })).requests.some(r => r.requestId === requestId));
-  // Captured context and both assets survive independently of live pane state.
-  const clean = legacy.png;
-  const marked = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64');
-  const asset = bytes => ({ sha256: createHash('sha256').update(bytes).digest('hex'),
-    byteLength: String(bytes.length), mediaType: 'image/png' });
-  const captured = {
-    ...revision, noteId: randomUUID(), revisionId: randomUUID(),
-    views: [{ viewId: randomUUID(), formatVersion: 1, coordinateSpace: 'viewport-points',
-      viewport: { x: 0, y: 0, width: 12, height: 8, scale: 2, scrollOffset: { x: 0, y: 3 } },
-      presentationRevision: 7, cleanImage: asset(clean), markedPreview: asset(marked), strokes: [],
-      origin: { installationId: reconnected.welcome.installationId, paneId: 'original-pane', entryId: 'original-entry' },
-      context: { url: 'https://example.org/original', selection: 'captured selection', page: 3 },
-      conversationRef: 'conversation-original' }],
-  };
-  assert.equal(expect(await reconnected.peer.ask('notes.save', { revision: captured }), 'error').code, 'notes_asset_missing');
-  expect(await reader.ask('notes.get', { noteId: captured.noteId }), 'error');
-  await write(reconnected.peer, 'notes.save', { revision: captured,
-    uploads: [clean, marked].map(bytes => ({ ...reconnected.peer.offer(bytes), mediaType: 'image/png' })) });
-  const routedId = randomUUID();
-  await write(reconnected.peer, 'notes.send', { requestId: routedId, noteId: captured.noteId,
-    revisionId: captured.revisionId, viewId: captured.views[0].viewId });
-  const routed = (await list({ conversationRef: 'conversation-original' })).requests.find(r => r.requestId === routedId);
-  assert.equal(routed.conversationRef, 'conversation-original');
-  assert.equal(routed.unassigned, false);
-  await write(reader, 'notes.unassign', { requestId: routedId });
-  const retired = (await list({ unassigned: true, status: 'outstanding' })).requests.find(r => r.requestId === routedId);
-  assert.equal(retired.conversationRef, 'conversation-original');
-  assert.equal(retired.unassigned, true);
-
-  // Restart the actual service before reading the immutable records and assets.
-  service = await restart();
-  reader = await agent(service, 'notes-after-restart');
-  const recovered = await call(reader, 'notes.get', { noteId: captured.noteId }, 'notes.got');
-  assert.deepEqual(recovered.revisions, [captured]);
-  for (const bytes of [clean, marked]) {
-    const download = await call(reader, 'notes.asset.get', { asset: asset(bytes) }, 'notes.asset');
-    assert.deepEqual(await reader.take(download.asset), bytes);
-  }
-  const pendingAfterRestart = await call(reader, 'notes.wait', { filter: { status: 'outstanding', unassigned: true } }, 'notes.available');
-  assert(pendingAfterRestart.requests.some(r => r.requestId === routedId));
-  const afterRestart = await get();
-  assert.equal(afterRestart.replies[0].revisionId, revision.revisionId);
-  const restartedWriter = await display(service, reconnected.welcome);
-  assert.equal((await write(restartedWriter.peer, 'notes.save', { revision })).duplicate, true);
-
-  // Old journal work must be independently readable without changing the
-  // existing journal retention/ACK journey. Preserve its identity and bytes.
-  const old = await call(reader, 'notes.get', { noteId: legacy.noteId }, 'notes.got');
-  const original = old.revisions[0].legacy;
-  assert.equal(original.record.sourceEventId, legacy.frame.sourceEventId);
-  assert.equal(original.record.sourceEpoch, legacy.frame.sourceEpoch);
-  assert.equal(original.record.entryId, legacy.frame.entryId);
-  assert.deepEqual(original.record.frame.strokes, legacy.frame.frame.strokes);
-  const oldAsset = await call(reader, 'notes.asset.get', { asset: original.cleanImage }, 'notes.asset');
-  assert.deepEqual(await reader.take(oldAsset.asset), legacy.png);
-  assert.equal((await db.query('SELECT revision_id FROM notes_revisions WHERE note_id=$1', [legacy.noteId])).rowCount, 1);
-
-  console.log(JSON.stringify({ type: 'notesStoreJourneyVerified', retry: true, exclusiveResponder: true,
-    sentRevisionPreserved: true, missedNotificationRecovered: true }));
 }
 
 // A legacy journal append must itself wake independent Notes feed readers.
