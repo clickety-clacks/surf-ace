@@ -732,14 +732,17 @@ productExercise: try {
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
       // Read the portable record through the shipped CLI, not just the local outbox.
-      const portable = records.find(({ record }) => record.kind === "frame_commit").record.frame;
-      function assertPortable(frame, presentationRevision) {
+      const portableEvent = records.find(({ record }) => record.kind === "frame_commit");
+      const portable = portableEvent.record.frame;
+      async function assertPortable(event, presentationRevision) {
+        const frame = event.record.frame;
         assert.equal(frame.formatVersion, 1, "Readers can identify the drawing format");
         assert.equal(frame.coordinateSpace, "viewport-points");
         assert.equal(frame.conversationRef, conversationRef, "The drawing identifies the content's conversation");
         assert.equal(frame.presentationRevision, presentationRevision,
           "The drawing identifies the captured presentation");
-        const clean = pixelEvidence.decodePng(Buffer.from(frame.image, "base64"));
+        assert.equal(typeof event.imagePath, "string", "The CLI supplies the downloaded clean image path");
+        const clean = pixelEvidence.decodePng(await readFile(event.imagePath));
         const marked = pixelEvidence.decodePng(Buffer.from(frame.markedPreview, "base64"));
         assert.deepEqual([marked.width, marked.height], [clean.width, clean.height]);
         assert.equal(clean.width, Math.round(frame.viewport.width * frame.viewport.scale));
@@ -751,7 +754,7 @@ productExercise: try {
         assert.equal(marked.rgb(x, y), "f2654c", "Declared scale places the orange mark on the preview");
         assert.notEqual(clean.rgb(x, y), "f2654c", "The clean image has no drawing ink");
       }
-      assertPortable(portable, frozenCapture.presentationRevision);
+      await assertPortable(portableEvent, frozenCapture.presentationRevision);
       await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
       await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
       console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit. The fleet acknowledged both IDs in order and the public reader observed them.");
@@ -773,7 +776,7 @@ productExercise: try {
         record.frame.frameId !== portable.frameId), Boolean);
       assert.equal(next.record.frame.strokes.length, 1, "A fresh drawing excludes the previous drawing's ink");
       assert.notEqual(next.record.frame.strokes[0].strokeId, portable.strokes[0].strokeId);
-      assertPortable(next.record.frame, freshCapture.presentationRevision);
+      await assertPortable(next, freshCapture.presentationRevision);
       assert.equal(journal.filter(({ type }) => type === "annotation.record").length, recordsBeforeEmpty + 2,
         "Only the new stroke delta and nonempty frame follow empty Done");
       assert.deepEqual(journal.find(({ record }) => record?.kind === "frame_commit" &&
