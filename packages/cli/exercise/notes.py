@@ -9,6 +9,7 @@ from pathlib import Path
 
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
+from notes_retirement import exercise_retirement
 
 async def until_closed(socket, event):
     """A disconnected consumer cannot keep a scripted long poll alive."""
@@ -66,11 +67,12 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
     bridge_idle = asyncio.Queue()
     unassigned = asyncio.Queue()
     drop_reply = True
+    drop_accept = True
     rejection = None
     change_calls = []
 
     async def peer(socket):
-        nonlocal drop_reply
+        nonlocal drop_reply, drop_accept
         try:
             async for raw in socket:
                 m = json.loads(raw)
@@ -127,7 +129,7 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                             await reply("error", code=rejection, message="Scripted rejection")
                         continue
                     operation = kind.split(".")[1]
-                    entity = m.get("replyId", m["requestId"])
+                    entity = m.get("replyId", m.get("acceptanceId", m["requestId"]))
                     identity = (operation, entity)
                     original = {k: v for k, v in m.items() if k not in {"id", "v"}}
                     if identity in receipts:
@@ -135,14 +137,21 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                     else:
                         receipts[identity] = original
                         if operation == "accept":
-                            request["status"] = "accepted"
+                            request.update(status="accepted", acceptanceId=m["acceptanceId"],
+                                           responderId=m["responderId"],
+                                           acceptingConversationRef=m.get("acceptingConversationRef"))
                         elif operation == "reply":
                             assert request["status"] == "accepted"
+                            assert m["acceptanceId"] == request["acceptanceId"]
                             request["status"] = "answered"
                             replies.append(dict(original, revisionId="sent"))
                         else:
                             requests[0]["unassigned"] = True
                             await unassigned.put(entity)
+                    if operation == "accept" and drop_accept:
+                        drop_accept = False
+                        await socket.close()
+                        return
                     if operation == "reply" and drop_reply:
                         drop_reply = False
                         await socket.close()
@@ -205,15 +214,32 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         for field in ("cleanImagePath", "markedPreviewPath"):
             assert Path(view[field]).read_bytes() == png
         assert writes == []  # Reading and waking never accept.
-        await call("accept", "request", "--responder-id", "example-responder")
+        accepted = await call("accept", "request", "--responder-id", "example-responder",
+                              "--accepting-conversation-ref", "agent:accepting-example", code=1)
+        assert accepted["state"] == "unknown"
+        accept_message = copy.deepcopy(writes[-1])
+        claim = accept_message["acceptanceId"]
+        assert claim and accept_message["acceptingConversationRef"] != DESTINATION
+        # The persisted claim and explicit accepting reference survive a lost receipt.
+        await call("retry", accepted["operationId"])
+        assert {k: v for k, v in writes[-1].items() if k != "id"} == {
+            k: v for k, v in accept_message.items() if k != "id"}
+        await call("accept", "request", "--responder-id", "example-responder",
+                         "--accepting-conversation-ref", "agent:accepting-example")
+        assert writes[-1]["acceptanceId"] != claim
+        claim = writes[-1]["acceptanceId"]
         assert request["status"] == "accepted" and replies == []
         lost = await call("reply", "request", "original answer", "--responder-id", "example-responder", code=1)
         assert lost["state"] == "unknown"
         pending = await call("pending")
         assert any(o["operationId"] == lost["operationId"] for o in pending["operations"])
+        # A replacement current claim cannot rewrite the saved uncertain reply.
+        request["acceptanceId"] = "replacement-after-lost-reply"
         await call("retry", lost["operationId"])
+        request["acceptanceId"] = claim
         reply_writes = [m for m in writes if m["type"] == "notes.reply"]
         assert len(reply_writes) == 2 and len(replies) == 1
+        assert all(m["acceptanceId"] == claim for m in reply_writes)
         assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
         assert (await call("get", "note"))["note"]["state"] == "open"
 
@@ -236,11 +262,12 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         for command, code in ((("accept", "request"), "notes_conflict"),
                               (("reply", "request", "waiting for acceptance"), "notes_not_accepted"),
                               (("reply", "request", "wrong responder"), "notes_not_accepted"),
-                              (("reply", "request", "uncertain receipt"), "bad_receipt")):
+                              (("reply", "request", "uncertain receipt", "--acceptance-id", "explicit-claim"), "bad_receipt")):
             rejection = code
             failed = await call(*command, code=1)
             if code == "bad_receipt":
                 assert failed["state"] == "unknown" and failed["code"] == "protocol_error"
+                assert writes[-1]["acceptanceId"] == "explicit-claim"
             operation = saved_operation(failed["operationId"])["operation"]
             assert operation in (await call("pending"))["operations"]
             await call("retry", failed["operationId"], code=1)
@@ -280,7 +307,9 @@ root = pathlib.Path(os.environ["NOTES_FAKE_ROOT"])
 args = sys.argv[1:]
 with (root / "calls").open("a") as f: f.write(json.dumps(args) + "\\n")
 mode = (root / "mode").read_text()
-if args[0] == "list":
+if args == ["identity", "current"]:
+    print(json.dumps({"sessionKey": "agent:read-principal"}))
+elif args[0] == "list":
     if mode == "lookup-failed":
         (root / "lookup-failed").touch(); sys.exit(1)
     print(json.dumps({"sessions": [] if mode == "absent" else [{"sessionKey": "agent:notes-example", "state": "active"}]}))
@@ -369,7 +398,8 @@ else:
                         assert time.monotonic() < deadline
                         await asyncio.sleep(.02)
                     assert json.loads(marker.read_text()) == {
-                        "requestId": "notify", "destination": DESTINATION, "result": "unassigned"}
+                        "requestId": "notify", "destination": DESTINATION, "result": "unassigned",
+                        "authority": "agent:read-principal"}
                     assert len(change_calls) == baseline_changes and not changed.is_set()
                     await asyncio.sleep(.2)
                     before_reads = len(reads)
@@ -399,4 +429,5 @@ else:
                 assert not any(m["type"] in {"notes.accept", "notes.reply"} and m["requestId"] == mode for m in writes)
             finally:
                 await stop(child)
+    await exercise_retirement(binary, root / "retirement", send)
     print("CLI Notes consumption and fake bridge coverage passed")

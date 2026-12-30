@@ -132,8 +132,15 @@ notified pending request becoming unassigned without a Notes mutation or a
 second wake. After the production 30-second cadence, a failed authoritative
 lookup preserves the notified disposition; the next successful lookup observes
 absence and unassigns. A further cadence with no eligible routes stays quiet.
-Accepted-responder retirement is a separate service contract and is not exercised
-here. Reply-ID conflicts retain the original saved payload and leave the pending queue;
+Accepted-responder retirement is exercised by the same Notes journey through
+`notes_retirement.py`: exact accepting identity (separate from capture and responder),
+same-authority prior visibility followed by a quiet-feed retirement, durable
+compare tuple and retirement ID through an uncertain receipt and explicit retry,
+and an applied-false replacement race. Unknown references, never-seen owners,
+changed/unknown read principals, failed lookups, active owners and answered work
+preserve ownership. Accepted work never issues a Tightbeam wake.
+The accept fixture uses the service's explicit-claim receipt entity (acceptance ID),
+checks fresh claims and same-claim retry, and pins uncertain replies to that claim. Reply-ID conflicts retain the original saved payload and leave the pending queue;
 accept/responder conflicts, lost replies and malformed receipts retain retry intent.
 
 
