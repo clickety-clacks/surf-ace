@@ -153,9 +153,13 @@ same `--responder-id ID` to both. Each accept mints a fresh permanent
 `acceptanceId` for that ownership claim; `--acceptance-id ID` can supply one.
 For recoverable Tightbeam ownership, pass `--accepting-conversation-ref REFERENCE`
 on accept using your exact accepting session, independently of the captured
-route. The bridge never infers it from the responder UUID. Reply looks up the
-current acceptance ID and retains it in the saved write; `--acceptance-id ID`
-can select it explicitly. Retry keeps the original claim and reply identity.
+route. The bridge never infers it from the responder UUID. Default reply uses
+only a current claim with a confirmed saved accept receipt for this exact
+state root, fleet, request and responder. A foreign replacement claim is never
+adopted from the store. If no own confirmed claim exists, reply returns
+`notes_not_accepted` before sending; reconcile an uncertain saved accept first.
+`--acceptance-id ID` deliberately selects a claim for cross-root use. A current
+legacy ID-less owner may omit it when the responder matches. Retry keeps the original claim and reply identity.
 A stale accept retry returns its original receipt and does not reacquire work.
 Concurrent waiters can see the same request;
 only one responder can accept it. Wait reconnects and queries outstanding

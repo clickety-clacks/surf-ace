@@ -60,8 +60,11 @@ and download the verified clean asset to `revision.legacy.cleanImagePath`,
 including older records with no ordinary view or marked preview. Request reads
 retain `viewId: null` and exact legacy revision attribution. Each acceptance mints a fresh permanent claim ID. Pass an exact
 `--accepting-conversation-ref` to permit retirement recovery; it can differ from
-the captured route. Replies bind the current acceptance ID and retries keep the
-original claim. Use the shipped guide and `help notes` for complete syntax.
+the captured route. Default reply requires a confirmed own accept receipt for
+the current claim in this state root; it never adopts a foreign replacement
+from the service. Missing own acceptance returns notes_not_accepted before
+sending. Use --acceptance-id deliberately for cross-root use; a matching legacy
+ID-less owner remains compatible. Retries keep the original claim. Use the shipped guide and `help notes` for complete syntax.
 
 `notes bridge --tightbeam enabled` explicitly opts into the optional Tightbeam
 consumer. It uses only supported `tightbeam list` and `tightbeam wake --key`

@@ -270,6 +270,59 @@ fn download_asset(state: &State, connection: &mut Connection, asset: Value) -> R
     Ok(json!(path))
 }
 
+fn own_reply_claim(
+    state: &State,
+    connection: &mut Connection,
+    request: &str,
+    responder: &str,
+) -> Result<Option<String>> {
+    let denied = || {
+        failure("notes_not_accepted", "No confirmed acceptance for this request and responder in this state root. Reconcile your saved accept, accept the work, or deliberately supply --acceptance-id.")
+    };
+    let listed = expect_type(
+        connection.exchange(json!({"type":"notes.list"}))?,
+        "notes.listed",
+    )?;
+    let current = listed["requests"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["requestId"] == request))
+        .ok_or_else(denied)?;
+    let Some(claim) = current["acceptanceId"].as_str() else {
+        // Compatibility for a current legacy ID-less owner; never adopt an explicit foreign claim.
+        return if current["responderId"] == responder
+            && matches!(current["status"].as_str(), Some("accepted" | "answered"))
+        {
+            Ok(None)
+        } else {
+            Err(denied())
+        };
+    };
+    for entry in std::fs::read_dir(state.notes_path("").parent().unwrap()).map_err(local)? {
+        let path = entry.map_err(local)?.path();
+        if !path.extension().is_some_and(|ext| ext == "json") {
+            continue;
+        }
+        let saved: Value = state::read_optional(&path)
+            .map_err(local)?
+            .unwrap_or(Value::Null);
+        let operation = &saved["operation"];
+        let message = &operation["message"];
+        let result = &saved["result"];
+        if operation["fleetId"] == connection.fleet.id
+            && message["type"] == "notes.accept"
+            && message["requestId"] == request
+            && message["responderId"] == responder
+            && message["acceptanceId"] == claim
+            && result["type"] == "notes.committed"
+            && result["receipt"]["operation"] == "accept"
+            && result["receipt"]["entityId"] == claim
+        {
+            return Ok(Some(claim.to_owned()));
+        }
+    }
+    Err(denied())
+}
+
 pub fn pending(state: &State) -> Result<Value> {
     let fleet = state.fleet().map_err(local)?;
     let mut operations = vec![];
@@ -355,15 +408,7 @@ pub fn run(
                 let acceptance = if let Some(id) = input.flags.get("--acceptance-id") {
                     Some(id.clone())
                 } else {
-                    let listed = expect_type(
-                        connection.exchange(json!({"type":"notes.list"}))?,
-                        "notes.listed",
-                    )?;
-                    listed["requests"]
-                        .as_array()
-                        .and_then(|rows| rows.iter().find(|row| row["requestId"] == arg()))
-                        .and_then(|row| row["acceptanceId"].as_str())
-                        .map(str::to_owned)
+                    own_reply_claim(state, &mut connection, arg(), responder)?
                 };
                 if let Some(id) = acceptance {
                     message["acceptanceId"] = json!(id);
@@ -600,6 +645,16 @@ fn bridge(
         };
         changed?;
         let round = (|| -> Result<bool> {
+            if state
+                .fleet()
+                .map_err(local)?
+                .is_none_or(|selected| selected.id != fleet)
+            {
+                return Err(failure(
+                    "fleet_mismatch",
+                    "Select the original fleet to resume Notes",
+                ));
+            }
             // Command sockets exist only while their replies are being consumed.
             let mut connection = wire::locate(hint, controller, Some(&fleet), &[&service_url])?;
             let listed = expect_type(
