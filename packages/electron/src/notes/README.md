@@ -27,3 +27,18 @@ Captured selection, scroll, provenance and available page context belong to
 that original revision. Replies are displayed separately from transport status.
 Raw local migration input is archived durably before conversion or legacy
 queue removal, so a failed preview conversion can be retried after relaunch.
+
+New captures persist an exact Notes save payload with its optional original
+journal source association before attempting the wire write. A Notes-capable
+journal append waits for that revision's receipt and carries `notesRevision`
+outside the unchanged canonical record. After an older peer's receipt, retained
+original journal captures can be replayed with that explicit link. Previously
+queued saves without the association remain byte-identical on retry.
+
+Legacy migration first waits for the original journal receipt, then retrieves
+the store revision. Saved records with no pending event use the original tuple
+or `legacyFrameId` candidate lookup and compare clean-image hash, geometry, ink
+and context. Missing originals import through `NotesRevision.legacy`, retaining
+unknown historical metadata as unknown. Historical captures are never rendered
+or relabeled during migration. Each failed record remains retryable without
+preventing unrelated notes from saving or sending.

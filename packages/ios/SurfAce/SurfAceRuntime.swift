@@ -7515,34 +7515,51 @@ extension SurfAceRuntime {
                         if let fleetId = original.fleetId, fleetId != session.fleetId { continue }
                         activeRevision = original.revisionId
                         do {
-                        try await adapter.outboundEdit { state in
-                            guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == original.revisionId }) else { return }
-                            state.outbound?.localNotes?[index].fleetId = deliveryFleetId
-                        }
-                        func update(_ mutation: @escaping @Sendable (inout SurfAceLocalNote) -> Void) async throws {
                             try await adapter.outboundEdit { state in
-                                guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == original.revisionId }),
-                                      var note = state.outbound?.localNotes?[index] else { return }
-                                mutation(&note)
-                                state.outbound?.localNotes?[index] = note
+                                guard let index = state.outbound?.localNotes?.firstIndex(where: { original.localId != nil ? $0.localId == original.localId : $0.revisionId == original.revisionId }) else { return }
+                                state.outbound?.localNotes?[index].fleetId = deliveryFleetId
                             }
-                        }
-                        if original.saveReceipt == nil {
-                            let receipt = try await session.exchange("notes.save", original)
-                            try await update { $0.saveReceipt = receipt; $0.failure = nil }
-                        }
-                        if original.requestId != nil, original.sendReceipt == nil {
-                            let receipt = try await session.exchange("notes.send", original)
-                            try await update { $0.sendReceipt = receipt; $0.failure = nil }
-                        }
-                        let history = try await session.exchange("notes.get", original)
-                        try await update { $0.history = history; $0.failure = nil }
-                        projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+                            func update(_ mutation: @escaping @Sendable (inout SurfAceLocalNote) -> Void) async throws {
+                                try await adapter.outboundEdit { state in
+                                    guard let index = state.outbound?.localNotes?.firstIndex(where: { original.localId != nil ? $0.localId == original.localId : $0.revisionId == original.revisionId }),
+                                          var note = state.outbound?.localNotes?[index] else { return }
+                                    mutation(&note)
+                                    state.outbound?.localNotes?[index] = note
+                                }
+                            }
+                            var record = original
+                            if (record.migration != nil || record.legacyReference != nil), record.remoteVerified != true {
+                                let recovery = try await session.exchange("notes.recover", record)
+                                if let revision = recovery["revision"]?.fleetObject {
+                                    let history = recovery["history"]?.fleetObject
+                                    try await update { note in
+                                        note.originalRevision = note.originalRevision ?? note.revision
+                                        note.revision = revision
+                                        note.remoteVerified = true
+                                        note.history = history
+                                        note.failure = nil
+                                    }
+                                    record.revision = revision
+                                    record.remoteVerified = true
+                                }
+                            }
+                            if record.saveReceipt == nil, record.remoteVerified != true {
+                                let receipt = try await session.exchange("notes.save", record)
+                                try await update { $0.saveReceipt = receipt; $0.failure = nil }
+                            }
+                            _ = try await session.exchange("notes.link", record)
+                            if record.requestId != nil, record.sendReceipt == nil {
+                                let receipt = try await session.exchange("notes.send", record)
+                                try await update { $0.sendReceipt = receipt; $0.failure = nil }
+                            }
+                            let history = try await session.exchange("notes.get", record)
+                            try await update { $0.history = history; $0.failure = nil }
+                            projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
                         } catch {
                             if Task.isCancelled || notesSession?.id != session.id { break }
                             let message = error.localizedDescription
                             try? await adapter.outboundEdit { state in
-                                guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == original.revisionId }) else { return }
+                                guard let index = state.outbound?.localNotes?.firstIndex(where: { original.localId != nil ? $0.localId == original.localId : $0.revisionId == original.revisionId }) else { return }
                                 state.outbound?.localNotes?[index].failure = message
                             }
                             projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
@@ -7591,11 +7608,19 @@ extension SurfAceRuntime {
                           let entry = state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible,
                           let reference = outbound.annotationReferences?[entry.historyEntryId] else { return }
                     try outbound.materializePendingNotes()
-                    guard let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) else {
-                        throw SurfAceFleetError("notes_recovery_unavailable", outbound.noteMigrationFailures?[reference.eventId] ??
-                            "Saved drawing retained; its original store revision has not been recovered. Retry sync after service recovery.")
+                    if let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) {
+                        outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                    } else {
+                        let id = UUID().uuidString.lowercased()
+                        var notes = outbound.localNotes ?? []
+                        notes.append(SurfAceLocalNote(localId: UUID().uuidString.lowercased(),
+                            legacyReference: ["sourceEventId": .string(reference.eventId), "frameId": .string(reference.frameId),
+                                "entryId": .string(entry.historyEntryId)],
+                            sourceKey: surfaceId + "/" + String(paneId) + "/" + reference.frameId,
+                            fleetId: outbound.selectedFleet, revision: ["noteId": .string(id), "revisionId": .string(id), "views": .array([])],
+                            assets: [:], requestId: UUID().uuidString.lowercased(), failure: "Recovering original saved drawing"))
+                        outbound.localNotes = notes
                     }
-                    outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
                     state.outbound = outbound
                 }
                 projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
@@ -7619,6 +7644,81 @@ extension SurfAceRuntime {
             }
             outbound.journalCaptures = captures
             state.outbound = outbound
+        }
+    }
+}
+
+extension SurfAceRuntime {
+    func currentNotesRecord(_ note: SurfAceLocalNote) -> SurfAceLocalNote {
+        committedOutboundState?.outbound?.localNotes?.first(where: {
+            note.localId != nil ? $0.localId == note.localId : $0.revisionId == note.revisionId
+        }) ?? note
+    }
+
+    func noteForJournalEvent(_ event: String) -> SurfAceLocalNote? {
+        committedOutboundState?.outbound?.localNotes?.first(where: {
+            $0.migration == nil && $0.legacyReference == nil &&
+            $0.revision["views"]?.fleetArray?.first?.fleetObject?["origin"]?.fleetObject?["sourceEventId"]?.fleetString == event
+        })
+    }
+
+    func noteJournalContext(_ note: SurfAceLocalNote) -> SurfAceFleetFields {
+        guard let outbound = committedOutboundState?.outbound else { return [:] }
+        let migration = try? note.migration?.fleetDecode(SurfAceNoteMigration.self)
+        let origin = note.revision["views"]?.fleetArray?.first?.fleetObject?["origin"]?.fleetObject ??
+            migration?.identity.mapValues(SurfAceLocklessJSON.string) ?? note.legacyReference ?? [:]
+        guard let event = origin["sourceEventId"]?.fleetString else { return ["origin": .object(origin)] }
+        let pending: Bool
+        if case .saved = outbound.annotationOutbox.deliveryState(for: event) { pending = true } else { pending = false }
+        var context: SurfAceFleetFields = ["origin": .object(origin), "pending": .bool(pending)]
+        if let capture = outbound.journalCaptures?[event] { context["capture"] = .object(capture) }
+        if let mapping = outbound.noteMigrationReceipts?[event] { context["mapping"] = .object(mapping) }
+        return context
+    }
+
+    func prepareNotesSave(_ original: SurfAceLocalNote, installationId: String) async throws -> SurfAceLocalNote {
+        let context = noteJournalContext(original)
+        let adapter = try ensureLocklessAdapter()
+        return try await adapter.outboundEdit { state in
+            guard var outbound = state.outbound, let index = outbound.localNotes?.firstIndex(where: {
+                original.localId != nil ? $0.localId == original.localId : $0.revisionId == original.revisionId
+            }), var note = outbound.localNotes?[index] else { throw CancellationError() }
+            // Absent marker identifies an original older save; never retrofit its payload.
+            if note.savePrepared == false {
+                let origin = context["origin"]?.fleetObject ?? [:]
+                let capture = context["capture"]?.fleetObject
+                if let event = origin["sourceEventId"]?.fleetString,
+                   let epoch = origin["sourceEpoch"]?.fleetString ?? capture?["record"]?.fleetObject?["sourceEpoch"]?.fleetString {
+                    note.saveJournalSource = ["installationId": capture?["installationId"] ?? origin["installationId"] ?? .string(installationId),
+                        "sourceEpoch": .string(epoch), "sourceEventId": .string(event),
+                        "viewId": note.viewId.map(SurfAceLocklessJSON.string) ?? .null]
+                }
+                note.savePrepared = true
+                outbound.localNotes?[index] = note
+                state.outbound = outbound
+            }
+            return note
+        }
+    }
+
+    func recordNotesSaveReceipt(_ original: SurfAceLocalNote, receipt: SurfAceFleetFields) async throws {
+        let adapter = try ensureLocklessAdapter()
+        try await adapter.outboundEdit { state in
+            guard let index = state.outbound?.localNotes?.firstIndex(where: {
+                original.localId != nil ? $0.localId == original.localId : $0.revisionId == original.revisionId
+            }) else { throw CancellationError() }
+            state.outbound?.localNotes?[index].saveReceipt = receipt
+        }
+        outboundAnnotationDelivery.wake()
+    }
+
+    func recordNotesJournalLink(_ original: SurfAceLocalNote) async throws {
+        let adapter = try ensureLocklessAdapter()
+        try await adapter.outboundEdit { state in
+            guard let index = state.outbound?.localNotes?.firstIndex(where: {
+                original.localId != nil ? $0.localId == original.localId : $0.revisionId == original.revisionId
+            }) else { throw CancellationError() }
+            state.outbound?.localNotes?[index].journalLinked = true
         }
     }
 }

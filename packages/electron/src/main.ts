@@ -23,7 +23,7 @@ import {
 import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeRelease, type NativeTarget } from "./appliance-host.js";
 import { NativeDetachRefused, NativeDetachUncertain } from "./appliance/index.js";
 import { NotesDelivery } from "./notes/delivery.js";
-import { emptyNotes, saveNote } from "./notes/outbox.js";
+import { emptyNotes, saveNote, stageLegacyNote } from "./notes/outbox.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { isWebViewEntry, type LocalEdit, Views } from "./views.js";
@@ -380,10 +380,9 @@ async function migrateLocalNotes() {
   for (const candidate of store.state.notesMigration ?? []) {
     const identity = String(candidate.origin.sourceEventId ?? candidate.frame.frameId);
     try {
-      const frame = await views.prepareSavedNote(candidate.frame);
       await store.order(async () => {
         const state = structuredClone(store.state);
-        saveNote(state.notes ??= emptyNotes(), frame, candidate.source, candidate.origin);
+        stageLegacyNote(state.notes ??= emptyNotes(), candidate);
         if (state.notesMigrationFailures) delete state.notesMigrationFailures[identity];
         await store.save(state);
       });
@@ -554,11 +553,12 @@ async function localEdit(edit: LocalEdit) {
     const location = locate(store.state, edit.windowRef, edit.paneRef);
     const saved = location && savedDrawing(location.pane);
     if (!saved) throw new Error("The original saved drawing is unavailable locally; retry after recovering its store revision");
-    const frame = await views.prepareSavedNote(saved.frame);
+    const frame = saved.frame;
     await store.order(async () => {
       const state = structuredClone(store.state);
-      saveNote(state.notes ??= emptyNotes(), frame, { fleetId: state.binding?.fleetId ?? state.selectedFleet ?? null,
-        windowRef, paneRef }, { sourceEventId: saved.eventId }, true);
+      stageLegacyNote(state.notes ??= emptyNotes(), { frame, source: {
+        fleetId: state.binding?.fleetId ?? state.selectedFleet ?? null, windowRef, paneRef },
+        origin: { sourceEventId: saved.eventId } }, true);
       await store.save(state);
     });
     views.redraw();
@@ -1933,7 +1933,7 @@ async function start() {
     command, status: (status) => views.setStatus(status), present: () => views.present(),
     trustBadges: (presenting) => views.trustBadges(presenting),
     annotations: (session) => annotations.setSession(session),
-    notes: session => { notes.setSession(session); views.setNotesConnected(!!session); }, notesChanged: () => notes.wake(), onAssignment: () => {
+    notes: session => { notes.setSession(session); views.setNotesConnected(!!session); }, notesChanged: () => notes.wake(), notesSaved: () => annotations.wake(), onAssignment: () => {
       pruneBrowserState(store.state);
       annotations.wake();
     },

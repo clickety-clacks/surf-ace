@@ -666,6 +666,14 @@ struct SurfAceOutboundJournalOrigin: Codable, Equatable, Sendable {
 
 // Kept in installation custody, independently of pane history and journal staging.
 struct SurfAceLocalNote: Codable, Equatable, Sendable {
+    var localId: String?
+    var migration: SurfAceLocklessJSON?
+    var legacyReference: SurfAceFleetFields?
+    var remoteVerified: Bool?
+    var originalRevision: SurfAceFleetFields?
+    var savePrepared: Bool?
+    var saveJournalSource: SurfAceFleetFields?
+    var journalLinked: Bool?
     var sourceKey: String
     var fingerprint: String?
     var fleetId: String?
@@ -690,7 +698,7 @@ struct SurfAceLocalNote: Codable, Equatable, Sendable {
         default: break
         }
         if sendReceipt != nil { return request?["unassigned"] == .bool(true) ? "Sent · Unassigned" : "Sent · Waiting for agent" }
-        if saveReceipt != nil { return requestId == nil ? "Saved in fleet" : "Saved in fleet · Send pending" }
+        if saveReceipt != nil || remoteVerified == true { return requestId == nil ? "Saved in fleet" : "Saved in fleet · Send pending" }
         return requestId == nil ? "Saved on device · Fleet sync pending" : "Saved on device · Send pending"
     }
     var replies: [String] {
@@ -743,7 +751,7 @@ extension SurfAceOutboundState {
             "presentationRevision": .integer(Int64(frame.presentationRevision)), "strokes": try .fleetEncode(frame.strokes),
             "cleanImage": asset(frame.image), "markedPreview": asset(preview), "origin": .object(original), "context": .object(context)]
         if let conversation = frame.conversationRef { view["conversationRef"] = .string(conversation) }
-        notes.append(SurfAceLocalNote(sourceKey: key, fingerprint: fingerprint, fleetId: previous?.fleetId ?? source.fleetId,
+        notes.append(SurfAceLocalNote(localId: UUID().uuidString.lowercased(), savePrepared: false, sourceKey: key, fingerprint: fingerprint, fleetId: previous?.fleetId ?? source.fleetId,
             revision: ["noteId": .string(previous?.noteId ?? UUID().uuidString.lowercased()), "revisionId": .string(UUID().uuidString.lowercased()),
                 "parentRevisionId": previous.map { .string($0.revisionId) } ?? .null, "savedAt": .integer(frame.updatedAt), "views": .array([.object(view)])],
             assets: assets, requestId: send ? UUID().uuidString.lowercased() : nil))
@@ -789,23 +797,71 @@ extension SurfAceOutboundState {
         for event in self.noteMigrationOrder ?? [] {
             guard let raw = self.noteMigrationArchive?[event] else { continue }
             do {
-            let migration = try raw.fleetDecode(SurfAceNoteMigration.self)
-            let original = migration.frame
-            let source = migration.source
-            let identity = migration.identity
-            let key = "\(source.windowRef)/\(source.paneRef)/\(original.frameId)"
-            if self.localNotes?.contains(where: { $0.sourceKey == key }) == true { continue }
-            let frame = original
-            guard frame.formatVersion == 1, frame.coordinateSpace == "viewport-points", frame.markedPreview != nil else {
-                throw SurfAceFleetError("notes_legacy_recovery", "Legacy drawing retained with original bytes and geometry; waiting to recover its store revision")
-            }
-            try self.saveNote(frame, source: source, origin: identity.mapValues(SurfAceLocklessJSON.string))
-            self.noteMigrationFailures?.removeValue(forKey: event)
+                let migration = try raw.fleetDecode(SurfAceNoteMigration.self)
+                try self.stageLegacyNote(migration)
+                self.noteMigrationFailures?.removeValue(forKey: event)
             } catch {
                 var failures = self.noteMigrationFailures ?? [:]
                 failures[event] = error.localizedDescription
                 self.noteMigrationFailures = failures
             }
         }
+    }
+}
+
+extension SurfAceOutboundState {
+    mutating func stageLegacyNote(_ migration: SurfAceNoteMigration) throws {
+        let frame = migration.frame
+        let event = migration.identity["sourceEventId"]
+        let key = "\(migration.windowRef)/\(migration.paneRef)/" + (event.map { $0 + "/" } ?? "") + frame.frameId
+        if localNotes?.contains(where: { note in
+            guard let event else { return note.sourceKey == key }
+            let old = try? note.migration?.fleetDecode(SurfAceNoteMigration.self)
+            return old?.identity["sourceEventId"] == event ||
+                note.revision["views"]?.fleetArray?.first?.fleetObject?["origin"]?.fleetObject?["sourceEventId"]?.fleetString == event
+        }) == true { return }
+        var assets: [String: Data] = [:]
+        func asset(_ bytes: Data) -> SurfAceLocklessJSON {
+            let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            assets[hash] = bytes
+            return .object(["sha256": .string(hash), "byteLength": .string(String(bytes.count)), "mediaType": .string("image/png")])
+        }
+        let clean = asset(frame.image)
+        var raw = try SurfAceLocklessJSON.fleetEncode(frame).fleetObject ?? [:]
+        raw["image"] = clean
+        var record = migration.identity.mapValues(SurfAceLocklessJSON.string)
+        record["frame"] = .object(raw)
+        record["localOriginal"] = try .fleetEncode(frame)
+        record["kind"] = .string("frame_commit")
+        record["entryId"] = .string(frame.entryId)
+        record["source"] = .object(["windowRef": .string(migration.windowRef), "paneRef": .string(migration.paneRef)])
+        var legacy: SurfAceFleetFields = ["record": .object(record), "cleanImage": clean,
+            "windowId": migration.windowAssignment.map { .string($0.id) } ?? .null,
+            "paneId": migration.paneAssignment.map { .string($0.id) } ?? .null]
+        if let conversation = frame.conversationRef { legacy["conversationRef"] = .string(conversation) }
+        var views: [SurfAceLocklessJSON] = []
+        if frame.formatVersion == 1, frame.coordinateSpace == "viewport-points",
+           let encoded = frame.markedPreview, let preview = Data(base64Encoded: encoded) {
+            var context = frame.notesContext ?? [:]
+            context["contextKey"] = .string(frame.contextKey)
+            if let url = frame.url { context["url"] = .string(url) }
+            var origin = migration.identity.mapValues(SurfAceLocklessJSON.string)
+            origin["entryId"] = .string(frame.entryId)
+            origin["frameId"] = .string(frame.frameId)
+            var view: SurfAceFleetFields = ["viewId": .string(frame.frameId), "formatVersion": .integer(1),
+                "coordinateSpace": .string("viewport-points"), "viewport": try .fleetEncode(frame.viewport),
+                "presentationRevision": .integer(Int64(frame.presentationRevision)), "cleanImage": clean,
+                "markedPreview": asset(preview), "strokes": try .fleetEncode(frame.strokes),
+                "context": .object(context), "origin": .object(origin)]
+            if let conversation = frame.conversationRef { view["conversationRef"] = .string(conversation) }
+            views = [.object(view)]
+        }
+        let id = UUID().uuidString.lowercased()
+        var notes = localNotes ?? []
+        notes.append(SurfAceLocalNote(localId: UUID().uuidString.lowercased(), migration: try .fleetEncode(migration),
+            savePrepared: false, sourceKey: key, fleetId: migration.fleetId,
+            revision: ["noteId": .string(id), "revisionId": .string(id), "parentRevisionId": .null,
+                "savedAt": .integer(frame.updatedAt), "views": .array(views), "legacy": .object(legacy)], assets: assets))
+        localNotes = notes
     }
 }

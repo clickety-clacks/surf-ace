@@ -70,3 +70,10 @@ fleet does not advertise Notes support, work stays on the device and the
 existing drawing journal continues. Local migration archives original frames
 and ordered delivery identities before removing anything from that queue;
 legacy feed retention remains unchanged during this transition.
+
+A pre-upgrade saved drawing can Send through its recovered store revision even
+when its old delivery queue has drained. If recovery is unavailable or ambiguous,
+the original remains retained and the failure stays visible for Retry sync.
+Historical image bytes and geometry are preserved without re-encoding. New
+captures save their Notes/source association before linked journal delivery;
+older queued saves and original journal event identities remain unchanged.
