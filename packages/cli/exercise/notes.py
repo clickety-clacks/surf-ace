@@ -328,11 +328,13 @@ else:
                     assert notified["destination"] == DESTINATION and notified["result"] == "notified"
                     # No Notes mutation releases the outstanding long poll.
                     baseline_changes = len(change_calls)
+                    lookup_started = time.monotonic()
                     (root / "mode").write_text("lookup-failed")
                     deadline = time.monotonic() + 40  # Production reconciliation cadence is 30s.
                     while not (root / "lookup-failed").exists():
                         assert time.monotonic() < deadline, "no quiet route lookup"
                         await asyncio.sleep(.02)
+                    assert time.monotonic() - lookup_started >= 29
                     assert unassigned.empty() and requests[0]["unassigned"] is False
                     assert json.loads(marker.read_text()) == notified
                     assert len(change_calls) == baseline_changes and not changed.is_set()
@@ -355,7 +357,10 @@ else:
                     assert len(reads) == before_reads
                     assert (root / "calls").read_text() == before_calls
                 else:
+                    while not scanned.empty():
+                        scanned.get_nowait()
                     changed.set()
+                    await asyncio.wait_for(scanned.get(), 5)
                     await asyncio.wait_for(bridge_idle.get(), 5)
                 calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
                 wakes = [c for c in calls if c[0] == "wake"]
