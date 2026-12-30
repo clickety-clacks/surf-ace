@@ -8,8 +8,9 @@ Old peers may omit that capability and retain their existing behavior.
 
 ## Records and writes
 
-The display mints permanent `noteId`, `revisionId`, `requestId`, and `replyId`
-values offline (UUIDs are suitable). Envelope `id` only correlates a wire call;
+The display mints permanent `noteId`, `revisionId` and `requestId` values
+offline (UUIDs are suitable). The replying agent or CLI mints its permanent
+`replyId` and reuses it for retries. Envelope `id` only correlates a wire call;
 it is not the write identity. Retain the original write until `notes.committed`.
 A reconnect may change envelope IDs and transfer IDs, but must reuse the
 permanent IDs and original content. Reusing an ID with different content is a
@@ -53,7 +54,8 @@ Other writes:
 | `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
 
 Every write returns `notes.committed {receipt}`. The receipt identifies the
-operation and entity, original commit time and store sequence. Receipts follow
+operation and entity, original commit time and store sequence. `operation` is
+the bare name: `save`, `send`, `accept`, `reply`, `close`, or `unassign`. Receipts follow
 the fleet's durable transaction and continuity acceptance. Notifications are
 subsequent hints. A failure leaves the display's pending original available for
 retry; no journal cursor or unread consumer can block a Notes save.
