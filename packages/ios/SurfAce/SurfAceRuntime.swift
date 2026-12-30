@@ -7478,6 +7478,7 @@ extension SurfAceRuntime {
     func retryNotesSync() {
         notesChanged = true
         guard notesDeliveryTask == nil, let session = notesSession else { return }
+        let deliveryFleetId = session.fleetId
         notesDeliveryTask = Task { @MainActor in
             var ceiling = 0.25
             while !Task.isCancelled, notesSession?.id == session.id {
@@ -7497,7 +7498,7 @@ extension SurfAceRuntime {
                         activeRevision = original.revisionId
                         try await adapter.outboundEdit { state in
                             guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == original.revisionId }) else { return }
-                            state.outbound?.localNotes?[index].fleetId = session.fleetId
+                            state.outbound?.localNotes?[index].fleetId = deliveryFleetId
                         }
                         func update(_ mutation: @escaping @Sendable (inout SurfAceLocalNote) -> Void) async throws {
                             try await adapter.outboundEdit { state in
