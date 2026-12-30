@@ -1,0 +1,120 @@
+# Notes service contract (store-v1)
+
+Implementation contract for [the normative Notes spec](../../specs/notes.md).
+Messages use the existing outbound WebSocket session and `v: 1` envelope. The
+schema is `outbound.schema.json`; generated TypeScript types are exported from
+`@surf-ace/protocol/outbound`. The service advertises `notes: ["store-v1"]`.
+Old peers may omit that capability and retain their existing behavior.
+
+## Records and writes
+
+The display mints permanent `noteId`, `revisionId`, `requestId`, and `replyId`
+values offline (UUIDs are suitable). Envelope `id` only correlates a wire call;
+it is not the write identity. Retain the original write until `notes.committed`.
+A reconnect may change envelope IDs and transfer IDs, but must reuse the
+permanent IDs and original content. Reusing an ID with different content is a
+conflict; an identical retry returns its original receipt with `duplicate: true`.
+Timestamps in records and receipts are milliseconds since the Unix epoch.
+
+`notes.save {revision, uploads?: Blob[]}` saves a complete `NotesRevision`.
+`parentRevisionId` is null for the first save and identifies the saved parent
+for an edit. Concurrent children are both retained; the latest committed save
+is the list summary, without changing any sent revision. `savedAt` is the
+original display timestamp. Optional `text` and `views` are the complete revision,
+not deltas. Saving never creates a request or wakes an agent.
+
+Each `NotesView` has a permanent `viewId`, `formatVersion: 1`,
+`coordinateSpace: "viewport-points"`, `presentationRevision`, `viewport`, and
+`strokes`. Points start at the captured viewport's top left; `viewport.scale`
+is image pixels per logical point for both images. `cleanImage` and
+`markedPreview` reference the original clean and ready-to-view marked images.
+`origin` retains original installation/window/pane/entry IDs and available
+provenance; `context` retains available URL, page, scroll and selection data.
+These objects preserve additional context fields rather than discarding them.
+`conversationRef` is the optional, harness-independent value captured from show.
+It must describe the captured entry, never the pane's current entry.
+
+`NotesAsset {sha256, byteLength, mediaType}` identifies bytes without a
+connection-local transfer ID. `uploads` supplies descriptors for the existing
+binary transfer protocol. Upload referenced assets that are not yet in the
+store; supplying them again is safe. All images and revision data commit
+atomically. A transfer completion is not a durable Notes receipt.
+`notes.asset.get {asset}` returns `notes.asset {asset: Blob}` and offers those
+bytes through the same verified binary transfer protocol.
+
+Other writes:
+
+| Call | Durable meaning / retry identity |
+| --- | --- |
+| `notes.send {requestId,noteId,revisionId,viewId}` | Creates a request tied to that exact saved revision and captured view; `viewId: null` is for a revision with no captured view. Identity: requestId. |
+| `notes.accept {requestId,responderId}` | Records one responder. Same responder retries return the same receipt; a different responder receives a conflict. |
+| `notes.reply {replyId,requestId,responderId,text}` | Adds an immutable reply, attributed to the request's exact revision and accepted responder. Identity: replyId. The request becomes answered; the note stays open. |
+| `notes.close {operationId,noteId}` | Explicitly closes a note; retention starts at the first closure. Identity: operationId. |
+| `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
+
+Every write returns `notes.committed {receipt}`. The receipt identifies the
+operation and entity, original commit time and store sequence. Receipts follow
+the fleet's durable transaction and continuity acceptance. Notifications are
+subsequent hints. A failure leaves the display's pending original available for
+retry; no journal cursor or unread consumer can block a Notes save.
+
+## Reading and consuming
+
+`notes.list {filter?}` returns `notes.listed {notes,requests}`. Filters support
+note `state`, request `status` (including `outstanding`), `unassigned`,
+`conversationRef`, and `responderId`. Without filters it lists saved notes and
+all requests. An absent captured reference makes a request unassigned.
+
+`notes.get {noteId,revisionId?}` returns `notes.got
+{note,revisions,requests,replies}`. Omit revisionId for all revisions; supply it
+to retrieve the exact sent revision. Context, ink and image asset references
+are in the returned revision. Request and reply history remains attached to
+its original revision. Reading never accepts or answers a request.
+
+`notes.wait {filter?}` blocks until matching outstanding requests exist, then
+returns `notes.available {requests}`. Its default request status is `pending`;
+use `status: "outstanding"` to include accepted requests. Accept after waking;
+concurrent waiters may see the same work, but only one responder can accept it.
+Disconnect cancels the wait. Reissue it after reconnect; lost notifications
+cannot lose work because the store is queried again.
+
+`notes.changes {after,wait?}` returns `notes.changed {sequence,reset,notes}`.
+Use `after: "0"` for an initial snapshot. This is a derived, coalesced feed of
+changed note summaries, not request authority. If older changes were coalesced,
+`reset: true` returns the current snapshot; otherwise it returns changes since
+after. `wait: true` waits if there is no change. Re-query get/list to recover
+history or outstanding requests. No read acknowledgement retains feed entries.
+
+## Optional conversation bridge
+
+The bridge is a consumer, not part of the store. It can keep `notes.wait` open
+for routed pending requests (`unassigned: false`) or a captured conversation
+reference. After the store returns a request, resolve that captured reference
+in the harness. If the destination has retired, call `notes.unassign`; otherwise
+wake the idle destination directly, using requestId as the notification's
+idempotency key and naming noteId/revisionId. Wake delivery does not accept the
+request. Save, Done, pauses, receipts, and feed changes never invoke this hook.
+A restarted bridge recovers pending requests with list/wait. A duplicate wake
+is only a hint to retrieve the same durable request, never a second request.
+
+## Migration and retention
+
+New Notes use the authoritative store immediately. Closed notes, original
+assets and request/reply history remain for 30 days after closure; open notes
+are never automatically deleted. The derived Notes feed is independent of
+readers from its creation. The existing annotation journal and legacy surfaces
+keep their existing dedupe, gap, retention and consumer rules during migration.
+They must not be trimmed independently until existing saved drawings and all
+pending local work are durably readable through the store, with original retry
+identities preserved. Service-side journal preservation and display-side local
+migration must both be established before that transition. Neither a receipt
+nor a feed acknowledgement proves completion of that migration.
+
+## Component order
+
+The service/shared schema lands first. Display and CLI/bridge consumers may
+branch from the exact contract commit and own their separate presentation and
+local-queue changes. They must not edit allocator/service or shared schema
+files concurrently; route needed contract corrections to the service owner.
+Integrate the finished service before consumers, then join migration evidence
+before changing legacy feed retention. Step 3 composer work is separate.
