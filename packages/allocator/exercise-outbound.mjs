@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { Client } from 'pg';
 import WebSocket from 'ws';
 import { legacyNoteId } from '@surf-ace/protocol/outbound';
-import { exerciseNotes } from './exercise-notes.mjs';
+import { exerciseNotes, watchLegacyNote } from './exercise-notes.mjs';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const WITNESS_DATABASE_URL = process.env.WITNESS_DATABASE_URL;
@@ -476,6 +476,9 @@ try {
     const image = { ...peer.offer(png), mediaType: 'image/png' };
     return peer.ask('annotation.append', { record: { ...savedFrame, frame: { ...savedFrame.frame, image } } });
   };
+  const legacyId = legacyNoteId(drawing.welcome.installationId, frame.sourceEpoch, frame.sourceEventId);
+  const legacyWaiter = await agent(first, 'legacy-notes-before-append');
+  const legacyChanged = await watchLegacyNote({ peer: legacyWaiter, expect, db, noteId: legacyId });
   let droppedReceipt;
   drawing.peer.ignore = message => {
     if (message.type !== 'annotation.appended') return false;
@@ -487,6 +490,12 @@ try {
   drawing.peer.socket.terminate();
   await lostAppend;
   assert.equal(droppedReceipt.duplicate, false);
+  const preserved = await legacyChanged();
+  assert.deepEqual(preserved.revisions[0].legacy.record.frame.strokes, frame.frame.strokes);
+  const legacyImage = expect(await legacyWaiter.ask('notes.asset.get', {
+    asset: preserved.revisions[0].legacy.cleanImage,
+  }), 'notes.asset');
+  assert.deepEqual(await legacyWaiter.take(legacyImage.asset), png);
   console.log(JSON.stringify({ type: 'concurrentJoinVerified', installations: 3, reservedWindows: 6, publishedWindows: 4 }));
 
   // Block a new allocation before commit. Agent hello, list and forwarding
@@ -612,8 +621,14 @@ try {
   ]);
   await announce(drawingAgain, retiredDrawing);
   await confirm(drawingAgain, 1);
+  const beforeReplay = expect(await observer.ask('notes.changes', { after: '0' }), 'notes.changed');
+  const beforeLegacy = expect(await observer.ask('notes.get', { noteId: legacyId }), 'notes.got');
   const replay = expect(await append(drawingAgain.peer), 'annotation.appended');
   assert(replay.duplicate);
+  const afterReplay = expect(await observer.ask('notes.changes', { after: beforeReplay.sequence }), 'notes.changed');
+  assert.equal(afterReplay.sequence, beforeReplay.sequence);
+  assert.deepEqual(expect(await observer.ask('notes.get', { noteId: legacyId }), 'notes.got').revisions,
+    beforeLegacy.revisions);
   for (const field of ['cursor', 'sourceId', 'committedAt']) assert.deepEqual(replay[field], droppedReceipt[field]);
   const changedReplay = await append(drawingAgain.peer, { ...frame, entryId: 'changed-replay' });
   assert.equal(expect(changedReplay, 'error').code, 'annotation_source_event_conflict');
@@ -1127,6 +1142,22 @@ try {
   } finally {
     await recoveredDb.end();
   }
+  // The Notes copy must retain the same historical IDs as the journal, even
+  // when replay resolves against the display's later inventory.
+  const historicalReader = await agent(fifth, 'legacy-notes-origin');
+  const historicalId = legacyNoteId(cFifth.welcome.installationId, frame.sourceEpoch, 'closed-after-unseen-claim');
+  const historicalGet = async () => expect(await historicalReader.ask('notes.get', { noteId: historicalId }), 'notes.got');
+  const historicalNote = await historicalGet();
+  assert.equal(historicalNote.revisions[0].legacy.windowId, cNames[0].windowId);
+  assert.equal(historicalNote.revisions[0].legacy.paneId, cNames[0].panes[0].paneId);
+  const historicalRetry = expect(await append(cFifth.peer, {
+    ...frame, sourceEventId: 'closed-after-unseen-claim', entryId: 'entry-before-unseen-claim',
+  }), 'annotation.appended');
+  assert.equal(historicalRetry.duplicate, true);
+  for (const field of ['cursor', 'sourceId', 'committedAt']) {
+    assert.deepEqual(historicalRetry[field], historicalAppend[field]);
+  }
+  assert.deepEqual((await historicalGet()).revisions, historicalNote.revisions);
   console.log(JSON.stringify({ type: 'annotationMissedAssignmentRecovered', preservedHistoricalIds: true }));
 
   // Seed the backlog before opening the reader. Only ACK credit can permit

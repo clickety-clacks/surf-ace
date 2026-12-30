@@ -177,3 +177,20 @@ export async function exerciseNotes({ service, display, agent, expect, db, resta
   console.log(JSON.stringify({ type: 'notesStoreJourneyVerified', retry: true, exclusiveResponder: true,
     sentRevisionPreserved: true, missedNotificationRecovered: true }));
 }
+
+// A legacy journal append must itself wake independent Notes feed readers.
+// Read-only calls after arming cannot rescue a missed change notification.
+export async function watchLegacyNote({ peer, expect, db, noteId }) {
+  const baseline = expect(await peer.ask('notes.changes', { after: '0' }), 'notes.changed');
+  let notified = false;
+  const pending = peer.ask('notes.changes', { after: baseline.sequence, wait: true }).then(async message => {
+    notified = true;
+    const changed = expect(message, 'notes.changed');
+    assert(changed.notes.some(note => note.noteId === noteId));
+    assert.equal((await db.query('SELECT revision_id FROM notes_revisions WHERE note_id=$1', [noteId])).rowCount, 1);
+    return expect(await peer.ask('notes.get', { noteId }), 'notes.got');
+  });
+  await peer.ask('list'); // ordered barrier: wait is registered before append
+  assert.equal(notified, false);
+  return () => pending;
+}
