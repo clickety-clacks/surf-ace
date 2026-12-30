@@ -7,6 +7,16 @@ is no legacy wire mode, database conversion, label import or migration of
 old installs. From the first new build onward, preserve the new identities,
 layout, work, history and outstanding deliveries across relaunch and upgrade.
 
+## Notes approval and scope
+
+The product owner explicitly approved [Surf Ace Notes](notes.md) in Harklight
+on December 29, 2026 (PST). That short specification now governs Notes storage,
+reading, notification, retention and composer locking, superseding only the
+conflicting annotation rules in this contract. Unrelated outbound connection,
+identity, control, presentation, recovery and lifecycle requirements stay in
+force. [The implementation order](notes.md#migration-and-implementation-order)
+retains the existing Step 1 journal and compatibility during migration.
+
 ## A display joins once
 
 The fleet service advertises via Bonjour. A runtime service location works
@@ -171,14 +181,33 @@ actual viewport and frame when hidden content is revealed, resized or
 rotated. Use the same geometry for capture, mouse, touch, Pencil and strokes.
 A delay or navigation callback alone cannot prove paint.
 
-Done exits drawing mode and durably saves the frame, pane, entry, coordinate
-space and delivery intent locally, including offline. This local commit
-makes the frame eligible for journal append without a direct flush or
-commit-event exchange. Restore and retry that same frame. Distinguish saved
-from delivered. Retry the same source window and sequence until acknowledged
-through the fleet session. Append once to the durable journal. Preserve
-events after close, explicit gaps and independent consumer acknowledgements
-and resume positions.
+[Notes](notes.md) governs the target behavior: Save/Done saves quietly and
+never wakes anyone; Send creates a durable request to an exact saved revision.
+The composer holds the captured view, and new pane content keeps the original
+draft intact. The store is authoritative; its derived feed cannot make saving
+depend on unread entries or reader acknowledgements. Closed notes retain their
+views and request history for 30 days after closure; open notes are never
+automatically deleted. Follow the canonical specification for all of these
+rules rather than the historical annotation-buffer/read model.
+
+The retained [journal wire, consumer and retention contract](../DESIGN.md#410-durable-registry-annotation-journal-and-any-agent-subscription-post-v025)
+is transitional normative text for that in-service journal, not a quota or
+consumer-driven retention rule for the Notes store.
+
+**Step 1 transition, retained until its replacement is ready:** Done exits
+drawing mode and durably saves the frame, pane, entry, coordinate space and
+delivery intent locally, including offline and when staging is full or gapped.
+This local commit makes the frame eligible for journal append without a direct
+flush or commit-event exchange. Restore and retry that same frame. Distinguish
+local save from deferred delivery and fleet receipt. Retry the same source
+window, sequence and record identity until acknowledged through the fleet
+session; append once. Preserve saved work after final pane/window close,
+explicit gaps, independent consumer acknowledgements and resume positions.
+Retain the transitional pane drawing lock while that drawing path is in use;
+it is not the Notes composer lock. Do not trim the journal independently of
+readers until its existing saved drawings and undelivered material are durably
+accessible independently of the feed. Preserve old saved records and pending
+retry identities across each upgrade.
 
 On Linux appliances apply one acknowledged presentation revision for pane
 geometry, stacking, overlays, hit testing and composed capture. The device
@@ -195,7 +224,8 @@ user journal with retention of 14 days or 200 MB, whichever comes first.
 Ship matching CLI, help and skill. Start the guide with list, show URL,
 show authored content, status, capture and reading annotations. Keep split,
 resize, rename, close, history, clear, read, native targets and journal
-watch, resume and acknowledgement. Handle IDs and revisions inside the CLI
+watch, resume and acknowledgement during migration. Add the Notes agent path
+under the approved staged specification. Handle IDs and revisions inside the CLI
 and provide structured results.
 
 Retain the [demonstration scenarios](outbound-display-demo.md#demonstration-evidence)

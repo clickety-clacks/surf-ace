@@ -26,10 +26,25 @@ For clarity, apply the following replacements throughout this document.
   rules. Keep cross-platform standalone and shipped skill proof.
 - [Offline Done](specs/outbound-display-product.md#presentation-input-and-annotations)
   replaces §4.10's direct flush and commit-event prerequisites for journal
-  publication. Keep the durable journal, deduplication and consumer semantics.
+  publication. During Notes migration, keep that journal, deduplication and
+  consumer semantics under the newer Notes ruling below.
 - The [shipped CLI](specs/outbound-display-product.md#shipped-behavior-and-proof)
   replaces the old provider and tool calls in native launch and other proof
   requirements. Retain the real end-to-end presentation and input evidence.
+
+## Notes · governing ruling
+
+The product owner explicitly approved the short Notes specification in
+Harklight on December 29, 2026 at 10:41 PM PST: “Approve spec — proceed to
+Step 2”. [Surf Ace Notes](specs/notes.md) is
+normative and is the single authority for saved notes, revisions, requests,
+replies, Save/Done, Send, notification, retention and composer locking.
+It supersedes conflicting annotation-specific provisions in §4.10, §7,
+§§13–15, Appendix A, the corresponding Core Invariants and the annotation
+parts of the outbound product contract. Non-annotation requirements remain
+in force. [Migration and implementation order](specs/notes.md#migration-and-implementation-order)
+keeps the Step 1 journal and its guarantees until existing work is durably
+accessible independently of the feed; this ruling is not a runtime cutover.
 
 ## 1. Purpose and Goals
 
@@ -47,8 +62,8 @@ visionOS, as the Surf Ace Spatial app, is a supported client and implements the 
 
 1. **OpenClaw-managed surface.** Any screen running the Surf Ace app becomes a surface OpenClaw can push content to and read events from.
 2. **Content display.** OpenClaw pushes content to surfaces in the following types: `html`, `image`, `pdf`, `terminal`, `markdown`. `video` and `canvas` remain optional wire-level content types for forward compatibility, but OpenClaw drawing workflows do not depend on them because draw-capable HTML/SVG content already works through normal content updates. The surface renders content and keeps it displayed until OpenClaw explicitly changes it.
-3. **User annotation.** Users draw and annotate on displayed content using a stylus (iPad) or input device (Electron). Annotation strokes are captured and reported to OpenClaw.
-4. **OpenClaw interpretation.** OpenClaw reads user annotations and interprets them — identifying point-outs, markup gestures, written content, and spatial relationships to the displayed material.
+3. **Saved Notes.** Users save text and ink on captured views, with immutable revisions and original context under the Notes contract.
+4. **Explicit agent requests.** Send makes a durable request for an exact saved revision; Save/Done and pausing never wake anyone. Agents read, accept and answer through the Notes store.
 5. **Zero-config discovery.** Surfaces advertise themselves via Bonjour/mDNS (`_surf-ace._tcp`). No manual setup, pairing codes, or configuration is required.
 6. **Multi-surface and multi-pane.** OpenClaw can manage multiple surfaces simultaneously. Each surface has a stable identity and independent state. Within a surface, windows can be split into multiple panes, each with independent content and annotation context. OpenClaw can target content and read annotations at the pane level.
 7. **Standalone app.** Surf Ace is its own binary on each platform. It is not a plugin, extension, or embedded view inside another application.
@@ -87,12 +102,13 @@ Implementation order is explicitly phased:
 3. Stable read/write targeting by `{surfaceId, paneId}`.
 4. **Client-owned pane history routing** — when multiple controllers or OpenClaw sessions target the same pane, each accepted `content.set` creates a distinct entry and becomes visible immediately. The previously visible entry remains in the shared retained Back/Forward pool.
 
-**Phase 2 — Annotation semantics:**
-1. Annotation mode UX lock.
-2. Live dirty + closed-frame delivery model.
-3. Annotation interpretation workflows.
+**Phase 2 — Notes (supersedes the former annotation phase):**
+Follow [the approved Notes implementation order](specs/notes.md#migration-and-implementation-order):
+portable captures first, then the store/Send/reply path, then the composer.
+The former pane-wide lock and dual-channel interpretation model are transition
+history, not the target Notes architecture.
 
-Constraint: annotation semantics in §§13–14 are normative architecture and may be implemented in parallel, but release/priority gating is: Phase 1 topology work (multi-window + multi-pane targeting) must ship before annotation-priority milestones are considered complete.
+Constraint: the Notes contract is normative architecture and may be implemented in parallel, but release/priority gating is: Phase 1 topology work (multi-window + multi-pane targeting) must ship before annotation-priority milestones are considered complete.
 
 **Phase 1 done checklist (must all be true):**
 1. A single window can be split into multiple panes, each with stable internal `paneId` and a registry-confirmed current visible `paneLabel`.
@@ -104,7 +120,7 @@ Constraint: annotation semantics in §§13–14 are normative architecture and m
 7. Surfaces require lockless capability, concurrent controller admission, and client-local authority.
 8. At least one iOS and one Electron implementation pass topology tests for pane isolation and routing.
 9. History model is active: every accepted `content.set` creates a distinct entry and makes it visible. The prior visible entry enters one shared per-pane pool of at most 20 non-visible Back/Forward entries, evicted by client `lastVisibleSequence` LRU. Surface provides Back/Forward navigation.
-10. Annotation reads are pane-scoped at the OpenClaw boundary; any finer-grained history bookkeeping needed for Back/Forward restore is implementation-internal to the surface/provider.
+10. Current-content and legacy annotation reads remain pane-scoped at the OpenClaw boundary. New Notes retain original pane/history context but use permanent saved-work IDs under the Notes contract.
 
 Only after these are true do annotation-priority implementation tasks move to Phase 2.
 
@@ -139,15 +155,20 @@ Before the protocol details, these terms are used consistently throughout this s
 
 **Content** — the item currently displayed in a rendering scope. Content has a type (`html`, `image`, `pdf`, `terminal`, `markdown`, `video`, `canvas`) and a stable payload identity (`contentId`). A window always has one or more panes. Each pane displays one content item independently (scoped internally by `paneId`, displayed to humans via `paneLabel`). OpenClaw pushes content to a target scope and can clear it. Content is distinct from annotations. `video` and `canvas` remain optional protocol content types for forward compatibility; draw-capable OpenClaw workflows can already use normal HTML/SVG content without depending on a dedicated `canvas` wire feature.
 
-**Annotations** — drawing strokes the user has made on top of the current content using the stylus or finger. Annotations are layered over content and persist until an explicit controller operation removes them. Persistent visible and retained-history annotation/restore material is part of CAP-1/CAP-3 pane recoverable-state accounting. Annotations are not content and are not cleared when content changes unless the spec says so.
+**Notes and legacy annotations** — [Notes](specs/notes.md) are immutable saved-view
+revisions with optional text and ink, permanent identity and original context.
+They remain addressable when a pane changes, closes or is renumbered. Existing
+saved drawing frames and pending journal records retain their original format
+and recovery obligations during migration. Pane content and history are distinct
+from the saved note; a URL or entry ID alone is not an exact pixel anchor.
 
-**Event** — a user interaction reported by the surface to admitted controllers over the WS socket (drawing flush, tap, selection, page turn, navigation, scroll, snapshot hint). Consumable records are retained authoritatively in bounded client scopes and projected asynchronously into bounded controller caches.
+**Event** — a user interaction reported by the surface to admitted controllers over the WS socket (tap, selection, page turn, navigation, scroll, snapshot hint, and transitional drawing flushes). Non-note consumable records retain their existing client scope/projection rules. A drawing flush, pause, Save/Done or feed read is not a Notes request and never wakes an agent. Notes notifications follow durable Send requests.
 
-**Local buffer** — a bounded controller-side read projection populated from client-authoritative consumable scopes. OpenClaw maintains it asynchronously over its background connection; the standalone `surf-ace` CLI reconciles it during explicit networked invocations for every caller, including Tight Beam. Ordinary reads consume only this projection and never trigger a network call. The projection is not cursor, pending, overflow, or unread authority.
+**Local buffer (non-note operations and legacy projections only)** — a bounded controller-side read projection populated from client-authoritative consumable scopes. OpenClaw maintains it asynchronously over its background connection; the standalone `surf-ace` CLI reconciles it during explicit networked invocations for every caller, including Tight Beam. Ordinary reads consume only this projection and never trigger a network call. The projection is not cursor, pending, overflow, or unread authority.
 
 **Connection job** — OpenClaw's per-surface background process that maintains the WS connection, runs the pair handshake, handles reconnect, and syncs local state. The standalone CLI has no corresponding resident process: `surf-ace` performs pair/resume, reconciliation, requested network work, and orderly disconnect inside each explicit networked invocation while holding its cross-process state lock. This is identical for every caller, including Tight Beam. Both forms are fully opaque to OpenClaw.
 
-**Pane history** — the client-managed Back/Forward model for a pane. The visible entry is separate from one shared per-pane pool of at most 20 retained non-visible entries across Back and Forward. Every accepted push creates a distinct client-identified entry and becomes visible. The client assigns `lastVisibleSequence` whenever an entry becomes visible and evicts the non-visible entry with the smallest sequence when the pool exceeds 20. Navigating Back then receiving a new push removes the Forward branch before LRU enforcement. Entries retain their own content revision, provenance, and annotation/restore state.
+**Pane history** — the client-managed Back/Forward model for a pane. The visible entry is separate from one shared per-pane pool of at most 20 retained non-visible entries across Back and Forward. Every accepted push creates a distinct client-identified entry and becomes visible. The client assigns `lastVisibleSequence` whenever an entry becomes visible and evicts the non-visible entry with the smallest sequence when the pool exceeds 20. Navigating Back then receiving a new push removes the Forward branch before LRU enforcement. Entries retain their own content revision, provenance, and annotation/restore state. Saved Notes have independent identity and retention under the Notes contract; eviction from pane history cannot redefine that retention.
 
 ## Core Invariants
 
@@ -156,19 +177,19 @@ These are normative, settled statements about Surf Ace behavior. Implementations
 1. **WebSocket-only transport.** All provider↔surface communication runs over the public WebSocket protocol. The provider is the WS client; the surface app runs the WS server. There is no REST API. OpenClaw holds its socket persistently; the general standalone `surf-ace` CLI connects directly only for each explicit networked invocation, regardless of caller.
 2. **Lockless client-local authority.** A client advertising the required T1770 lockless capability admits multiple controllers concurrently. No provider, controller, product, chat, or identity owns a client, surface, window, pane, history entry, unread record, tombstone, mutation, or restore right. Every surface mutation traverses one client-owned ordered seam and all admission, ordering, validation, capacity, retention, close, restore, and reclamation rules are identity-independent. A client without the capability is not admitted.
 3. **Continued display and local use.** Connection state or failure of an unrelated registry, discovery, writer, witness, or local listener MUST NOT clear, reload, renumber, close, or make existing client-owned content, layout, scroll, annotation, and independent local interaction unavailable. Content changes only through an accepted explicit content operation. Restored display does not wait for a network listener or registry registration. A capability that actually needs a failed dependency reports that limitation without disabling other panes or operations; no unavailable hardware, OS-suspended execution, unproved durable write, or unauthorized action is fabricated.
-4. **Reads are local-only projections.** Ordinary reads use the controller's bounded local projection and never synchronously contact a surface. The client remains authoritative for bounded consumable scopes, per-controller cursor floors, pending truth, and structured gaps; a local read durably queues an idempotent acknowledgement. The existing connection job delivers it in the background; `surf-ace` delivers it during the next explicit networked CLI invocation for any standalone caller. This client-consumable acknowledgement remains separate from the server-journal consumer acknowledgement in §4.10.
+4. **Reads and Notes authority.** Non-note reads retain their existing local-projection and acknowledgement rules. Notes revisions, requests and replies are authoritative in the fleet note store under [Notes](specs/notes.md#fleet-authority-and-retention). Notes reads and feed acknowledgements do not accept or answer a request. During migration, preserve the existing journal's independent consumer acknowledgements and resume positions until saved material is independently accessible.
 5. **Panes are always present.** Every surface window has one or more panes at all times. There are no separate "single-pane mode" and "multi-pane mode" — pane routing is always active. Each pane has a stable internal `paneId`. Its visible `paneLabel`, when present, is allocated durably by the fleet registry and is unique among current fleet allocations. A label remains bound to its allocation generation until the exact allocation is safely released under §3.1.1.1; only then may that number be allocated to a new pane. Existing panes are never renumbered. Without allocator confirmation the pane shows no number. OpenClaw resolves new human references through `surf_ace_list` using the current `windowLabel` / `paneLabel`, then targets the pane explicitly by `paneId`; durable and historical references bind stable pane identity and allocation generation, not a number alone. Keyboard focus is a local input affordance only; it does not create default-pane routing or default-pane resolution.
 6. **One visible entry with shared history.** Each pane shows one entry at a time. Every accepted push creates a distinct client-identified entry, becomes visible, and moves the previously visible entry into the shared retained pool. Back and Forward use one cross-controller 20-entry non-visible LRU pool; controller identity never creates replacement-in-place, quota, pinning, priority, or eviction preference.
 7. **Connection-context identity.** The adapter supplies its asserted stable controller instance ID at admission and the client binds operations to that admitted socket context. OpenClaw does not pass controller/session identity on individual operation payloads, and friendly provenance is never authentication.
-8. **Direct client events remain always-on.** Once paired, the surface emits the §7 event set continuously without a surface-side subscribe/unsubscribe API. The separate registry annotation journal subscription in §4.10 neither gates nor changes this direct client stream.
-9. **Annotation mode locks the viewport.** When annotation mode is active, scroll is disabled and link following is disabled. The drawing layer captures all touch and stylus input until annotation mode exits.
+8. **Non-note events remain always-on.** The direct lifecycle, content and non-annotation event stream in §7 keeps its existing profile and delivery rules. Transitional drawing events and journal subscription do not constitute a Send request. Pausing and Save/Done never wake an agent.
+9. **The Notes composer owns the lock.** The composer holds the captured view and drawing input. The pane may receive new content; the draft keeps its original view and offers the new view separately. Drafts can be parked and resumed. The Step 1 pane drawing lock is retained only for that transitional drawing path under [Notes migration](specs/notes.md#migration-and-implementation-order).
 10. **Client-allocated content revisions.** Accepted append-style content operations traverse the client mutation seam; the client allocates the next content revision and a new history-entry ID atomically. Controllers do not submit authoritative content revisions or history-owner tokens.
-11. **Annotation reads are pane-scoped at the OpenClaw boundary.** `surf_ace_read` and related OpenClaw-facing operations target a pane only. Surfaces/providers may keep any additional history restore state internally, but OpenClaw does not pass or track history identifiers.
+11. **Stable saved-view identity.** Pane-targeted control keeps explicit pane routing. Saved Notes instead remain accessible by permanent note/revision/request identity and original pane/entry context even after pane close or renumbering. [Notes](specs/notes.md) governs reading, acceptance, replies and retention; pane-only consumptive annotation reads are superseded for Notes. Existing direct-client legacy frame projections retain their fields, precedence and dedupe semantics on surfaces that still serve them (§13.2, §13.4, §14.3).
 12. **Lifecycle events are always-on.** Surface lifecycle events (`event.surface_appeared`, `event.surface_removed`, `event.surface_resumed`), pane lifecycle events (`event.pane_created`, `event.pane_removed`, `event.pane_renamed`), and registry label confirmation (`event.fleet_labels_confirmed`) are never profile-gated. Lockless committed content/history/topology/lifecycle events fan out to every admitted controller for the affected surface; cursor-specific availability/overflow signals target only the affected controller without conferring authority.
 13. **Platform target floor policy.** Surf Ace targets the newest released OS major version as the minimum deployment target (current decision: iOS/iPadOS 27 and visionOS 27; any native macOS surface target uses macOS 27).
 14. **Portable extension packaging.** Surf Ace MUST remain buildable as a standalone OpenClaw extension bundle without requiring Clawline as a dependency or core patches. Provider startup, provider deployment, and persistent Surf Ace launchd/auto-start installation require explicit validated host configuration. Each operation fails before mutation when its configuration is absent, malformed, or excludes the current destination.
 15. **Durable fleet binding that never strands a client.** A client accepts registration and label results only from a registry whose stable `(fleetId, allocatorId)` identity matches the binding it holds at that moment. Endpoint, hostname, discovery instance, or matching labels alone do not establish that identity. A client without a binding, including a fresh install and an upgraded client with saved state of any age, binds automatically to a discovered registry that reports a valid identity and registers; no saved state blocks that. A bound client reconnects automatically to its matching registry wherever it is discovered. A bound client whose registry is no longer discoverable moves to a valid discovered registry, optionally after a short wait. Saved state the client cannot reconcile is recovered automatically under §3.1.2: the content and layout the client can read are kept, labels the registry can honor are kept, and fresh registry labels are taken otherwise; a claim or release the registry will not accept is dropped without losing content. Connecting never requires a manually provisioned file, owner verification, or user action.
-16. **FAST command-to-visible-client effect.** Every feature MUST keep the path from an accepted command to its visible client effect fast. Ordinary restore/recovery MUST NOT require screenshots or full-pane visual captures. Ordinary mutations MUST NOT repeatedly copy, serialize, or measure whole authority/window/pane payloads for quota admission, or refuse accepted semantic content because of fixed recoverable-state byte caps. Keep the single atomic durability commit needed for recoverable content, history, unread annotation frames, and stable identities; remove redundant captures, copies, serialization, and repeated persistence around it. Recover panes and windows lost to involuntary loss, and in 0.2.10-rc1 closed panes, from retained URL or HTML/source content and semantic state under §4.7/§4.8; in later releases an explicit close is final under §4.7.1. This invariant introduces no benchmark, timing threshold, or performance acceptance gate.
+16. **FAST command-to-visible-client effect.** Every feature MUST keep the path from an accepted command to its visible client effect fast. Ordinary restore/recovery MUST NOT require screenshots or full-pane visual captures. Ordinary mutations MUST NOT repeatedly copy, serialize, or measure whole authority/window/pane payloads for quota admission, or refuse accepted semantic content because of fixed recoverable-state byte caps. Keep the single atomic durability commit needed for recoverable content, history, pending drawings/Notes material, and stable identities; remove redundant captures, copies, serialization, and repeated persistence around it. Recover panes and windows lost to involuntary loss, and in 0.2.10-rc1 closed panes, from retained URL or HTML/source content and semantic state under §4.7/§4.8; in later releases an explicit close is final under §4.7.1. This invariant introduces no benchmark, timing threshold, or performance acceptance gate.
 
 
 ## 3. Transport and Discovery
@@ -199,7 +220,7 @@ Window rules:
 Pane rules (Phase 1 committed work, see §2.3):
 1. Each window may contain one or more panes, each with a stable internal numeric `paneId` and a registry-confirmed current visible numeric `paneLabel`.
 2. `paneId` is the internal routing key. `paneLabel` is the user-visible addressing token shown on the surface.
-3. Each pane has independent content, capture frame queue, taps, selection, scroll, and annotation state.
+3. Each pane has independent content, taps, selection, scroll and legacy annotation state. Saved Notes retain their original pane context but have independent identity and retention under the Notes contract.
 4. All screen-scoped OpenClaw tools target `{ surfaceId, paneId }`. `paneId` is **required**. OpenClaw first resolves the intended pane from `windowLabel` / `paneLabel` via `surf_ace_list`, then keeps using internal `paneId`.
 5. Pane lifecycle (create/split/resize/rename/close) is managed in-band; pane changes do not affect window-level session or mDNS state.
 6. **Local divider drag:** During a native touch or pointer resize, the client MAY render intermediate split weights locally for immediate feedback. Those positions are provisional: they do not increment topology revision, become durable, or produce committed lifecycle events. One successful gesture end commits the final weights as one client-authoritative topology mutation and then emits the matching topology event; a no-op end makes no mutation or event. Gesture cancellation, interruption, or process loss before that commit restores the last committed topology. If the final commit fails, existing panes and content remain usable, the provisional layout is reconciled to committed state, and compact status truthfully indicates the unsaved change. A completed gesture must serialize behind earlier local mutations and revalidate the targeted split against current authoritative topology; a stale preview must never replace a newer split or be replayed after restart. This follows Mike's responsive iPad resize request and the product ruling on its semantics.
@@ -527,7 +548,7 @@ This subsection applies Mike's explicit-close ruling of October 14, 2026: "When 
 2. **FC-2 Window final close.** When an explicit window close commits, the client SHALL apply FC-1 in that same atomic commit to the surface and to every pane in it, live or tombstoned, and SHALL write the release intent for its window letter. That same atomic commit SHALL advance the surface's topology revision exactly once in total, not once per pane, however many panes it closes, and every final-close record and release intent it writes, for the window letter and for each pane, SHALL bind that one advanced revision as its committed close/topology revision under §3.1.1.1(4). No response or event field is added to report it. `event.surface_removed` carries `recoverable: false`, and `surfaces.list` does not list the surface as restorable. *Source:* "When the user explicitly closes a pane or window"; the October 23, 2026 close-revision ruling quoted in §3.1.1.1(4). *Acceptance:* window `b` at topology revision 3 holds panes 7 and 8; closing `b` writes release intents for `b`, 7, and 8, each binding committed close/topology revision 4, and `surfaces.list` lists no restorable tombstone for `b`. Window `c`, opened at topology revision 0 and never split or rearranged, is closed; the release intents for `c` and its pane bind 1, and the allocator accepts them.
 3. **FC-3 Release and lowest-available reuse.** After a final close commits, the client SHALL deliver each release intent to the allocator, ahead of any label claim the client commits later. The allocator SHALL release the allocation once it verifies the release evidence under §3.1.1.1(4); later pane or window creation then receives the lowest available number or letter under §3.1.1.1(2). Window letters follow the same allocation, generation, release, and reservation rules as pane numbers in §3.1.1.1, keyed by surface identity, where lowest means earliest in the sequence `a`, `b`, … `z`, `aa`, `ab`, …. While the allocator is unreachable or a release outcome is unknown, the number or letter stays reserved and the release stays pending; no label is guessed. A release the allocator refuses is dropped, and release evidence from an earlier binding to a different registry is held without delivery, under §3.1.2 item 5(a). *Source:* "release its pane number or window letter for lowest-available reuse once the close commits". *Acceptance:* with live panes 1, 2, and 3, closing pane 2 and then splitting any pane gives the new pane number 2. With live windows `a` and `b`, closing `a` and then opening a window gives it `a`. If the allocator is offline when pane 2 closes, pane 2 is still gone and 2 is not reused until the allocator accepts the release.
 4. **FC-4 Involuntary loss restores.** When a pane or window is lost by involuntary loss, the client SHALL keep it restorable with the same stable identity, allocation generation, content/source, semantic history, and unread annotation state, and the allocator SHALL keep its pane number and window letter reserved. Restart restores it under §4.8 "Recoverable content and restart". This holds while the client stays bound to the same registry; labels held from before a new binding follow §3.1.2 item 4, and a claim the registry refuses follows §3.1.2 item 5(b). Closing an app's last window is an explicit window close even when the platform then exits the app; quitting the app with windows open is involuntary loss. *Source:* "Panes and windows lost to app quit, crash, disconnect, or restart do restore, with their labels kept reserved." *Acceptance:* with pane 5 live in window `a`, the app crashes or is quit; while it is down, no new pane anywhere in the fleet receives 5 and no new window receives `a`; on relaunch the same surface returns as window `a` (§3.1.1 item 2) with pane 5 labeled 5 and showing its content.
-5. **FC-5 Delivered data survives final close.** A final close SHALL NOT discard data already produced for consumers. Unread consumable records and sticky gaps in the closed pane's or surface's scopes stay readable and acknowledgeable by stable ID under §4.8 until acknowledged or reclaimed there, and a closed surface's annotation publisher partition drains under §4.10 item 5. A final close commits or publishes no open, uncommitted annotation frame. *Source:* the ruling's release scope, which preserves data and identity while separating explicit close from involuntary loss. *Acceptance:* a controller with two unread frames in pane 4 reads both after pane 4's final close; a window closed with three unaccepted publisher records still delivers all three to the registry.
+5. **FC-5 Delivered data survives final close.** A final close SHALL NOT discard data already produced for consumers. Unread consumable records and sticky gaps in the closed pane's or surface's scopes stay readable and acknowledgeable by stable ID under §4.8 until acknowledged or reclaimed there, and a closed surface's transitional annotation publisher partition drains under §4.10. Saved Notes and pending delivery keep their independent recovery obligations under the Notes contract. A final close commits or publishes no open, uncommitted annotation frame. *Source:* the ruling's release scope, which preserves data and identity while separating explicit close from involuntary loss. *Acceptance:* a controller with two unread frames in pane 4 reads both after pane 4's final close; a window closed with three unaccepted publisher records still delivers all three to the registry.
 6. **FC-6 Mixed versions.** A 0.2.10-rc1 or earlier client sends no release, so its closes keep their labels reserved until that client upgrades under FC-7. A client implementing this subsection whose allocator cannot yet verify generation-fenced release SHALL still complete the final close locally, keep the release pending, report the pending release in client diagnostics, and deliver it once a capable allocator is reachable, subject to §3.1.2 item 5(a). The allocator SHALL accept a release only for an allocation owned by the releasing client. *Source:* the release scope above. *Acceptance:* an interim client and a final-close client share one fleet; only the final-close client's closed numbers are reused.
 7. **FC-7 Upgrade from the interim contract.** When a client first starts a release implementing this subsection over persisted state from 0.2.10-rc1 or earlier, it SHALL, before admitting controllers or mutations (§4.6 rule 4), examine each retained pane and surface tombstone on its own. For each tombstone whose explicit-close origin it can prove, it SHALL apply FC-1 (pane) or FC-2 (surface) as if that close had just committed, including the release intents delivered under FC-3 and FC-6 and the data retention of FC-5, and the tombstone stops being restorable. A pane tombstone finalized on its own, outside any proven surface tombstone, binds, as its committed close/topology revision, the topology revision its interim close produced, as recorded with that close. A finalized surface tombstone binds the topology revision recorded in that tombstone advanced once, as FC-2 requires, and every pane tombstone finalized with it, whether or not that pane's own close origin is proven, binds that same single advanced revision; the pane's earlier recorded revision remains historical metadata only. A tombstone's explicit-close origin is proven only when the upgrading client can establish from persisted state that the tombstone was committed by an explicit close as defined in Terms; a tombstone that could have been committed by a path that also fires on involuntary loss is not proven. Each tombstone whose origin it cannot prove, and that no proven surface tombstone holds, stays restorable, with its identity, allocation generation, restore state, and labels reserved, exactly as under the interim contract. Live panes and windows in persisted state are involuntary losses under A3 and restore under FC-4. A proven surface tombstone is finalized whole: under FC-2 the explicit window close covers every pane the surface holds, live or tombstoned, so each nested pane tombstone is finalized with it even when that pane's own close origin is unproven. A nested pane tombstone inside an unproven surface tombstone is judged on its own: if proven, it is finalized and a later restore of that surface returns without that pane; if unproven, it stays with the surface, restorable and reserved. *Source:* the October 22, 2026 product ruling on interim-era tombstones: "finalize them at upgrade", "Panes or windows lost to quit, crash, disconnect or restart are not tombstones under A3 and keep restoring with labels reserved", and "If an upgrade cannot prove a tombstone came from explicit close, keep that one reserved and restorable." *Acceptance:* under 0.2.10-rc1, pane 4 is closed with `pane.close` and window `b` is closed with `surface.window.close`, while window `a` with pane 5 is still open when the app quits. After upgrade, neither pane 4 nor `b` is offered for restore, once the allocator accepts the releases, 4 and `b` are free again, so with no lower number or letter free the next new pane receives 4 and the next new window receives `b`, and window `a` returns with pane 5 labeled 5 and showing its content. If window `b` also held pane 9 as a tombstone whose own origin is unproven, pane 9 is finalized with `b` and 9 is released too. If `b`'s tombstone recorded topology revision 5 and pane 9's own interim close recorded revision 2, the releases for `b` and for 9 both bind revision 6. A tombstone whose persisted state cannot show it came from an explicit close, and that no proven surface tombstone holds, is still listed as restorable after upgrade, and its numbers are not reused.
 
@@ -545,6 +566,10 @@ This subsection applies Mike's explicit-close ruling of October 14, 2026: "When 
 This subsection is the compact canonical contract for a client advertising `surf-ace.lockless-multi-controller.v1`. A client that omits that capability is not admitted.
 
 #### Client-local mutation and topology authority
+
+The no-controller-write-queue rule below concerns live content/topology intent.
+It does not prohibit the display's durable pending Notes sync under the
+[Notes contract](specs/notes.md#fleet-authority-and-retention).
 
 1. Each client is the sole ordered authority for the surfaces it renders. Controllers communicate directly with the client, submit content/topology/lifecycle intent, and hold bounded read projections; no central coordinator, controller-side writable replica, CRDT, operational transform, offline write queue, or automatic stale-operation rebase exists.
 2. All mutations for one surface enter one client-owned FIFO seam. Topology requests carry `expectedTopologyRevision`; endpoint lifecycle requests carry `expectedSurfaceSetRevision`. The client compares at execution time, rejects mismatch with authoritative state, and requires explicit refresh/recompute/retry with a new request ID.
@@ -576,9 +601,15 @@ Items 1–2 are the 0.2.10-rc1 interim close contract. In later releases, explic
 
 #### Consumable truth, local projections, and dormant controllers
 
+These rules continue for non-note consumables and legacy compatibility state.
+They do not make Notes into cursor-retained consumables: the store, independent
+request state and retention in [Notes](specs/notes.md#fleet-authority-and-retention)
+govern Notes. Keep old saved records and pending deliveries recoverable before
+changing feed retention.
+
 1. The client owns one durable ordered consumable scope per pane and one per surface for non-pane consumables, storing shared records once by client `consumableSequence`, with independent per-controller cursor floors and at most one sticky structured gap per scope.
 2. It advertises finite positive `maxPaneConsumableRecords`, `maxPaneConsumableBytes`, `maxSurfaceConsumableRecords`, `maxSurfaceConsumableBytes`, `maxConsumableRecordBytes`, and `maxConsumableCursorStateBytesPerScope` (`G`). Bytes are exact versioned durable serialized bytes.
-3. Closed frames, taps, and ordinary-read content/history/topology occurrences are append records. Scroll, selection, page, playback position/state, and last navigation are latest-wins by kind/scope. One live frame per `(paneId, frameId)` coalesces by stable stroke ID; finalization appends one immutable record.
+3. Taps and ordinary-read content/history/topology occurrences are append records. Scroll, selection, page, playback position/state, and last navigation are latest-wins by kind/scope. Legacy frame projections retain their compatibility behavior during migration; new Notes revisions are complete immutable saves under the Notes contract.
 4. At record ingress the client applies declared coalescing and removes complete oldest records by sequence until count/bytes fit; an oversized candidate becomes explicit loss. Every affected cursor moves to the retained floor with one sticky `consumableGap` containing generation, lost range/counts/bytes/classes/cause. The client sends targeted `event.consumable_overflow`, writes durable diagnostics, and preserves the gap through close/restore/disconnect/dormancy/restart until acknowledged. Close/restore never creates payload pressure or loss.
 5. Pair/resume supplies a versioned scope snapshot; ordered deltas, `event.consumable_available`, and gap updates populate a bounded controller projection capable of the negotiated window. Ordinary `surf_ace_read` is one local transaction: return cached records and structured `consumableLoss`, durably advance only the projected cursor, and append an idempotent acknowledgement intent to a durable outbox. It never waits for network I/O. Only a client-accepted acknowledgement advances authoritative cursor/pending/gap truth; OpenClaw sends it through its connection job and the standalone CLI sends it during the next explicit networked invocation for every caller.
 6. The controller may present one alert per unread burst from projected client pending/gap truth, but cannot invent, clear, or own unread/loss truth.
@@ -595,7 +626,13 @@ Controller instance identity has only the uses allowed in §4.2. It does not par
 
 ### 4.9 General Standalone Surf Ace CLI and Reusable Consumers
 
-1. Surf Ace exposes one general standalone native Rust `surf-ace` CLI, directly callable by any local program, script, user, or agent. Tight Beam is one separate reusable-skill consumer of the identical installed executable through ordinary command execution; it does not own or redefine the executable, crate, package, commands, controller identity, runtime, configuration, state model, authority, or access gate. The delivered tree contains no Surf Ace MCP declaration/server/tool, MCP-only adapter, dedicated Surf Ace archetype, Tight-Beam-specific binary, or parallel fallback route. Attaching the Tight Beam skill changes neither the archetype identity nor unrelated archetype material. The only persistent foreground exception is the explicitly invoked annotation listener in §4.10; it is not installed or started automatically.
+The command recovery replacements in the governing summary still apply.
+Annotation watch/resume/ack/retire and their consumer state below are the
+Step 1 migration path, not the target agent workflow for Notes. New Notes use
+[notes list/get/accept/reply/wait](specs/notes.md#sending-and-answering) over the
+existing outbound session. Unrelated standalone control behavior is unchanged.
+
+1. Surf Ace exposes one general standalone native Rust `surf-ace` CLI, directly callable by any local program, script, user, or agent. Tight Beam is one separate reusable-skill consumer of the identical installed executable through ordinary command execution; it does not own or redefine the executable, crate, package, commands, controller identity, runtime, configuration, state model, authority, or access gate. The delivered tree contains no Surf Ace MCP declaration/server/tool, MCP-only adapter, dedicated Surf Ace archetype, Tight-Beam-specific binary, or parallel fallback route. Attaching the Tight Beam skill changes neither the archetype identity nor unrelated archetype material. Explicit foreground waits/listeners include transitional annotation listening in §4.10 and `surf-ace notes wait` under the Notes contract; neither is installed or started automatically.
 2. The existing direct-client command surface remains exactly `fleet-list`, `list`, `push`, `read`, `topology-intent`, `topology-realize`, `clear`, `annotations-remove`, `capture-pane`, `surface-intent`, `target-register`, and `target-apply`, with unchanged request, authority, and result semantics. Four separate registry-journal subcommands are added by §4.10: `annotations watch`, `annotations resume`, `annotations ack`, and `annotations retire`. `fleet-list` requires an explicit registry URL and reads registry-known inventory from the existing `fleet.topology` operation; it does not establish client reachability or supply client endpoints. It never infers registry configuration from environment or defaults. Inputs, acknowledgements, errors, and results are deterministic JSON. Endpoint, registry, state root, controller product label, and per-operation friendly chat label are external inputs; no machine, role, address, surface, topology, or provenance label is compiled in.
 3. One state root atomically retains the stable controller instance ID, bounded projection, sticky gaps, projected cursors, acknowledgement outbox, resume metadata, and unresolved request/receipt correlations. Direct client-directed stateful invocations use the existing OS lock. Annotation consumer state is stored in `annotations/<lowercase SHA-256 of UTF-8 consumerId>` and records the original ID for collision/corruption checks; it has its own lock. A foreground listener never holds the ordinary client-command lock and holds the consumer lock only for local state transitions, not while waiting for network events or writing output. `fleet-list` accepts the required state-root argument for a uniform CLI invocation but does not open or mutate it. `read` instead performs one locked local transaction, opens no connection, advances only projected consumption, and atomically queues idempotent acknowledgement intent.
 4. Every explicit client-directed network invocation connects directly to the public client WebSocket, pairs or resumes with the durable ID, reconciles client-ordered snapshots/deltas/gaps, flushes acknowledgements, resolves every uncertain request, performs the requested work if permitted, persists resulting state, and disconnects. `fleet-list` is separate: it makes one read-only request to the configured registry's existing `fleet.topology` operation, does not pair with a client, and reports registry-known inventory without asserting reachability or supplying endpoints. The §4.10 annotation commands instead connect directly to the configured registry WebSocket and never pair with or mutate a surface. No sidecar, daemon, resident MCP process, launchd/login item, autostart entry, or automatic persistent service participates.
@@ -607,7 +644,37 @@ Controller instance identity has only the uses allowed in §4.2. It does not par
 
 ### 4.10 Durable Registry Annotation Journal and Any-Agent Subscription (Post-v0.2.5)
 
-Mike's October 1 ruling authorizes a later-release, event-driven annotation subscription usable by any agent or script. Mike held this work until v0.2.5 shipped; that dependency is now satisfied. This section specifies the separate capability; it does not claim that a command, server journal, or client publisher is already shipped. It does not allocate a release number.
+**Transitional normative contract — retained for the in-service Step 1 journal.**
+[Surf Ace Notes](specs/notes.md) is the target authority for Notes revisions,
+requests, replies and the derived feed. The journal clauses below remain
+normative for existing drawings and deliveries until the authoritative Notes
+store can recover that saved material independently of the feed. Do not relax
+reader acknowledgement, retention, lease/fencing, deduplication, replay, cursor,
+error or compatibility protections before that migration boundary. This retained
+contract imposes no quota or journal/consumer model on the Notes store.
+
+**Already-authorized outbound Offline Done replacement.** The governing
+[outbound product contract](specs/outbound-display-product.md#presentation-input-and-annotations)
+supersedes every prerequisite below that makes frame publication wait for a
+final direct flush, `event.annotation_committed`, or proof of that direct-event
+exchange after interruption. Done exits and durably saves the completed frame
+and its delivery intent locally, including offline and when staging is full or
+gapped. The same source identity, sequence, context and bytes survive retry,
+relaunch and final pane/window close. Completed work held for later delivery is
+not converted into a gap merely because bounded staging is full. The publisher
+count/byte limits below bound the active staging prefix; recoverable pending
+completed delivery intent is retained outside that prefix until it can drain
+in source order. This is pending delivery, not a permanent archive or a Notes
+store quota. Other source-gap and rejection rules remain unchanged.
+
+The superseded direct-boundary prerequisites and their interrupted-finalization
+acceptance scenarios below are retained as legacy reference only to that extent;
+they do not override the Offline Done replacement. Other journal wire, consumer,
+retention and acceptance clauses remain transitional requirements. Earlier
+implementation-path planning below is historical context, not a restriction on
+the file scope or implementation order of this approved Notes revision. They do not
+authorize Notes wakes on drawing, pausing or Save/Done: only durable Send follows
+[the Notes notification contract](specs/notes.md#sending-and-answering).
 
 #### Authority and source records
 
@@ -914,6 +981,10 @@ These rules are normative for the lockless shared history model:
 ---
 
 #### `canvas` (v1 reserved, v2 required)
+
+These are content-viewer capabilities. Notes blank-sheet availability is a
+composer requirement on every supported Notes display and does not require
+this optional content wire kind. Saved Notes are not deleted by content clear.
 - `content.set` payload is optional: a background specification (`{ color, grid }`) or empty.
 - There is no underlying document — annotations are the primary artifact, not an overlay.
 - Snapshots do not extract or return visible text. When available, visible text
@@ -932,7 +1003,7 @@ These rules are normative for the lockless shared history model:
 - When available, closed captions or subtitles may appear in the separate
   settled `event.scroll` payload; snapshots remain image/metadata only.
 - Navigation events do not fire.
-- `content.clear` clears the video and all annotations.
+- `content.clear` clears the video and its legacy live overlay, not independently saved Notes.
 
 #### Protocol forward compatibility
 The `video` and `canvas` content types are included in the `ContentType` schema enum in v1 so that implementations can reject them with `unsupported_content_type` rather than `invalid_payload`. This preserves forward compatibility: a v1 surface that does not implement these types still handles the message gracefully. A surface advertises supported content types via `cap` bitmask in mDNS TXT and in the `pair.response` capabilities field.
@@ -943,7 +1014,7 @@ Authority reconciliation invariant: the client-authored stable IDs, labels, revi
 
 ## 7. Always-On Event Delivery
 
-This section specifies the existing direct surface-to-controller WebSocket stream. Once paired, the surface emits this event set without a surface-side subscribe/unsubscribe API. Registry-journal watch/resume in §4.10 is a separate optional stream and does not alter these events or their profile rules.
+This section specifies the existing direct surface-to-controller WebSocket stream. Once paired, the surface emits this event set without a surface-side subscribe/unsubscribe API. Registry-journal watch/resume in §4.10 is transitional. The Notes contract replaces annotation notification and reading only; unrelated events and their profile rules are unchanged. No transport event, pause or Save/Done implicitly requests an agent turn.
 
 ### 7.1 Minimum Deep Event Set (Default)
 
@@ -955,16 +1026,18 @@ Active events in `minimum_deep`:
 2. `event.tap` - resolved point-out tap/long-press. UI-navigation taps (link follows, button activations) are excluded from this event; they produce `event.navigation` instead.
 3. `event.selection` - semantically complete selection event. In v1 interoperability profile, only `kind:"text"` is guaranteed; `point`/`region` are reserved for v2 unless explicitly negotiated.
 4. `event.page` - full PDF page transition state.
-5. `event.navigation` - surface navigated away from pushed content (user followed a link or triggered in-page navigation). Carries the new URL and signals that any open capture frame or buffered annotation state should be considered stale relative to the original content. **Applies to `html` content type only.** Surfaces MUST NOT emit `event.navigation` for any other content type (`pdf`, `image`, `markdown`, `terminal`, `canvas`, `video`). If the provider receives a `NavigationEvent` while a non-HTML content type is active, it MUST discard it silently.
+5. `event.navigation` - surface navigated away from pushed content (user followed a link or triggered in-page navigation). Carries the new URL. A saved Notes view retains its original pixels and context; navigation does not rewrite it. **Applies to `html` content type only.** Surfaces MUST NOT emit `event.navigation` for any other content type (`pdf`, `image`, `markdown`, `terminal`, `canvas`, `video`). If the provider receives a `NavigationEvent` while a non-HTML content type is active, it MUST discard it silently.
 6. `event.snapshot_hint` - provider-internal control-plane event (reconnect/backpressure sync). NOT exposed in the OpenClaw register model.
 
-Drawing semantics in default mode:
-1. Surface does no stroke classification, shape recognition, or gesture interpretation.
-2. Surface accumulates raw strokes locally.
-3. Surface emits `event.drawing_flush` only when the flush gate fires.
-4. Each stroke has a stable unique `strokeId` (`stroke_<hex>`) assigned at capture time.
-5. Flush payload is an ordered array of strokes; each stroke remains independently addressable by `strokeId`.
-6. Surface keeps strokes rendered until explicitly removed by provider via `annotations.remove`.
+#### Transitional drawing transport (not Notes notification)
+
+The Step 1 drawing path may continue raw stroke batches and their stable stroke
+IDs while the existing journal is retained. The timing below describes only that
+compatibility transport. It does not settle a Notes revision, authorize model
+interpretation, notify a conversation, or turn a pause into Send. Saved Notes
+are complete immutable revisions with clean and marked captures under
+[Notes](specs/notes.md#a-note-is-a-saved-view). Automatic unread-burst reaction
+and consumptive dual-channel interpretation are superseded.
 
 Flush gate (trailing debounce model):
 1. Let `dirty=true` when new strokes were added since last successful send.
@@ -984,13 +1057,6 @@ Behavioral result:
 2. A slow drawer (long gaps between strokes) does not spam flushes — the timer resets on each new stroke.
 3. Continuous drawing without pause is force-flushed at most every 30s.
 4. There is intentionally no short/fast tier. Sending partial annotation batches mid-session would inundate OpenClaw and produce redundant passes. One flush per drawing session is the goal.
-
-Provider interpretation model:
-1. OpenClaw decides at interpretation time whether strokes are persistent (leave rendered) or consumed (call `annotations.remove`).
-2. No user mode switch is required.
-3. Surface is passive: it renders and flushes strokes, and removes only the explicit IDs requested by provider.
-4. Canonical consumed example: scratch-out gesture is interpreted by OpenClaw, then OpenClaw calls `annotations.remove` for scratch stroke IDs and separately edits/deletes the scratched content.
-5. Stroke visual attributes (color/width/opacity) are intentionally omitted from v1 wire schema; v1 interpretation uses stroke geometry and timing.
 
 ### 7.2 Optional Event Expansions (No Direct-Surface Watch Mode)
 
@@ -1036,14 +1102,11 @@ Event behavior rules:
 
 ### 7.4 Flush Send Indicator (UI Requirement)
 
-Surface must show a subtle visual send indicator while a drawing flush is in-flight to provider. See §15.5 for the required UI treatment of this indicator.
-
-Required behavior:
-1. Indicator becomes visible when `event.drawing_flush` transmission starts.
-2. Indicator remains visible while transmission is in-flight.
-3. Indicator hides immediately when transmission finishes (success or terminal failure).
-4. Indicator must be subtle but noticeable (for example corner badge, pulsing icon, or brief overlay).
-5. Indicator is only shown for drawing flush sends; no indicator when nothing changed.
+**Legacy drawing-path indicator only.** The Step 1 transport may retain its
+in-flight drawing-flush indicator during migration (§15.5). It shows transport
+activity, not local save, an agent request, acceptance or an answer. Notes
+instead distinguish the states in [Writing and saving](specs/notes.md#writing-and-saving).
+The former pulse requirement does not prescribe the Notes composer UI.
 
 ## 8. Errors and Close Codes
 
@@ -1113,7 +1176,12 @@ Required behavior:
 
 ## 10. JSON Schemas (All Message Types)
 
-The schema below defines every v1 application message type over WS.
+The schema below defines the existing v1 application message types over WS.
+Its drawing flush, annotation-commit and overlay-removal messages are legacy
+compatibility definitions during [Notes migration](specs/notes.md#migration-and-implementation-order).
+They do not define Notes revision/request/reply state, retention, locking or
+notification. The Notes contract supersedes their old annotation semantics;
+unrelated wire/control and presentation definitions remain in force.
 
 ```json
 {
@@ -2914,6 +2982,12 @@ Resolution: v1 interop scope is `ws` only; WSS/TLS profile is deferred to v2 and
 
 ## 12. Implementation Readiness Checks
 
+Annotation-specific checks below describe the legacy drawing path during
+[Notes migration](specs/notes.md#migration-and-implementation-order). They do not
+require Notes to flush on pause, clear a saved note on content replacement, or
+hold a pane lock. The approved Notes contract governs the staged replacement;
+unrelated control, transport and presentation checks retain their scope.
+
 Protocol is ready for implementation when these checks pass in integration tests:
 1. Provider can discover, connect, pair, push content, clear content, and get snapshot over WS only.
 2. Default `minimum_deep` profile emits `event.drawing_flush`, `event.tap`, `event.selection`, `event.page`, `event.navigation`, and provider-internal `event.snapshot_hint` without any direct-surface watch subscription call.
@@ -2940,61 +3014,36 @@ Implementation status: ready for implementation.
 
 ## 13. Provider → OpenClaw Event Routing
 
-This section specifies how surface events reach OpenClaw. It is intentionally separate from the WS protocol (Sections 3–10), which covers only the provider↔surface channel. The provider↔OpenClaw channel is a different seam with different requirements.
-
 ### 13.1 Design Principles
 
-1. **Augmentative, not invasive.** Normal Clawline message dispatch must have zero knowledge of Surf Ace. No Surf Ace logic runs in the inbound message critical path.
-2. **Tool-driven.** OpenClaw interacts with surfaces exclusively via explicit tool calls. The provider never injects context into an OpenClaw turn automatically.
-3. **Alerts are expensive.** Each alert fires an OpenClaw agent turn. The provider MUST minimize alerts while still ensuring OpenClaw can observe surface activity in a timely way.
-4. **No live network I/O in dispatch path.** The provider MUST NOT issue live `snapshot.get` calls (or any network calls to surfaces) as part of processing an inbound OpenClaw message.
+Normal Clawline message dispatch has no Surf Ace logic in its inbound critical
+path. Providers do not perform live snapshot/network calls as part of handling
+an inbound message. These unrelated dispatch constraints remain unchanged.
+For Notes, the old unread-burst alert gate is superseded by durable Send
+requests under [Sending and answering](specs/notes.md#sending-and-answering).
+Pausing, drawing transport, Save/Done and reading never wake an agent.
 
 ### 13.2 Client-Authoritative Consumable Scopes and Controller Read Projection
 
-In lockless mode, the client maintains the authoritative bounded pane/surface consumable scopes, records, cursor floors, pending truth, and sticky structured gaps defined in §4.8. Each controller maintains a bounded local projection populated asynchronously by pair/resume snapshots and client-authored ordered deltas over the existing connection. The projection has a current content snapshot, **two annotation channels**, typed **non-annotation registers**, projected cursor/gap state, and a durable acknowledgement outbox.
+**Non-note projections and legacy compatibility only.** The current content
+snapshot, non-annotation registers and their local read/acknowledgement behavior
+remain governed by §4.8 and §14.3. The former live-dirty/closed-frame model is
+superseded for Notes by complete immutable saved revisions. Notes are retrieved
+by stable ID or outstanding work from the store; reading them does not consume
+or accept a request. The original pane/entry and captured view remain intact.
+Do not reinterpret legacy queued frame bytes or delete their only copy during
+migration (§4.10).
 
-- **Current content snapshot:** local cached readback for the currently visible pane content, populated by content pushes, pair/snapshot sync, and reconnect snapshot state. It includes the normalized pushed content payload when that payload is locally known, so readback remains useful before a renderer snapshot arrives.
-- **Channel A — Live dirty channel (mutable):** near-real-time stroke deltas for the currently active context frame while the user is annotating.
-- **Channel B — Closed frame projection (immutable):** finalized append records retained authoritatively by the client within advertised scope bounds and projected locally until the controller reads/acknowledges them.
+#### Transitional legacy frame projections
 
-OpenClaw reads from this local projection only; no ordinary `surf_ace_read` call triggers a live network call to a surface. Local consumption durably queues an idempotent acknowledgement; only client acceptance advances authoritative cursor/pending/gap truth.
-
-**Scope:** At the OpenClaw boundary, reads are pane-scoped: `surf_ace_read(fingerprint, paneId)` targets the corresponding projected client pane scope. The client also owns one surface-level non-pane consumable scope. Per-history annotation/restore state remains CAP-bounded client state and opaque to the tool API.
-
----
-
-#### Annotation Context Frame Model (Context-Keyed Until Explicit Commit)
-
-Annotation data is keyed by **context** while its live frame remains open. A
-pause/re-entry before an explicit commit continues that frame; once
-`event.annotation_committed` is emitted, the frame is sealed and later
-annotation in the same context starts a new live frame. Mike's Oct 1 v0.2.4
-ruling makes this commit event—not a timeout or a context change—the boundary
-between same-context frames.
-
-A context key is:
-- OpenClaw-pushed content: active `contentId`
-- HTML user navigation context: normalized URL (fragment stripped, query preserved)
-- Non-URL types: `contentId` (or equivalent stable content identity)
-
-**Important invariants:**
-1. Scroll alone does **not** create a new context frame.
-2. Navigation/content change alone does **not** create a frame.
-3. A new frame is created only when annotation actually occurs in that context.
-4. Re-entering annotation mode in the same context before explicit commit appends to the same mutable context frame; after `event.annotation_committed`, re-entry opens a new live frame.
-
-Current content readback is separate from annotation frames. A content push updates the local current content snapshot, but does not create a live annotation frame or a closed annotation frame by itself.
-
-**Lifecycle (dual-channel semantics):**
-1. On first stroke in a context with no open frame, the client creates/opens the bounded mutable live-frame record.
-2. While annotating in that context, `event.drawing_flush` strokes coalesce deterministically by stable stroke ID into that client record and are projected through ordered deltas.
-3. Exiting annotation mode via **Done** records recoverable completion intent, pauses live writes, and requests `event.annotation_committed` only after pending `event.drawing_flush` delivery. Intent alone does not close or publish the frame. On restart, §4.10's ordered boundary proof governs recovery. If the user re-enters the same context before explicit commit, serialize re-entry with recovery and continue the same open frame; no delayed completion may seal strokes added after re-entry. After the commit is proven, same-context re-entry starts a new live frame.
-4. While annotation mode is active, pane content replacement and user navigation are blocked; there is no visibility switch until the user taps **Done**.
-5. After **Done**, any user navigation or explicit content replacement/clear (`content.set` / `content.clear`) is a normal context switch. The provider finalizes the current open frame before applying that switch, then opens/resumes the next context as needed.
-
-Note: This section governs **frame finalization** only. Transport flush/send cadence for `event.drawing_flush` remains governed by Section 7.1 flush-gate timing (`idleWindowMs` / `maxIntervalMs`).
-
-This preserves context-coherent payloads while still allowing OpenClaw to react during active annotation.
+On surfaces that still serve the direct-client legacy projection, retain the
+following frame fields, live/closed channels, batch precedence, cursor/read and
+stroke deduplication semantics. These are not the new Notes record or request
+model, and they do not make a read an acceptance or an answer. Their immutable
+source context remains readable during migration. The Offline Done replacement
+in §4.10 governs settlement on the outbound drawing path; no obsolete direct
+flush/commit prerequisite is reinstated. Legacy data-plane compatibility does
+not reinstate the historical OpenClaw alert gate in §13.3.
 
 **Frame structure (shared by live and closed channels):**
 
@@ -3084,28 +3133,29 @@ The following declared record classes handle non-annotation surface events. Appe
 
 Each record/live-frame ingress transaction applies declared coalescing, computes exact versioned serialized count/bytes, and removes complete oldest records by `consumableSequence` until the advertised scope bounds hold. An oversized candidate or removed unread range creates or extends one bounded sticky client `consumableGap` per affected controller/scope, sends targeted `event.consumable_overflow`, and writes durable diagnostics. Local reads project that gap as structured `consumableLoss`; they cannot invent or erase it.
 
-### 13.3 Alert Gate (Dual-Channel Activity Gate)
+<a id="133-alert-gate-dual-channel-activity-gate"></a>
 
-**Alert trigger:** the client sends targeted `event.consumable_available` when a scope transitions to pending or its gap generation changes. The controller may project one alert when unread annotation activity first appears, from either channel:
-- first live-dirty update since last read, or
-- first newly queued closed frame since last read.
+### 13.3 Historical Alert Gate (Dual-Channel Activity Gate)
 
-**Alert text:** `"Surf Ace updates pending on [screen name]"` (optionally include counts: live dirty present + queue depth).
-
-**Alert gate rules:**
-1. If local projected `alertFired=false` and client-authored pending/gap truth shows new unread activity, fire one alert and set local `alertFired=true`.
-2. While `alertFired=true`, suppress additional alerts for subsequent dirty deltas/frame closures.
-3. On `surf_ace_read`, reset local presentation `alertFired=false`; only a client-accepted acknowledgement clears authoritative pending/gap truth.
-
-This gives one alert per unread activity burst while still allowing live reads during annotation.
-
-**Alert timeout:** If `alertFired=true` and no `surf_ace_read` arrives within 10 minutes, reset `alertFired=false` so future activity can re-trigger.
-
-**Non-annotation events:** register-only updates do not independently trigger alerts in v1.
+**Historical annotation gate; superseded.** Neither first dirty ink, a pause,
+a closed frame, an unread burst nor a timeout authorizes a Notes wake. Only a
+durable Send request follows [the approved routing and wait contract](specs/notes.md#sending-and-answering).
+Non-annotation register updates do not independently trigger agent alerts.
 
 ### 13.4 OpenClaw Reads the Buffer
 
-OpenClaw uses one read tool:
+The legacy pane-local annotation read/consume path is replaced for Notes by
+`notes list`, `notes get`, `notes accept`, `notes reply` and `notes wait` as
+specified in [Notes](specs/notes.md#sending-and-answering). Current-content and
+non-annotation readback keep their existing §14.3 behavior. Feed or transport
+acknowledgement is not request acceptance or an answer.
+
+#### Transitional read precedence and deduplication
+
+The following applies only to existing direct-client legacy projections on
+surfaces that still serve them. It preserves their pane-local read contract
+and deduplication while Notes uses the store by permanent saved-work identity.
+It is not an automatic routing, notification or wake mechanism for Notes.
 
 **`surf_ace_read(fingerprint, paneId)`** — reads the current local content snapshot, live annotation state, closed frames (bounded), plus registers, for one pane. `paneId` is required.
 
@@ -3115,7 +3165,7 @@ Read order and behavior:
 3. Return closed frames from FIFO queue (up to 5 and within ~4 MB image budget).
 4. Include `pendingFrames` when queue remains.
 5. Return structured projected `consumableLoss`, retained range, and `cacheStatus`.
-6. In one durable local transaction, clear consumed projected registers, advance the projected cursor/live dirty set, remove returned frames, reset local alert presentation, and append an idempotent acknowledgement intent.
+6. In one durable local transaction, clear consumed projected registers, advance the projected cursor/live dirty set, remove returned frames, and append an idempotent acknowledgement intent.
 7. Return without opening a connection, waiting for a client round trip, or invoking snapshot/network I/O.
 8. OpenClaw's background sender transmits acknowledgements; the standalone CLI transmits them during the next explicit networked invocation for every caller. Reconnect reconciles the durable outbox, client cursor/gap generations, and missing projection ranges idempotently.
 
@@ -3130,20 +3180,18 @@ OpenClaw should use `contentSnapshot` for current pane content readback, priorit
 
 This preserves both goals: real-time reaction during active annotation and guaranteed catch-up for older context.
 
-**Tool surface continuity:** `surf_ace_read_buffer` remains deprecated/removed. No new mandatory read tool is introduced for v1 dual-channel; the existing `surf_ace_read` response shape is extended.
-
 ### 13.5 Alert Content
 
-The alert sent to the watcher session MUST be lightweight:
-- It names the screen and indicates pending update state (live dirty and/or closed frame queue depth).
-- It does NOT include frame payloads or stroke data in the alert body.
-- OpenClaw retrieves payloads via the `surf_ace_read` tool call.
+Notes requests are durable and queryable before notification. Lost notification
+leaves the request in the store. [Notes](specs/notes.md#sending-and-answering)
+is the routing/notification authority, replacing the prior screen-only alert.
 
 ### 13.6 What the Provider MUST NOT Do
 
-- **No live snapshot calls during inbound message handling.** Context injection that requires network round-trips to surfaces is forbidden in the Clawline admission/dispatch path.
-- **No automatic context enrichment.** Provider must not attempt to append surface state to OpenClaw messages pre-run. If OpenClaw wants current state, it calls `surf_ace_read`, which reads from local cache only.
-- **No multiple alerts per unread activity burst.** Once `alertFired = true`, the provider suppresses further alerts until OpenClaw reads (which re-arms the gate) OR the 10-minute alert timeout expires.
+No live snapshot calls or automatic surface-context injection are added to the
+inbound message path. Save/Done, pausing and feed reads do not wake an agent or
+mutate a request's acceptance/answer state. The optional Notes bridge does not
+make Surf Ace dependent on any one harness.
 
 ### 13.7 Relationship to Inbound Context Enrichment
 
@@ -3175,6 +3223,13 @@ Connection states visible to OpenClaw (via `surf_ace_list`):
 - `unreachable` — screen was discovered but repeated connection attempts have failed (backoff limit reached or mDNS record stale).
 
 ### 14.2 Read/Write Model
+
+For Notes, [the note store and request/reply contract](specs/notes.md) supersedes
+the consumptive annotation projection below. `notes list/get` query saved work;
+`notes accept/reply` are explicit request operations, and `notes wait` is the
+harness-independent foreground wait. Existing transport acknowledgement is
+not acceptance. The following read/write split continues for non-note control
+and current-content/non-annotation projections.
 
 OpenClaw's tool surface has a strict read/write split:
 
@@ -3442,6 +3497,12 @@ paneLabel      integer|null  Closed pane's visible label at the moment it was cl
 
 #### `surf_ace_read`
 
+**Transitional normative response for surfaces that still serve this legacy
+projection.** Preserve the fields, precedence and dedupe rules below during
+migration. They do not define Notes reads or consume/accept/answer a Notes
+request. [The Notes agent path](specs/notes.md#sending-and-answering) is the
+store-backed target; no obsolete OpenClaw alert routing is restored here.
+
 Read current cached content, dual-channel annotation state, registers, and structured loss from the bounded local projection for a pane. Read-only and local—no synchronous network call to the surface. `surf_ace_read` is pane-scoped at the OpenClaw boundary; the client decides which pane-history entry is visible and remains authoritative for records/cursors/gaps.
 
 Response includes:
@@ -3450,7 +3511,7 @@ Response includes:
 3. **Closed frame queue batch** (up to 5 and within ~4 MB image budget),
 4. **Structured non-annotation registers** (consumed on read).
 
-In one durable local transaction, returned frames/registers are consumed from the projection, projected cursor/live dirty markers advance, local alert presentation resets, and an idempotent acknowledgement intent enters the durable outbox. Client truth changes only after client acknowledgement acceptance; OpenClaw may deliver it in the background, while the standalone CLI delivers it during the next explicit networked invocation for every caller.
+In one durable local transaction, returned frames/registers are consumed from the projection, projected cursor/live dirty markers advance, and an idempotent acknowledgement intent enters the durable outbox. Client truth changes only after client acknowledgement acceptance; OpenClaw may deliver it in the background, while the standalone CLI delivers it during the next explicit networked invocation for every caller.
 
 **Params:**
 ```
@@ -3546,7 +3607,7 @@ readAt            epochMs
 **Delivery notes:**
 - Callers should inspect `liveFrame`/`liveDirtyStrokeIds` for near-real-time response while annotation is active.
 - Dedup is required when consuming both channels: use `strokeId`.
-- No new mandatory read tool was introduced; `surf_ace_read_buffer` remains deprecated.
+- This is the retained legacy projection path; Notes uses `notes list/get/accept/reply/wait`. `surf_ace_read_buffer` remains deprecated.
 
 ---
 
@@ -3588,7 +3649,9 @@ The image must come from the client-side rendered pane capture path, not from ca
 
 #### `surf_ace_read_buffer` (Deprecated)
 
-This tool is deprecated and removed in the capture frame model. Frame images are now included directly in each capture frame returned by `surf_ace_read`. Do not use this tool in new code. It is documented here only for historical reference.
+Historical, removed annotation-buffer API. New saved work uses
+[Notes reads](specs/notes.md#sending-and-answering); this is not an alternative
+request, acceptance or reply path.
 
 ---
 
@@ -3596,7 +3659,11 @@ This tool is deprecated and removed in the capture frame model. Frame images are
 
 Remove specific annotation strokes from a screen's drawing overlay by stroke ID. Write.
 
-**Note (dual-channel frame model):** In the dual-channel model, rendered strokes persist until the provider explicitly removes them or content changes under the normal content rules. The underlying context frame remains open on same-context re-entry only until `event.annotation_committed` is emitted (§13.2). Closed frames in the queue are immutable records and cannot be modified via this tool. `surf_ace_annotations_remove` only affects strokes currently rendered in the live annotation overlay. For most OpenClaw workflows, this tool is used to remove strokes from in-progress interaction (e.g., erasing a scratch-out gesture mid-session). Post-finalization frame handling is done at OpenClaw interpretation time (dedupe/ignore/act), not by mutating closed frames.
+**Legacy overlay operation only.** This tool removes strokes from the current
+legacy overlay; it cannot rewrite an immutable saved Notes revision, change
+what a request sent or erase a reply. Notes editing creates a complete new
+revision with its parent identified under [Notes](specs/notes.md#a-note-is-a-saved-view).
+The legacy operation's parameters/results below are retained for compatibility.
 
 **Params:**
 ```
@@ -3621,7 +3688,12 @@ remainingStrokeCount   int
 
 ### 14.4 Alert Routing
 
-When unread annotation activity first appears (live dirty update and/or closed frame queue growth), the provider fires one Clawline alert if none has fired for the current unread burst. Alerts route to `agent:main:main` by default. This is opaque to OpenClaw — there is no tool to configure routing.
+**Supersedes the historical default OpenClaw route.** Send targets the stable
+conversation reference on the captured entry, with a visible unassigned queue
+when absent or retired. The optional bridge wakes an idle destination only
+after the request is durable and queryable; any harness can use `notes wait`.
+See [Sending and answering](specs/notes.md#sending-and-answering). No default
+main session or current pane owner substitutes for that saved reference.
 
 ### 14.5 Tool Error Codes
 
@@ -3648,7 +3720,7 @@ Surf Ace implementation is not complete unless extension skills are present at t
 - Contributed extension skills.
 - An explicitly contributed system prompt, if the host supports one.
 
-The extension MUST NOT use `before_prompt_build`, `prependContext`, or `prependSystemContext` to attach static Surf Ace instructions. Annotation intent delivery remains a separate event-driven workflow: it may create a concrete follow-up turn for a settled annotation frame and image attachment, but it is not a static guidance channel.
+The extension MUST NOT use `before_prompt_build`, `prependContext`, or `prependSystemContext` to attach static Surf Ace instructions. Notes Send delivery remains a separate durable-request workflow under the Notes contract; Save/Done and pausing never create a follow-up turn. It is not a static guidance channel.
 
 Standalone-provider note: Surf Ace MAY run as a standalone extension without Clawline coupling, provided it implements gateway wake/routing plumbing comparable to existing channel extensions (for example, Discord-style wake + route behavior) rather than relying on Clawline-specific internal helpers.
 
@@ -3692,13 +3764,19 @@ The combined identity overlay is always visible and MUST be reported as an overl
 
 #### All platforms
 
-- **Finger/stylus button (👆):** A single drawing-input button MUST be present in the pane control bar at all times, including when annotation mode is inactive. Tapping it enables finger/stylus input as a drawing tool — entering annotation mode if not already active, or toggling finger draw on/off within an active pencil session.
-- **Apple Pencil (pencil platforms only):** Pencil contact with the screen MUST automatically enter annotation mode. No button tap is required.
-- **Done button:** While annotation mode is active, a **Done** button MUST be visible in the annotation pill. Tapping it exits annotation mode. No other gesture is required to exit.
+[The Notes composer](specs/notes.md#writing-and-saving) governs Notes input,
+Save/Done, Send, draft recovery, marker and recent-notes behavior. It supports
+text, ink, undo, erase, cancel and park/resume, and a blank sheet on every
+supported Notes display including Vision Pro. The composer holds its captured
+view; the pane can receive new content without destroying that draft.
 
 #### Annotation mode visual state (all platforms)
 
-When annotation mode is active, the pane MUST render a 2px accent border as the sole visual indicator. No badge, label, or additional chrome is added. Pane labels MUST remain visible. The navigation pill remains governed by history/content state; annotation controls stay in the separate annotation pill.
+**Step 1 transition only:** the existing drawing button/Pencil entry, Done
+control, annotation pill and 2px pane accent border remain compatibility
+behavior while the old drawing path is retained. The border-only/Done-only
+rule does not constrain the Notes composer or remove its approved cancel,
+marker, recent-notes and editing controls. Pane identity stays visible.
 
 #### Keyboard focus visual state (all platforms)
 
@@ -3708,10 +3786,11 @@ When keyboard focus is assigned to a pane, that pane MUST render a visible mid-g
 
 #### Behavioral constraints while in annotation mode (all platforms)
 
-These constraints are normative (duplicated here from §15.6 "While IN annotation mode" for completeness):
-- Scroll is disabled. The viewport is locked.
-- Link following is disabled. Taps do not navigate.
-- The drawing layer captures all touch and stylus input.
+The Notes composer owns drawing input and the captured view, not a pane-wide
+navigation/content lock. Park/resume and offering a newly arrived pane view
+separately preserve the original draft under [Writing and saving](specs/notes.md#writing-and-saving).
+The old scroll/link/content-replacement lock applies only to the Step 1 drawing
+path until its composer replacement is implemented (§4.10).
 
 ---
 
@@ -3721,7 +3800,8 @@ Surface chrome defaults MUST satisfy the following accessibility requirements:
 - All chrome controls MUST provide a minimum 44x44 touch target.
 - All chrome labels and controls MUST meet WCAG AA contrast.
 
-Electron keyboard defaults:
+Electron keyboard defaults (existing Step 1 drawing-mode bindings remain
+transitional; unrelated navigation, scrolling and focus defaults are unchanged):
 - `A` enters annotation mode.
 - `D` exits annotation mode via Done.
 - `Cmd-[` navigates Back.
@@ -3747,8 +3827,8 @@ Required defaults:
 - Composite provenance resolves trimmed entry-bound friendly-chat and provider/product values with localized `Unknown chat` / `Unknown provider` fallbacks and renders `{chat} — {provider}`. At or above measured `… — …` width both components remain with deterministic independent end truncation; between one-ellipsis and composite width it renders exactly `…`; below one-ellipsis width it occupies zero visual width. It never wraps or removes Back/Forward.
 - The provenance label is non-interactive. Its full localized accessible name is “Pushed by {chat}, using {provider}”; navigation announces the full provenance reached. User labels are bidi-isolated, displayed verbatim after trimming, and not translated.
 - Back/Forward controls appear only when history exists in that direction; hidden otherwise.
-- The right annotation pill contains annotation controls only: 👆 and, while annotation mode is active, Done. It MUST NOT contain the pane label or window label.
-- 👆 (drawing input) button is always present in the annotation pill.
+- The right annotation pill remains separate from navigation and pane/window identity. Its Step 1 controls (👆 and Done) are transitional; Notes controls and the composer follow [Writing and saving](specs/notes.md#writing-and-saving) and [Sending and answering](specs/notes.md#sending-and-answering).
+- The existing 👆 drawing-input button remains the Step 1 entry affordance during migration.
 - On iOS and iPadOS, the navigation and annotation pills MUST use native Liquid Glass-style capsule material/chrome for their background and border. Electron keeps its platform-specific pill styling.
 - Multiple panes in a window share a background; pane boundaries are indicated by a center divider only. Keyboard focus may add the visible focus affordance from §15.1, but it does not create a default target for OpenClaw routing and does not replace explicit `paneId` targeting.
 
@@ -3776,7 +3856,7 @@ History controls default behavior:
 
 Default user-visible handling for degraded or unavailable states:
 - Overlay restore failure shows a non-blocking toast plus a warning icon in the bottom controls.
-- Blocked navigation or blocked content replacement during annotation mode shows a small toast: `"Finish annotation (Done) to navigate"`.
+- The Step 1 drawing path retains its blocked-attempt toast: `"Finish annotation (Done) to navigate"`. Notes instead keep the draft in its composer when the pane changes; save and transfer failures remain visible with recoverable work and retry under the Notes contract.
 - Unsupported content renders a centered empty-state message.
 - The initial no-content/ready state MUST NOT render a centered "Surface Ready" or similar empty-screen indicator; the pane may show its normal idle background plus the always-visible identity overlay and controls.
 - Reconnect/resume state is shown via the window ID outline/text color in the identity overlay (see §15.7).
@@ -3785,15 +3865,11 @@ Default user-visible handling for degraded or unavailable states:
 
 ### 15.5 Drawing Flush In-Flight Indicator
 
-See also §7.4, which defines the flush send timing requirements.
-
-While a `drawing_flush` event is in-flight, the pane's annotation mode border MUST pulse. The pulse is a brightness/opacity oscillation on the existing 2px annotation accent border — it does not change color or add new chrome. The pulse starts when transmission begins and stops when transmission completes (success or terminal failure).
-
-Required behavior (normative, cross-referenced from §7.4):
-1. Indicator becomes visible when `event.drawing_flush` transmission starts.
-2. Indicator remains visible while the transmission is in-flight.
-3. Indicator hides immediately when transmission completes (success or terminal failure).
-4. The indicator is shown only during active flush transmissions — not during idle or non-drawing states.
+**Transitional drawing UI only.** Keep the Step 1 in-flight drawing-flush
+indicator with its existing send timing while that path is used (§7.4).
+It is not an agent notification or a substitute for the Notes states: local
+save, fleet receipt, acceptance and answer are distinct under
+[Writing and saving](specs/notes.md#writing-and-saving).
 
 ---
 
@@ -3805,6 +3881,10 @@ Content MUST fill the pane. The surface renders content at native resolution. Th
 
 #### While NOT in annotation mode
 
+These ordinary pane interaction rules also apply while a Notes composer holds
+its separate captured view. Only the transitional Step 1 pane drawing path
+retains the old pane-wide suspension.
+
 All of the following MUST be enabled, subject to what each content type supports:
 - **Scroll**: user can scroll through content that extends beyond the viewport.
 - **Link following**: taps on links navigate to the linked resource.
@@ -3812,14 +3892,13 @@ All of the following MUST be enabled, subject to what each content type supports
 
 #### While IN annotation mode
 
-All of the following MUST be enforced:
-- **Scroll disabled**: the viewport is locked in place.
-- **Link following disabled**: taps do not navigate.
-- **Drawing layer active**: the drawing layer captures all touch and stylus input. Normal content interaction is suspended.
-- **Pane visibility locked**: pane content replacement and user navigation are blocked until the user taps **Done**.
-- **Blocked attempt feedback**: if navigation or content replacement is attempted while annotation mode is active, the surface shows a small toast: `"Finish annotation (Done) to navigate"`.
-
-These constraints are synchronized with annotation mode state and are lifted only after the user taps **Done**. After **Done**, any user navigation or agent-driven content update is a normal context switch and follows the same pane-history rules as any other content change.
+For Notes, the composer holds the captured view and drawing input while the
+pane can receive new content. A draft stays on its original view and can be
+parked/resumed; offer the new view separately. [Notes](specs/notes.md#writing-and-saving)
+supersedes the former pane visibility/scroll/link lock and Done-only exit.
+The corresponding Step 1 lock and blocked-attempt toast remain migration
+behavior until that drawing path is replaced (§4.10); they do not govern the
+Notes composer. Unrelated browser interaction and presentation remain unchanged.
 
 ---
 
@@ -3842,7 +3921,12 @@ Connection state MUST be expressed through the window ID outline/text in the bot
 
 ## UI/UX Invariants Index
 
-This section is a consolidated copy/reference index of existing UI/UX mentions elsewhere in the document; it does not supersede the original normative or contextual locations.
+This section is a consolidated copy/reference index; it does not supersede its
+source requirements. Annotation-specific entries below distinguish the retained
+Step 1 drawing path from [the approved Notes composer](specs/notes.md#writing-and-saving).
+The December 29, 2026 Harklight approval supersedes the annotation-only parts
+of the earlier decision record below, including Done-only and pane-lock rules;
+unrelated decisions remain unchanged.
 
 **Decision record (Mike, 2026-10-01):** fleet-wide pane-number allocation and always-visible window/pane identity are restored and remain normative. The audit's other reviewed changes remain as-is and authorized: annotation mode retains its current Done-only control; Windows remains unsupported; screenshot capture does not return visible text; app-window open/close remains Spatial-only for now; internal pane IDs remain per-surface; OpenClaw-era items retain their current scope; label opacity and the single-pane iOS focus outline remain cosmetic/current behavior; and the larger history, lockless, and controller redesigns remain unchanged. None of those kept items is restored or broadened by this ruling.
 
@@ -3869,10 +3953,10 @@ Every named invariant in this index, including later single-invariant index entr
 - **Primary Addressing Handle** — "The window label is the primary addressing handle. It MUST be visible when the surface is at rest." Source: §15.1
 - **Pane Label Placement** — "Large floating translucent overlay in the bottom-right of the pane content area." Source: §15.1
 - **Pane Label Visibility** — "Every allocator-confirmed pane number is always visible as plain translucent bottom-right overlay text; it is never hidden by pointer movement, touch interaction, hover, content, connection state, or annotation mode. An unconfirmed pane shows no number." Source: §15.1
-- **Pencil Auto Entry** — "Pencil contact with the screen MUST automatically enter annotation mode." Source: §15.1
-- **Drawing Input Button (👆)** — "A single drawing-input button MUST be present in the pane control bar at all times." Source: §15.1
-- **Done Exit Control** — "While annotation mode is active, a Done button MUST be visible in the annotation pill." Source: §15.1 / §15.3
-- **Annotation Mode Visual State** — "When annotation mode is active, the pane MUST render a 2px accent border as the sole visual indicator." Source: §15.1
+- **Pencil Auto Entry** — Step 1 Pencil entry is transitional; Notes writing/input follows the approved composer. Source: §15.1 / Notes Writing and saving
+- **Drawing Input Button (👆)** — Step 1 drawing-button placement is transitional; Notes supports text and ink in its composer. Source: §15.1
+- **Done Exit Control** — Save/Done durably saves offline, queues sync and never wakes anyone; the Notes composer also supports cancel and park/resume. Source: Notes Writing and saving
+- **Annotation Mode Visual State** — The Step 1 pane accent border is transitional, not a border-only constraint on the Notes composer. Source: §15.1
 - **Two-Pill Control Rule** — "Navigation controls and current visible entry provenance live in the left navigation pill; annotation controls live in the right annotation pill." Source: §15.3
 - **Keyboard Focus Affordance** — "Keyboard-focused panes MUST render a visible mid-gray focus outline or equivalent affordance, legible on both white and dark-ish content backgrounds. iOS/iPadOS suppresses this outline for single-pane surfaces." Source: §15.1
 - **Explicit Pane Routing** — "Keyboard focus does not create a default target for OpenClaw routing and does not replace explicit `paneId` targeting." Source: §15.3
@@ -3880,20 +3964,20 @@ Every named invariant in this index, including later single-invariant index entr
 - **Accessibility Contrast** — "All chrome labels and controls MUST meet WCAG AA contrast." Source: §15.2
 - **Electron Shortcut Defaults** — "`A` enters annotation mode, `D` exits annotation mode via Done, `Cmd-[` navigates Back, `Cmd-]` navigates Forward, `Cmd-H/J/K/L` and arrow keys scroll the keyboard-focused pane by a 64px line increment, `PageUp`/`PageDown` scroll by an 85%-viewport page increment, `Cmd-Option-Shift-H/J/K/L` moves keyboard focus by pane geometry, and non-macOS Command-backtick cycles Surf Ace windows." Source: §15.2
 - **Unsupported Content Empty State** — "Unsupported content renders a centered empty-state message." Source: §15.4
-- **Blocked Attempt Toast** — "Blocked navigation or blocked content replacement during annotation mode shows a small toast." Source: §15.4 / §15.6
-- **Flush Indicator** — "While a `drawing_flush` is in-flight, the annotation mode border pulses." Source: §7.4 / §15.5
-- **Flush Indicator Completion Rule** — "The pulse starts when transmission begins and stops when transmission completes (success or terminal failure)." Source: §7.4 / §15.5
+- **Blocked Attempt Toast** — The Step 1 drawing lock retains its toast; Notes keeps its original draft when the pane changes. Source: §15.4 / §15.6
+- **Flush Indicator** — Drawing-flush indication is transitional transport feedback, not a Notes request. Source: §7.4 / §15.5
+- **Flush Indicator Completion Rule** — Notes distinguishes local save, fleet receipt, acceptance and answer; legacy flush indication follows its existing transport lifetime. Source: §15.5 / Notes Writing and saving
 - **Content Area Fill** — "Content MUST fill the pane." Source: §15.6
-- **Normal Interaction Affordances** — "Scroll, link following, and text selection are enabled while not in annotation mode." Source: §15.6
-- **Annotation Interaction Suspension** — "Normal content interaction is suspended." Source: §15.6
-- **Annotation Visibility Lock** — "Pane content replacement and user navigation are blocked until the user taps Done." Source: §15.6
-- **Post-Done Context Switch** — "After Done, any user navigation or agent-driven content update is a normal context switch." Source: §15.6
+- **Normal Interaction Affordances** — Scroll, link following and selection retain ordinary pane behavior; the Notes composer owns its captured view and drawing input. Source: §15.6
+- **Annotation Interaction Suspension** — Drawing input belongs to the Notes composer holding the captured view, not a pane-wide navigation lock. Source: Notes Writing and saving
+- **Annotation Visibility Lock** — The lock belongs to the composer; new pane content keeps the draft on its original captured view. Source: Notes Writing and saving
+- **Post-Done Context Switch** — Saved Notes keep their original pane/entry context and captured view after pane changes or close. Source: Notes A note is a saved view
 - **Native Overlay Visual Distinction Gap** — "There is no ... visual distinction protocol for those overlay marks." Source: §OT-1
-- **Viewport Overlay Positioning (iOS)** — "Position the `PKCanvasView` as a fixed overlay over the scroll view's visible area." Source: §A.1
-- **Viewport Overlay Positioning (Electron)** — "Position the annotation canvas element as a fixed overlay ... over the content frame." Source: §A.1
-- **No Explicit Browsing Modes** — "The surface always behaves like a real browser." Source: §A.7
-- **UI-Only Mode Distinction** — "This is the only surface-level mode distinction and it is UI-only." Source: §A.7
-- **Canvas Presentation** — "The surface renders a blank or gridded background." Source: §A.9
+- **Viewport Overlay Positioning (iOS)** — Legacy viewport overlays are transitional; Notes ink is in declared logical viewport points on the saved view. Source: Notes A note is a saved view
+- **Viewport Overlay Positioning (Electron)** — Legacy viewport overlays are transitional; Notes ink is in declared logical viewport points on the saved view. Source: Notes A note is a saved view
+- **No Explicit Browsing Modes** — The pane can receive new content while the Notes composer keeps the original draft. Source: Notes Writing and saving
+- **UI-Only Mode Distinction** — Step 1 annotation mode is transitional; Notes Save/Done and Send have separate durable meanings. Source: Notes Writing and saving / Sending and answering
+- **Canvas Presentation** — A blank sheet is available on every supported Notes display, including Vision Pro. Optional canvas content transport remains unchanged. Source: Notes Writing and saving / §6.1.1
 - **Native Overlay Model Markup Goal** — "Model markups render visually on the surface alongside (but distinguishable from) user strokes." Source: §A.12
 - **Future Interactive Affordances** — "widgets, buttons, state displays" may become part of a future native-overlay markup model. Source: §A.12
 
@@ -3991,211 +4075,84 @@ This appendix contains rationale context, background, and historical record for 
 
 ### A.1 Annotation Coordinate Space
 
-**Question:** Do annotation strokes live in screen coordinates (where the pencil touched the glass) or content coordinates (position within the scrollable document)?
-
-**Why it matters:** If screen coordinates, strokes made before and after scrolling are spatially disconnected and cannot be composed into a meaningful region. If content coordinates, strokes retain their document position across scroll and can be correctly bounded.
-
-**Constraint:** This is a hard implementation decision on iOS — it determines how the PencilKit overlay is positioned relative to the scroll view.
-
-**Decision: Viewport Coordinates**
-
-Annotation stroke points and bounding boxes are stored in **viewport coordinates** — the coordinate space of the visible surface area at the time of capture. Coordinates are NOT content coordinates (they do not account for scroll position).
-
-**Coordinate definition:**
-- Origin `(0, 0)` is the top-left corner of the visible viewport at capture time.
-- X increases to the right; Y increases downward.
-- Units are logical surface points, matching `SurfaceViewport.width` × `height`. The scale factor (`SurfaceViewport.scale`) is NOT applied — coordinates are in points, not physical pixels.
-
-**Coordinate space in the capture frame model:**
-
-In the capture frame model (see §13.2), each closed frame contains a viewport screenshot and strokes in the same viewport-at-capture-time coordinate space. Because annotation mode locks the viewport (see §15.6 "While IN annotation mode"), there is no scroll movement between screenshot and strokes — they are spatially coherent by construction. The frame-level `scrollOffset` can be used to map strokes to content-space position when needed:
-
-```
-content_x = stroke_bbox.x + frame.scrollOffset.x
-content_y = stroke_bbox.y + frame.scrollOffset.y
-```
-
-Note: `surf_ace_read_buffer` (the old composite buffer read tool) is deprecated and removed. Frame images are now included directly in each capture frame returned by `surf_ace_read`.
-
-**Wire protocol — stroke coordinate space (unchanged):**
-
-The wire `DrawingFlushEvent` continues to carry strokes in viewport coordinates. This is unchanged from the original v1 resolution. The surface-level implementation guidance below continues to apply:
-
-**Implementation on iOS (PencilKit):**
-
-Position the `PKCanvasView` as a **fixed overlay** over the scroll view's visible area — not inside the scroll view. PencilKit stroke coordinates are then naturally in viewport space and do not shift when the underlying content scrolls. The canvas does not scroll with the content.
-
-**Implementation on Electron (canvas):**
-
-Position the annotation canvas element as a fixed overlay (`position: fixed`, or `position: absolute` within a non-scrolling container) over the content frame. Canvas `(x, y)` coordinates are directly in viewport space.
-
-**v2 upgrade path:**
-
-In v2, the wire `DrawingFlushEvent` payload may optionally be extended with `scrollOffsetAtFirstStroke` / `scrollOffsetAtLastStroke` for surfaces that do not implement the annotation mode lock. In the capture frame model, this is unnecessary — the frame-level `scrollOffset` is authoritative.
-
-**Capture frame model note:** The coordinate ambiguity question is fully resolved by the frame design. Each finalized frame contains both (a) a viewport screenshot taken at frame open and (b) all strokes accumulated into that frame — both in the same viewport-at-open coordinate space. Because the surface is scroll-locked during annotation mode (see §15.6 "While IN annotation mode"), viewport motion does not occur while drawing. Image and strokes are in the same coordinate space by construction, with zero translation required. `scrollOffset` at frame open can map to content space when needed. No per-stroke `scrollOffset` capture is required — frame-level `scrollOffset` is authoritative.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#a-note-is-a-saved-view).
+Logical viewport points begin at the captured view’s top left; image pixels per point and presentation revision are declared. Clean image, marked preview and ink stay together. The original scroll/page/selection context is retained when available.
 
 ---
 
 ### A.2 Multi-Scroll Annotation Image Capture
 
-**Question:** If a user annotates the top of a long webpage, scrolls down, and annotates the bottom — how does the provider produce a meaningful image for OpenClaw?
-
-**Decision:** Multi-scroll behavior is handled by the dual-channel context model. Because annotation mode locks the viewport (see §15.6 "While IN annotation mode"), scrolling cannot occur while actively drawing. If a user annotates at scroll position A and re-enters the **same context before `event.annotation_committed` is emitted**, strokes append to the same context frame. Once the explicit commit is emitted, later same-context annotation starts a new frame; a true context switch also finalizes the previous frame and creates one for the new context when annotation starts there.
-
-OpenClaw may therefore receive one evolving context frame for multiple same-context sessions before commit, or multiple finalized frames after commit or across distinct contexts. `scrollOffset` at frame open remains the reference anchor for mapping to document-space.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#a-note-is-a-saved-view).
+The saved view is immutable. A URL or entry ID alone is not an exact current-pixel anchor; reopening a note opens that captured view. The former same-context mutable frame rule is superseded.
 
 ---
 
 ### A.3 Semantic Gesture Interpretation (Brackets Problem)
 
-**Question:** When a user draws `[` at one position and `]` far below it, their intent is "everything between these brackets." Raw stroke geometry alone cannot convey this — the provider would only see two curved strokes with a large gap. How does the system convey the user's region intent to OpenClaw?
-
-**Related:** Same problem applies to any multi-stroke semantic gesture where the intent spans content between the strokes rather than the strokes themselves.
-
-**Status:** Partially addressed by the capture frame model — full resolution requires on-device gesture classification (A.4).
-
-**With dual-channel context frames:** Bracket strokes and other multi-stroke semantic gestures can be accumulated into one finalized context frame across same-context annotation sessions only while the frame remains uncommitted. OpenClaw receives the frame stroke set plus viewport screenshot, reducing partial-geometry ambiguity.
-
-However, geometry-based inference of the "between" region still requires understanding that the strokes form brackets and that the intent is spatial span between them. This is the unresolved part. On-device classification (A.4) applied per finalized frame remains the most promising path: the surface classifies gesture intent for the frame stroke set before (or at) finalization and includes a `semanticHints` field. Design deferred to v2.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#a-note-is-a-saved-view).
+Text, ink and the original captured context travel in a complete saved revision. Gesture classification is not a new requirement of this ruling.
 
 ---
 
 ### A.4 On-Device Model Integration (Apple Foundation Model)
 
-**Question:** iOS devices with Apple Intelligence have an on-device foundation model available. Should the surface use it to classify stroke gestures (lasso, bracket, circle-for-emphasis, underline, cross-out, drawn box, etc.) before reporting to the provider?
-
-**Why it matters:**
-- OpenClaw receives classified intent rather than raw geometry — dramatically reduces ambiguity
-- On-device inference is fast and private
-- Resolves A.3 (bracket problem) and the point-out classification ambiguity
-- Raises question of confidence threshold: what does the surface report when classification is uncertain?
-
-**Related questions:**
-- Does the surface report raw strokes + classification, or classification only?
-- What is the fallback when on-device model is unavailable or below confidence threshold?
-- Does classification happen per-stroke, per-flush, or after a settling window?
-
-**With context-keyed frames:** On-device classification applies naturally **per finalized frame**. At frame finalization time (explicit `event.annotation_committed`, context-switch boundary, or explicit `content.set`/`content.clear` per A.8), the surface has the complete stroke set for that finalized unit. This is the ideal classification boundary: the model sees full gesture context before delivery. Classification at flush time (mid-session live deltas) would see partial stroke sets and is not recommended. A v2 `semanticHints` field in the frame structure is the right integration point.
-
-**Status:** Unresolved. Needs design session. The dual-channel frame model provides the right unit of analysis — classify at frame finalization, not at live-delta flush time.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#writing-and-saving).
+On-device classification remains outside the approved Notes requirements. The composer supports typed text and ink without requiring a model interpretation step.
 
 ---
 
 ### A.5 Point-Out vs. Passive Annotation
 
-**Question:** Is "point-out" (user explicitly directing OpenClaw's attention) a distinct surface behavior, or is it inferred by OpenClaw from existing event types?
-
-**Context:** Two modes of surface use were identified:
-1. *Point-out* — user highlights, boxes, or selects something, meaning "look at this specifically"
-2. *Passive* — user scribbles, writes, thinks on-screen; OpenClaw observes without explicit direction
-
-**Open sub-questions:**
-- Does the surface classify which mode is active, or does OpenClaw infer it?
-- Are point-out gestures a distinct register, or do they arrive as ordinary stroke/selection events?
-- For text selections (OS-level), the selected text is cleanly available — OpenClaw may not need an image at all. For drawn boxes or lasso regions, an image crop is needed. Should these be unified under one "attention region" concept?
-
-**Status:** Unresolved. Depends on A.4.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#sending-and-answering).
+Send explicitly creates a request for an exact saved revision. Drawing, pausing, Save/Done and reading do not invite an agent turn. Existing non-annotation tap/selection events remain unchanged.
 
 ---
 
 ### A.6 Image Request Scope and Cropping
 
-**Question:** When OpenClaw requests an image of a region, how is the region specified, and what exactly is composited?
-
-**Partially resolved:**
-- Images always include the annotation overlay rendered on top of content (never content-only or strokes-only)
-- OpenClaw specifies a region of interest rather than always requesting full-screen
-- Provider crops from locally cached render + live annotation layer
-
-**Still open:**
-- Is the region in screen coordinates or content coordinates? (Depends on A.1)
-- How current must the locally cached render be? If the user has scrolled since the last cache update, the crop is wrong.
-- Does the provider maintain a rendered image cache proactively, or only on demand?
-- For "full screen" requests, is the image the current viewport or the full scrollable content?
-
-**Status:** Partially resolved. Coordinate space is settled (viewport coordinates per A.1). In the capture frame model, each frame includes a viewport screenshot — OpenClaw receives the image directly in `surf_ace_read` without needing a separate buffer crop. The region-of-interest question is moot for closed frames (each frame image is already the viewport at capture time). For live/open frame inspection, every successful `snapshot.get` response includes the viewport screenshot; there is no image-inclusion request option.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#a-note-is-a-saved-view).
+Each saved view carries both its clean capture and ready-to-view marked preview. The old overlay-only image/read-buffer rule is superseded for Notes. Unrelated actual rendered pane capture stays governed by §14.3 and the outbound product contract.
 
 ---
 
 ### A.7 Surface Interaction Model: Modes vs. No Modes
 
-**Question:** Does the surface have explicit interaction modes (e.g. "navigation mode" vs. "markup mode"), or is it always one unified thing?
-
-**Design direction:** No explicit modes. The surface always behaves like a real browser. Full link following is supported — if OpenClaw pushes a website, the user should be able to use it as a website including hyperlinks. Pencil always draws annotations. Finger always does finger things: scroll, select text, tap elements, follow links. Point-out is not a mode — it is the natural byproduct of ordinary finger interactions (text selection, element tap) that happen to produce structured register entries.
-
-**Implications:**
-- Link navigation must be detected and reported as a content state change (URL change → navigation event → snapshot_hint)
-- Annotations should be buffered per URL (or per content hash for non-URL content) so that navigating away and back restores annotations to their previous state
-- The provider tracks which annotations belong to which URL; when the user returns to a URL, the annotation register is restored from that buffer
-- The model observes URL changes via the content state register and can react or ignore
-
-**Open sub-questions:**
-- Should the surface suppress link navigation when OpenClaw-pushed content is active, with an opt-in flag to allow it? Or always allow it?
-- How should annotation buffering handle URL fragments (#section) vs. full URL changes?
-- What happens to annotations when OpenClaw calls `surf_ace_push` with new content — are they cleared or preserved?
-
-**Decision:** On pencil-supported devices, pencil contact automatically enters annotation mode; fingers do normal operations (scroll, select, tap, follow links) by default. A single 👆 drawing-input button is always visible and, when tapped, adds finger drawing capability to annotation mode. On non-pencil platforms (Electron), that same 👆 button is the entry point for annotation mode and enables drawing input. This is the only surface-level mode distinction and it is UI-only; the wire protocol and register model do not change based on mode.
-
-**UI defaults alignment:** Drawing controls live in the annotation pill. The Done control appears in that pill while annotation mode is active. Blocked navigation or blocked content replacement during annotation mode produces a small toast directing the user to finish annotation first.
-
-**Data model:** The provider MUST store surface state in a context dictionary keyed by `contextKey`, where `contextKey` is:
-- For OpenClaw-pushed content: the `contentId` (e.g. `ct_a1b2c3d4`)
-- For user-navigated URLs (within an HTML push): the full URL string, normalized (fragment stripped, query preserved)
-- For non-URL content (images, PDFs): the content hash or `contentId`
-
-Each context record holds: `{ contentId?, url?, liveFrame?, liveDirtyStrokeIds?, closedFrameQueue, scrollPosition, selection, page, timestamps }`, where `timestamps` is `{ createdAt: EpochMs, lastActivityAt: EpochMs }` — `createdAt` is when the context record was first established (content pushed or first navigation), `lastActivityAt` is updated on every register write. Note: the old `annotations`/`drawBuffer` fields are replaced by dual annotation channels (`liveFrame` + `closedFrameQueue`).
-
-In v1, `content.set`, `content.clear`, and `event.navigation` still enforce hard-clear behavior at the surface rendering layer, but provider buffer retention is split:
-- interactive overlay state is cleared per protocol,
-- unread closed frames and live-frame bookkeeping are retained until `surf_ace_read` consumes them.
-
-Navigation to a new URL creates a new active context candidate, but context switch for frame finalization occurs only when annotation starts in that new context. Navigation alone does not create/finalize a frame.
-
-In v2+, restore-on-revisit will require a new wire operation (e.g. `content.restore`) or a `preserveAnnotations` flag on `content.set`. This is a **protocol change**, not a provider-side policy switch: v1 content replacement still hard-clears the drawing overlay at the surface level, and the provider cannot suppress this behavior unilaterally. The context dictionary is the right data structure for v2; the wire op to activate it is a v2 design item.
-
-**Implementation note:** Surface implementations should keep a context dictionary from day one. v1 already uses it for dual-channel buffering/finalization boundaries; v2 restore-on-revisit can layer on without storage rewrite.
-
-**Status:** Resolved for v1. Restore policy deferred to v2 (A.7 phase). Current UI defaults are specified normatively in §15.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#writing-and-saving).
+The Notes composer holds its captured view and drawing input. New pane content does not overwrite the draft; it is offered separately. Step 1 drawing mode remains transitional; its pane lock and Done-only controls are not the Notes target.
 
 ---
 
-### A.8 Frame Lifecycle When Context Never Changes (Explicit Annotation Settlement)
+<a id="a8-frame-lifecycle-when-context-never-changes-explicit-annotation-settlement"></a>
 
-**Decision:** Frame finalization uses an explicit surface signal, not a provider timeout heuristic. When the user exits annotation mode for a pane, the surface MUST emit `event.annotation_committed` after the final `event.drawing_flush` for that annotation session has been delivered. That event is the authoritative settlement boundary for same-context work.
+### A.8 Historical Frame Lifecycle When Context Never Changes (Explicit Annotation Settlement)
 
-Rules:
-1. Live channel remains authoritative for in-context work-in-progress while annotation mode is active.
-2. Closed-frame queue exists to preserve settled annotation sessions and older contexts until `surf_ace_read` consumes them.
-3. Same-context re-entry before the explicit commit continues the existing live frame.
-4. Once the prior session has been explicitly committed, same-context re-entry starts a new live frame.
-5. Frame finalization occurs on one of:
-   - explicit `event.annotation_committed` from the surface,
-   - context switch (different URL/content context with annotation starting there),
-   - explicit content replacement/clear (`content.set`/`content.clear`).
-6. Timeout-based finalization is not product truth. If a provider keeps a timer temporarily for backward compatibility with older surfaces, it MUST be fallback-only and MUST NOT override an explicit settle signal.
-7. Process interruption is not a settlement signal. If interruption occurs after completion intent is persisted but before the ordered final flush and explicit commit are durably evidenced, the client retains the recoverable frame with its identity, context, and strokes. It resumes or reconciles that boundary before creating a source-journal `frame_commit`; interruption alone is not source loss and does not create `source_gap`. Direct-path rendering and use remain available with truthful pending status if source completion cannot yet be proven. A proven direct boundary that has not yet reached the source journal may be published after restart with stable source identity; an already-persisted source record is retried byte-identically. Same-context re-entry before explicit commit remains in the same frame and is serialized so stale recovery cannot close newer strokes. This clarification follows Mike's October 1 explicit-commit/re-entry ruling and the product ruling on the crash window.
-
-Transport note: `event.drawing_flush` cadence remains independent. Flush events carry live stroke deltas during annotation mode; `event.annotation_committed` closes the session.
-
-Rationale: Annotation settlement is a surface-owned state transition ("Done"/annotation exit), not something the provider should guess from silence on the wire.
+**Historical annotation rationale; superseded for Notes.** See
+[the canonical Notes contract](specs/notes.md#writing-and-saving).
+Every save creates a complete immutable revision. A fresh note starts empty; an explicit edit identifies its parent. Save/Done is a durable local save and sync intent, never a wake, and does not depend on a direct drawing-flush/commit-event exchange.
 
 ---
 
 ### A.9 Content Types — Coverage and Gaps
 
 **Covered content types** and their fundamental character:
-- `html` — scrollable, navigable, links, dynamic. The full browsing case. All open questions in A.1–A.7 center on this type.
-- `pdf` — paginated, not URL-navigable. Annotations per page. Simpler than HTML.
-- `image` — static. No scroll. Annotations stay put. Easiest case.
+- `html` — scrollable, navigable, links, dynamic. The full browsing case. Notes keep the exact captured view even when the page later changes.
+- `pdf` — paginated, not URL-navigable. Notes retain available page context and the captured view.
+- `image` — static. No scroll. Notes still retain their original captured view.
 - `markdown` — rendered HTML, typically no links or interactivity. Simplified HTML.
 - `terminal` — live text stream, content changes continuously. Annotations on moving targets are conceptually difficult. Lower priority.
 
 **Added to spec (v1 reserved, v2 required):**
 
-**Video** (`video`) — fundamentally temporal rather than spatial. Annotations carry an optional `videoTimestamp` field anchoring strokes to playback position. Two additional registers: `playbackPosition` and `playbackState`. The multi-scroll / bounding-box problems from A.2/A.3 have a temporal analog here — strokes made at different playback times may span content that is no longer visible. Full semantics deferred to v2. See the `video` characteristics in §6.1.1.
+**Video** (`video`) — fundamentally temporal rather than spatial. The legacy annotation design proposed an optional `videoTimestamp`; it is not a new Notes anchoring requirement. Notes retain their captured view and available context. Two additional registers: `playbackPosition` and `playbackState`. The multi-scroll / bounding-box problems from A.2/A.3 have a temporal analog here — strokes made at different playback times may span content that is no longer visible. Full semantics deferred to v2. See the `video` characteristics in §6.1.1.
 
-**Blank canvas** (`canvas`) — an optional content type where annotations are the primary artifact and there is no underlying document. The surface renders a blank or gridded background. `content.clear` removes all annotations (same global rule as all content types). In v1, OpenClaw observes user strokes via the existing register model (read-only for the native annotation layer). OpenClaw does not need this content type in order to present draw-capable experiences, because normal HTML/SVG content can already render its own `<canvas>` or similar drawing UI. Dedicated native-overlay annotation writes remain undefined in v1 and would require a future protocol extension. Useful for whiteboard-style collaboration. See the `canvas` characteristics in §6.1.1.
+**Blank canvas** (`canvas`) — an optional content type where annotations are the primary artifact and there is no underlying document. The surface renders a blank or gridded background. Clearing pane content does not delete saved Notes; their independent identity and retention follow the Notes contract. The existing v1 overlay/register path is transitional; saved Notes follow the Notes contract. OpenClaw does not need this content type in order to present draw-capable experiences, because normal HTML/SVG content can already render its own `<canvas>` or similar drawing UI. Dedicated native-overlay annotation writes remain undefined in v1 and would require a future protocol extension. Useful for whiteboard-style collaboration. See the `canvas` characteristics in §6.1.1.
 
 **Default empty/degraded presentation:** Unsupported content should use a centered empty-state message. Blank-canvas presentations may use a blank or gridded background.
 
@@ -4232,7 +4189,7 @@ Multi-pane support — splitting a single Surf Ace window into multiple panes, e
 **Expected v2+ shape:**
 1. Advanced pane lifecycle/layout operations (nested split templates, persistent layout presets, pane groups).
 2. Full read/write scoping by `{ surfaceId, paneId }` across all tools and schema operations.
-3. Independent live dirty channel + closed-frame queue + register state per pane, with optional cross-pane coordination events.
+3. Non-annotation register state remains pane-scoped; saved Notes use the approved note/revision/request model rather than the historical live-dirty/closed-frame model.
 4. Ordering/dedupe contracts remain unchanged per pane.
 
 **Status:** Base multi-pane topology is Phase 1 committed work (§2.3). This subsection covers additional v2+ enhancements beyond Phase 1.
@@ -4270,7 +4227,7 @@ Dedicated native-overlay model markups may eventually become full interactive UI
 2. The displaced visible entry moves into the shared retained pool regardless of controller/session identity.
 3. Back/Forward navigation changes visibility only; it does not rewrite entry-bound content, revision, provenance, annotations, or controller cursors.
 
-**Related sections:** §3.1.1 (topology), §6.1.1 (pane lifecycle, history operations, and history routing rules), §13.2 (annotation buffering), §14.3 (`surf_ace_list` occupancy).
+**Related sections:** §3.1.1 (topology), §6.1.1 (pane lifecycle, history operations, and history routing rules), §13.2 (non-note projections and Notes transition), §14.3 (`surf_ace_list` occupancy).
 
 ### 15.8 Entry-Bound Composite Provenance
 
