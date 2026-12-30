@@ -63,8 +63,15 @@ impl Input {
             ),
             "get" => (1, &["--revision"]),
             "request" => (1, &[]),
-            "accept" => (1, &["--responder-id"]),
-            "reply" => (2, &["--responder-id", "--reply-id"]),
+            "accept" => (
+                1,
+                &[
+                    "--responder-id",
+                    "--acceptance-id",
+                    "--accepting-conversation-ref",
+                ],
+            ),
+            "reply" => (2, &["--responder-id", "--reply-id", "--acceptance-id"]),
             "retry" => (1, &[]),
             "pending" => (0, &[]),
             "bridge" => (0, &["--tightbeam"]),
@@ -148,14 +155,17 @@ fn committed(connection: &mut Connection, message: Value) -> Result<Value> {
         .unwrap_or("")
         .trim_start_matches("notes.")
         .to_owned();
-    let entity = if operation == "reply" {
-        message["replyId"].clone()
-    } else {
-        message["requestId"].clone()
+    let entity = match operation.as_str() {
+        "reply" => message["replyId"].clone(),
+        "requeue" => message["retirementId"].clone(),
+        _ => message["requestId"].clone(),
     };
     let value = expect_type(connection.exchange(message)?, "notes.committed")?;
     if value["receipt"]["operation"] != operation || value["receipt"]["entityId"] != entity {
         return Err(protocol("Mismatched Notes receipt"));
+    }
+    if operation == "requeue" && !value["receipt"]["applied"].is_boolean() {
+        return Err(protocol("Retirement receipt omitted applied"));
     }
     Ok(value)
 }
@@ -327,7 +337,33 @@ pub fn run(
                 .map(String::as_str)
                 .unwrap_or(controller);
             let mut message = json!({"type":format!("notes.{}", input.action), "requestId":arg(), "responderId":responder});
+            if input.action == "accept" {
+                message["acceptanceId"] = json!(input
+                    .flags
+                    .get("--acceptance-id")
+                    .cloned()
+                    .unwrap_or_else(|| id.clone()));
+                if let Some(reference) = input.flags.get("--accepting-conversation-ref") {
+                    message["acceptingConversationRef"] = json!(reference);
+                }
+            }
             if input.action == "reply" {
+                let acceptance = if let Some(id) = input.flags.get("--acceptance-id") {
+                    Some(id.clone())
+                } else {
+                    let listed = expect_type(
+                        connection.exchange(json!({"type":"notes.list"}))?,
+                        "notes.listed",
+                    )?;
+                    listed["requests"]
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|row| row["requestId"] == arg()))
+                        .and_then(|row| row["acceptanceId"].as_str())
+                        .map(str::to_owned)
+                };
+                if let Some(id) = acceptance {
+                    message["acceptanceId"] = json!(id);
+                }
                 message["replyId"] = json!(input
                     .flags
                     .get("--reply-id")
@@ -397,6 +433,77 @@ fn tightbeam(args: &[&str]) -> Result<Value> {
     }
     serde_json::from_slice(&output.stdout).map_err(protocol)
 }
+fn exact_destination(reference: &Value) -> Option<&str> {
+    let reference = reference.as_str()?;
+    let destination = reference.strip_prefix("tightbeam:").unwrap_or(reference);
+    destination.starts_with("agent:").then_some(destination)
+}
+
+fn reconcile_acceptance(
+    state: &State,
+    connection: &mut Connection,
+    request: &Value,
+    sessions: &[Value],
+    authority: &str,
+) -> Result<bool> {
+    let Some(destination) = exact_destination(&request["acceptingConversationRef"]) else {
+        return Ok(false);
+    };
+    // Never derive acceptance ownership from the captured route or responder UUID.
+    let expected = json!({"requestId":request["requestId"],"acceptanceId":request["acceptanceId"],
+        "responderId":request["responderId"],"acceptingConversationRef":request["acceptingConversationRef"]});
+    let key = format!("accepting:{}:{}", connection.fleet.id, expected);
+    let path = state.notes_path(&key);
+    let mut observed: Value = state::read_optional(&path)
+        .map_err(local)?
+        .unwrap_or_else(|| json!({}));
+    if sessions
+        .iter()
+        .any(|session| session["sessionKey"] == destination && session["state"] == "active")
+    {
+        observed["authority"] = json!(authority);
+        observed["visible"] = json!(true);
+        state::save_json(&path, &observed).map_err(local)?;
+        return Ok(true);
+    }
+    // Missing under a new/unknown authority, or never positively seen, is not retirement.
+    if observed["authority"] != authority || observed["visible"] != true {
+        return Ok(true);
+    }
+    if observed.get("result").is_some() {
+        return Ok(false);
+    }
+    let retirement = observed["retirementId"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    observed["retirementId"] = json!(retirement);
+    state::save_json(&path, &observed).map_err(local)?;
+    let operation_path = state.notes_path(&retirement);
+    let operation = match state::read_optional::<Value>(&operation_path).map_err(local)? {
+        Some(saved) => saved["operation"].clone(),
+        None => {
+            let mut message = expected;
+            message["type"] = json!("notes.requeue");
+            message["retirementId"] = json!(retirement);
+            message["retired"] = json!(true);
+            let operation =
+                json!({"operationId":retirement,"fleetId":connection.fleet.id,"message":message});
+            state::save_json(&operation_path, &json!({"operation":operation})).map_err(local)?;
+            operation
+        }
+    };
+    let result = write(state, connection, &operation)?;
+    observed["result"] = result.clone();
+    state::save_json(&path, &observed).map_err(local)?;
+    println!(
+        "{}",
+        json!({"v":1,"type":"notes.bridge.retirement","requestId":request["requestId"],
+        "acceptanceId":request["acceptanceId"],"retirementId":retirement,"receipt":result["receipt"]})
+    );
+    Ok(false)
+}
+
 // The installed Tightbeam interface has no advertised retirement event. Keep
 // Notes delivery responsive while a bounded read-only pass observes pending routes.
 const BRIDGE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
@@ -484,33 +591,47 @@ fn bridge(
         changed?;
         let round = (|| -> Result<bool> {
             let listed = expect_type(
-                connection.exchange(
-                    json!({"type":"notes.list", "filter":{"status":"pending", "unassigned":false}}),
-                )?,
+                connection
+                    .exchange(json!({"type":"notes.list", "filter":{"status":"outstanding"}}))?,
                 "notes.listed",
             )?;
             let requests = listed["requests"]
                 .as_array()
                 .ok_or_else(|| protocol("Missing Notes requests"))?;
-            let routable = |request: &&Value| {
-                request["conversationRef"]
-                    .as_str()
-                    .is_some_and(|reference| {
-                        reference
-                            .strip_prefix("tightbeam:")
-                            .unwrap_or(reference)
-                            .starts_with("agent:")
-                    })
+            let routable = |request: &&Value| match request["status"].as_str() {
+                Some("accepted") => {
+                    exact_destination(&request["acceptingConversationRef"]).is_some()
+                }
+                Some("pending") => {
+                    request["unassigned"] != true
+                        && exact_destination(&request["conversationRef"]).is_some()
+                }
+                _ => false,
             };
             if !requests.iter().any(|request| routable(&request)) {
                 return Ok(false);
             }
             let mut pending_routes = false;
+            let identity = tightbeam(&["identity", "current"])?;
+            let authority = identity["sessionKey"]
+                .as_str()
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| {
+                    failure(
+                        "bridge_failed",
+                        "Exact read principal is unknown; keep requests pending",
+                    )
+                })?;
             let sessions = tightbeam(&["list"])?;
             let sessions = sessions["sessions"]
                 .as_array()
                 .ok_or_else(|| protocol("Missing Tightbeam sessions"))?;
             for request in requests.iter().filter(routable) {
+                if request["status"] == "accepted" {
+                    pending_routes |=
+                        reconcile_acceptance(state, &mut connection, request, sessions, authority)?;
+                    continue;
+                }
                 let reference = request["conversationRef"].as_str().unwrap_or("");
                 let destination = reference.strip_prefix("tightbeam:").unwrap_or(reference);
                 // Other harness references remain available to their own notes wait consumers.
@@ -527,7 +648,7 @@ fn bridge(
                     .any(|s| s["sessionKey"] == destination && s["state"] == "active");
                 if let Some(mut prior) = state::read_optional::<Value>(&path).map_err(local)? {
                     // Notification dedupe must not hide a later retirement while work is pending.
-                    if !active {
+                    if !active && prior["authority"] == authority {
                         committed(
                             &mut connection,
                             json!({"type":"notes.unassign", "requestId":id}),
@@ -535,11 +656,16 @@ fn bridge(
                         prior["result"] = json!("unassigned");
                         state::save_json(&path, &prior).map_err(local)?;
                     } else {
+                        if active {
+                            prior["authority"] = json!(authority);
+                            state::save_json(&path, &prior).map_err(local)?;
+                        }
                         pending_routes = true;
                     }
                     continue;
                 }
-                let mut disposition = json!({"requestId":id,"destination":destination});
+                let mut disposition =
+                    json!({"requestId":id,"destination":destination,"authority":authority});
                 let mut unassigned = true;
                 if active {
                     let prompt = format!("Surf Ace durable request {id}. Expected exact destination: {destination}. If your current session differs from that destination, leave the request in the queue. Otherwise retrieve with surf-ace notes request {id}; accept before replying.");

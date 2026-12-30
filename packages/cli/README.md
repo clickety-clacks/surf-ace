@@ -58,8 +58,10 @@ operation stays available. Uncertain writes and other retry intents are retained
 Preserved legacy captures keep original context under `revision.legacy.record`
 and download the verified clean asset to `revision.legacy.cleanImagePath`,
 including older records with no ordinary view or marked preview. Request reads
-retain `viewId: null` and exact legacy revision attribution. Use the shipped
-guide and `help notes` for filters and complete syntax.
+retain `viewId: null` and exact legacy revision attribution. Each acceptance mints a fresh permanent claim ID. Pass an exact
+`--accepting-conversation-ref` to permit retirement recovery; it can differ from
+the captured route. Replies bind the current acceptance ID and retries keep the
+original claim. Use the shipped guide and `help notes` for complete syntax.
 
 `notes bridge --tightbeam enabled` explicitly opts into the optional Tightbeam
 consumer. It uses only supported `tightbeam list` and `tightbeam wake --key`
@@ -108,3 +110,12 @@ PDF fixture. Review the PNGs alongside the observed test display.
 python3 packages/cli/exercise/guide.py --cli "$CLI" --state-root "$CONTROLLER_STATE" \
   --website "$PROTECTED_SITE" --pdf "$PDF_FIXTURE" --out "$EVIDENCE"
 ```
+
+Accepted-responder recovery uses the additive shared `notes.requeue` contract.
+The bridge never wakes accepted work to test retirement. It requires prior
+positive visibility of the exact accepting session under the same configured
+Tightbeam org/read principal (`identity current`); unknown visibility or an
+unobserved accepting session leaves ownership intact. The saved permanent
+retirement operation compares the full current acceptance tuple and unanswered
+state in the service. A racing reply/replacement returns applied:false. Original
+request/revision, acceptance receipts, and reply history remain available.

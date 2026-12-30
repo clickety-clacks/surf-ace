@@ -149,7 +149,15 @@ A request with `viewId: null` still identifies its exact legacy revision;
 
 Accept records one responder, using the controller identity in your saved CLI
 state by default. Use the same state root for reply, or explicitly pass the
-same `--responder-id ID` to both. Concurrent waiters can see the same request;
+same `--responder-id ID` to both. Each accept mints a fresh permanent
+`acceptanceId` for that ownership claim; `--acceptance-id ID` can supply one.
+For recoverable Tightbeam ownership, pass `--accepting-conversation-ref REFERENCE`
+on accept using your exact accepting session, independently of the captured
+route. The bridge never infers it from the responder UUID. Reply looks up the
+current acceptance ID and retains it in the saved write; `--acceptance-id ID`
+can select it explicitly. Retry keeps the original claim and reply identity.
+A stale accept retry returns its original receipt and does not reacquire work.
+Concurrent waiters can see the same request;
 only one responder can accept it. Wait reconnects and queries outstanding
 work again after a disconnect. Its default is pending work; use
 `--status outstanding` to include accepted requests. A reply answers the
@@ -198,13 +206,30 @@ arrived. The hint contains only a durable request lookup and expected exact
 destination, never note contents, and tells a different receiving session to
 leave the request queued. The bridge saves successful dispositions,
 recovers pending work after reconnect, and keeps a blocking Notes changes
-reader open. While routed pending requests remain, it also reconciles those
-exact destinations every 30 seconds without another wake. When none remain,
+reader open. While routed pending work or identifiable accepted work remains, it also
+reconciles exact destinations every 30 seconds without another wake. When none remain,
 it blocks until the store changes, without periodic Tightbeam lookups. A
 repeated wake uses the same fleet/request key. Notification deduplication does
 not prevent a still-pending request from becoming unassigned if its destination
 has since retired. It never accepts a request, and quiet saves,
 Done, pause, transfer receipts and journal acknowledgements never wake anyone.
+Accepted work is silent: the bridge reads the exact `acceptingConversationRef`,
+not the captured route. It records positive visibility under the supported
+`identity current` read principal and only interprets later disappearance under
+that same configured org/principal as retirement. Never-observed or
+visibility-unknown accepting sessions remain accepted. Keep that authority and
+its visibility stable; the interface has no completeness flag, so this bridge
+cannot establish retirement across an unknown visibility change.
+
+For confirmed retirement, the bridge saves a permanent retirement ID and sends
+`notes.requeue` with the exact current acceptance tuple. The service atomically
+releases only an unanswered matching claim, preserving the request and sent
+revision and returning it pending/unassigned. A racing reply or replacement
+claim yields `applied: false`; its ownership/history stays intact. Receipt
+`applied` is reported in structured `notes.bridge.retirement` output. Reconnect
+reuses the saved retirement ID; an uncertain saved operation is also recoverable
+with `notes pending` and `notes retry`. Get returns acceptance history when
+provided by the service. Unknown legacy accepting conversations are not retired.
 Stop the bridge process to opt out; requests remain queryable in the store.
 
 ## Work with panes
