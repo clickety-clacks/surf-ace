@@ -120,6 +120,8 @@ productExercise: try {
   let dropAssignment;
   let rejectFrame;
   let holdNotesSaveReceipt;
+  let observeDisplayWrite;
+  let loseJournalReceipt;
   proxyHTTP = createServer();
   desktopProxy = new WebSocketServer({ server: proxyHTTP });
   desktopProxy.on("connection", (client) => {
@@ -134,6 +136,7 @@ productExercise: try {
     const queued = [];
     client.on("message", (data, binary) => {
       if (silent) return;
+      if (!binary) observeDisplayWrite?.(JSON.parse(data.toString()));
       if (!binary && rejectFrame) {
         const message = JSON.parse(data.toString());
         if (message.type === "annotation.append" && message.record.kind === "frame_commit") {
@@ -157,6 +160,10 @@ productExercise: try {
     upstream.on("message", (data, binary) => {
       if (silent) return;
       if (!binary && holdNotesSaveReceipt?.(JSON.parse(data.toString()))) return;
+      if (!binary && loseJournalReceipt?.(JSON.parse(data.toString()))) {
+        client.terminate();
+        return;
+      }
       if (!binary && dropAssignment && dropAssignment(JSON.parse(data.toString()))) {
         client.terminate();
       } else if (client.readyState === WS.OPEN) {
@@ -728,13 +735,12 @@ productExercise: try {
       }) + "\n");
       chrome.close();
       await stop(desktop);
-      // Model an upgrade from the journal-only state: preserve all old saved
-      // drawings and pending IDs, remove only the new optional Notes store.
+      // Restart with every saved/pending record intact. An actual old-schema
+      // import needs a separately seeded historical profile, never deletion of
+      // current Notes originals to manufacture one.
       const legacyEnvelope = JSON.parse(await readFile(statePath, "utf8"));
       const legacyPending = structuredClone(legacyEnvelope.state.annotations);
-      delete legacyEnvelope.state.notes;
-      delete legacyEnvelope.state.notesMigration; // absent in a journal-only profile
-      await writeFile(statePath, JSON.stringify(legacyEnvelope));
+      const savedNotes = structuredClone(legacyEnvelope.state.notes);
       desktop = launch(buildB, "desktop-offline.log");
       const offlineChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
       offlineChrome.socket.close();
@@ -744,7 +750,8 @@ productExercise: try {
       assert.deepEqual(migratedNote.revision.views[0].strokes, queued.frame.strokes);
       assert.equal(migratedNote.revision.views[0].conversationRef, conversationRef);
       assert.equal(migratedNote.requestId, undefined, "Migrating old work never sends it");
-      assert.deepEqual(migrated.annotations, legacyPending, "Migration preserves the active legacy queue");
+      assert.deepEqual(migrated.annotations, legacyPending, "Restart preserves the active legacy queue");
+      assert.deepEqual(migrated.notes, savedNotes, "Restart preserves existing Notes originals");
       const migratedView = migratedNote.revision.views[0];
       assert.equal(migratedView.origin.sourceEventId, queued.sourceEventId);
       assert.equal(migratedView.origin.sourceEpoch, legacyPending.windows.find(window =>
@@ -757,6 +764,19 @@ productExercise: try {
       assert.deepEqual(migrationOriginal.frame, queued.frame);
       const migratedIdentity = migratedNote.revision.revisionId;
       let lostNotesReceipt;
+      const displayWrites = [];
+      observeDisplayWrite = message => {
+        if (["notes.save", "notes.recover", "annotation.append"].includes(message.type))
+          displayWrites.push(structuredClone(message));
+      };
+      let droppedJournalReceipt = false;
+      loseJournalReceipt = message => {
+        if (message.type !== "annotation.appended" || droppedJournalReceipt ||
+            !displayWrites.some(write => write.type === "annotation.append" &&
+              write.record.sourceEventId === queued.sourceEventId)) return false;
+        droppedJournalReceipt = true;
+        return true;
+      };
       holdNotesSaveReceipt = message => {
         if (message.type !== "notes.committed" || message.receipt.entityId !== migratedIdentity) return false;
         lostNotesReceipt = message.receipt;
@@ -775,6 +795,13 @@ productExercise: try {
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online);
+      await until(() => lostNotesReceipt, Boolean);
+      assert(!displayWrites.some(write => write.type === "annotation.append" &&
+        write.record.sourceEventId === queued.sourceEventId),
+        "A lost Notes receipt must block linked frame append");
+      assert((await localState()).annotations.windows.flatMap(window => window.pending)
+        .some(item => item.sourceEventId === queued.sourceEventId), "Pending original remains recoverable");
+      holdNotesSaveReceipt = undefined;
       const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
       assert.equal(delivered.entryId, loaded.entryId);
       await until(() => journal.find(({ record }) => record?.sourceEventId === queued.sourceEventId), Boolean);
@@ -782,7 +809,21 @@ productExercise: try {
       assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
-      await until(() => lostNotesReceipt, Boolean);
+      await until(() => droppedJournalReceipt, Boolean);
+      const frameAttempts = () => displayWrites.filter(write => write.type === "annotation.append" &&
+        write.record.sourceEventId === queued.sourceEventId);
+      await until(frameAttempts, attempts => attempts.length >= 2);
+      const canonicalWireRecord = record => {
+        const copy = structuredClone(record);
+        delete copy.frame.image.transferId; // transport lease, not saved material
+        return copy;
+      };
+      assert.deepEqual(canonicalWireRecord(frameAttempts()[0].record),
+        canonicalWireRecord(frameAttempts()[1].record), "Lost journal receipt replays original frame/epoch/sequence");
+      assert.deepEqual(frameAttempts()[0].notesRevision, {
+        noteId: migratedNote.revision.noteId, revisionId: migratedIdentity,
+        viewId: migratedNote.revision.views[0].viewId,
+      }, "Journal append explicitly links the saved original");
       await until(localState, state => !state.annotations.windows.flatMap(window => window.pending)
         .some(item => item.sourceEventId === queued.sourceEventId));
       partitioned = true;
@@ -794,10 +835,10 @@ productExercise: try {
       const uncertain = await until(localState, state => state.notes?.records.some(note =>
         note.revision.revisionId === migratedIdentity));
       const uncertainNote = uncertain.notes.records.find(note => note.revision.revisionId === migratedIdentity);
-      assert.equal(uncertainNote.saveReceipt, undefined, "Lost receipt remains uncertain locally");
+      assert(uncertainNote.saveReceipt, "Notes receipt is durable before journal dequeue");
       assert.deepEqual(uncertainNote.revision, migratedNote.revision, "Restart cannot rewrite an uncertain save");
       assert.deepEqual(uncertain.notesMigration.find(item =>
-        item.origin.sourceEventId === queued.sourceEventId), migrationOriginal,
+        item.origin.sourceEventId === queued.sourceEventId).frame, migrationOriginal.frame,
         "Journal delivery cannot discard raw migration custody");
       assert.equal(uncertain.notes.records.filter(note =>
         note.revision.views.some(view => view.origin.frameId === queued.frame.frameId)).length, 1,

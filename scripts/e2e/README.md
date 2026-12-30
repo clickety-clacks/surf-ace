@@ -102,16 +102,15 @@ Full isolated journey execution is a release check; writing coverage does not
 claim that the journey has passed.
 
 Step 2 extends that same desktop journey with quiet Done (no request), a
-journal-only upgrade fixture that preserves pending IDs while creating a Notes
-copy, offline Send and visible retry with stable request identity, fleet receipt,
+preservation restart that keeps saved Notes originals and pending IDs, offline Send and visible retry with stable request identity, fleet receipt,
 agent acceptance, and answered/reply text in the pane controls. The responder
 uses the public Notes protocol against the disposable fleet; it does not test
 the optional notification bridge. The Apple rotation/offline journey adds
 distinct Done/Send controls, Send-pending feedback, retry and relaunch retention.
 These are authored assertions; syntax checks do not establish a journey pass.
-The upgrade fixture removes only the optional Notes field from a stopped
-profile and retains legacy drawings and queue data. It models an old schema,
-rather than claiming an actual older binary was installed. Apple receipt,
+The preservation restart retains every Notes record, drawing and queue item.
+It does not manufacture an upgrade by erasing saved material or claim an older
+binary was installed. Apple receipt,
 acceptance and reply display still require isolated runtime qualification.
 
 The repaired display journey sends after Done without reopening Draw, asserting
@@ -122,10 +121,23 @@ preservation of the sent parent and its reply. This tests the startup migration
 boundary; it does not claim an interactive Step 3 edit composer. The Apple
 journey also sends the saved view after Done and background/foreground recovery.
 
-The display repair follow-up also drops Notes save receipts while allowing the
-legacy journal to drain, then restarts offline. It asserts unchanged revision
+The display repair follow-up also drops Notes save receipts and asserts that the linked frame cannot append
+until its Notes receipt arrives. It then drops a journal receipt and checks
+replay of the identical original frame, epoch and sequence with an explicit
+revision link, then restarts offline. It asserts unchanged revision
 identity and captured content, raw migration input custody including original
 source event/epoch/sequence, and reuse of that revision on retry. The reply
 assertion checks the separate reply surface within its viewport after resizing
 and restoring the window. These extend the existing journey; no runtime pass is
 claimed by the static syntax check.
+
+Association repair coverage is written against display revision
+`915820844e362f40c3deee961fb8b6577c94c9c1`, consuming association contract
+`d7d9a0499b37c186a6648becbf5a5975e87691b7`. These assertions require the real
+compatible service implementation; a scripted receipt or contract alone does
+not establish service support. Existing drawing and final-close assertions
+remain in place. Apple offline coverage repeats Send on the retained saved
+view after relaunch and requires visible pending/error state and retry controls.
+Static syntax/whitespace checks establish neither Apple compilation nor a
+product journey pass. Full journeys run only for release qualification using
+the isolated Ops allocation and cleanup procedure above.

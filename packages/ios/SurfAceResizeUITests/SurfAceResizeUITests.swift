@@ -72,6 +72,18 @@ final class SurfAceResizeUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(saved.waitForExistence(timeout: 15))
         XCTAssertTrue(saved.label.contains("Send pending"), saved.debugDescription)
+        // Sending the retained saved view again must neither enter Draw nor
+        // conceal an unresolved transfer. Original work remains visible.
+        XCTAssertFalse(done.exists)
+        XCTAssertTrue(send.exists)
+        send.tap()
+        let retainedSend = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            saved.exists && saved.label.contains("Saved on device") &&
+            (saved.label.contains("Send pending") || saved.label.contains("Retry"))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [retainedSend], timeout: 15), .completed)
+        XCTAssertFalse(done.exists)
+        XCTAssertTrue(retry.exists)
         attachRecoveryScreenshot("Offline Send survives relaunch with retry")
         XCUIDevice.shared.orientation = .portrait
     }
