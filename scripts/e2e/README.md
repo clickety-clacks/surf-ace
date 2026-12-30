@@ -111,3 +111,17 @@ unchanged-request deduplication, and reported redirection with cancellation and
 unassignment (including cancellation too late). It never invokes a live bridge.
 These assertions establish CLI/consumer behavior; service durability and display
 Save/Send behavior require their respective journeys.
+
+The same Notes journey reads preserved legacy drawings with empty `views`
+through both `get` and `request`: original context/record and exact sent revision,
+verified clean bytes, no invented geometry or marked preview, and rejection of a
+mismatched asset descriptor even after caching. These fixtures cover CLI reads,
+not legacy journal import or display migration.
+
+Notes scripted long polls race their event against socket closure and join both
+waiters; subprocess cleanup terminates, then kills and reaps an unresponsive
+child. To check only that fixture lifecycle (without a CLI build, product journey
+or live bridge), run `python3 packages/cli/exercise/notes_cleanup.py` with the
+journey's Python `websockets` dependency installed. It covers disconnect during
+long poll, preservation of an original assertion during server teardown,
+notification, cancellation and an unresponsive test-owned subprocess.

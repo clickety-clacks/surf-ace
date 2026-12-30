@@ -8,6 +8,28 @@ from pathlib import Path
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
+async def until_closed(socket, event):
+    """A disconnected consumer cannot keep a scripted long poll alive."""
+    ready = asyncio.create_task(event.wait())
+    closed = asyncio.create_task(socket.wait_closed())
+    try:
+        await asyncio.wait((ready, closed), return_when=asyncio.FIRST_COMPLETED)
+        return ready.done() and not closed.done()
+    finally:
+        for task in (ready, closed):
+            task.cancel()
+        await asyncio.gather(ready, closed, return_exceptions=True)
+
+
+async def stop(child):
+    if child.returncode is None:
+        child.terminate()
+    try:
+        await asyncio.wait_for(child.communicate(), 2)
+    except asyncio.TimeoutError:
+        child.kill()
+        await child.communicate()
+
 DESTINATION = "agent:notes-example"
 
 
@@ -23,6 +45,13 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
     request = {"requestId": "request", "noteId": "note", "revisionId": "sent",
                "viewId": "view", "conversationRef": DESTINATION,
                "status": "pending", "unassigned": False}
+    legacy_record = {"sourceId": "old-drawing", "paneId": "original-pane",
+                     "entryId": "original-entry", "conversationRef": DESTINATION,
+                     "context": {"url": "https://example.com/old", "page": 3,
+                                 "selection": "original selection"},
+                     "strokes": [{"points": [{"x": 7, "y": 9}]}]}
+    legacy = dict(revision, views=[], legacy={"record": legacy_record, "cleanImage": asset})
+    corrupt_asset = False
     requests = []
     writes = []
     reads = []
@@ -64,17 +93,23 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                 elif kind == "notes.asset.get":
                     assert m["asset"] == asset
                     blob = descriptor(png, "image/png")
+                    if corrupt_asset:
+                        blob["sha256"] = "0" * 64
                     await reply("notes.asset", asset=blob)
+                    if corrupt_asset:
+                        continue
                     await transmit(socket, png, blob)
                 elif kind == "notes.wait":
                     assert m.get("filter", {}).get("unassigned") is True
                     waiting.set()
-                    await available.wait()
+                    if not await until_closed(socket, available):
+                        return
                     await reply("notes.available", requests=requests)
                 elif kind == "notes.changes":
                     if m["after"] != "0":
                         await bridge_idle.put(True)
-                        await changed.wait()
+                        if not await until_closed(socket, changed):
+                            return
                         changed.clear()
                     await reply("notes.changed", sequence="1", reset=False, notes=[])
                 elif kind in {"notes.accept", "notes.reply", "notes.unassign"}:
@@ -115,13 +150,12 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                 env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         async def call(*args, code=0):
             child = await start(*args)
-            out, err = await child.communicate()
+            try:
+                out, err = await asyncio.wait_for(child.communicate(), 5)
+            finally:
+                await stop(child)
             assert child.returncode == code, (args, out, err)
             return json.loads(out)
-        async def stop(child):
-            if child.returncode is None:
-                child.terminate()
-            await child.communicate()
 
         # A synced save is readable, but has no request and cannot release wait.
         assert (await call("list"))["requests"] == []
@@ -162,6 +196,28 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         assert len(reply_writes) == 2 and len(replies) == 1
         assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
         assert (await call("get", "note"))["note"]["state"] == "open"
+
+        # Old drawings without portable geometry retain the original record.
+        modern = revision
+        revision = legacy
+        request["viewId"] = None
+        for command in (("get", "note"), ("request", "request")):
+            result = await call(*command)
+            saved = result["revisions"][0]
+            assert saved["revisionId"] == "sent" and saved["text"] == "original"
+            assert saved["views"] == []  # No fabricated geometry or marked preview.
+            assert saved["legacy"]["record"] == legacy_record
+            assert set(saved["legacy"]) == {"record", "cleanImage", "cleanImagePath"}
+            assert Path(saved["legacy"]["cleanImagePath"]).read_bytes() == png
+            if command[0] == "request":
+                assert reads[-1]["revisionId"] == "sent"
+                assert result["requests"][0]["viewId"] is None
+        # Even an already cached clean image must have its descriptor verified.
+        corrupt_asset = True
+        failed = await call("request", "request", code=1)
+        assert failed["code"] == "protocol_error", failed
+        corrupt_asset = False
+        revision = modern
 
         # PATH contains only a job-owned fake for Tightbeam; no live bridge calls.
         fake = root / "fake-bin"
