@@ -111,16 +111,15 @@ New `live_delta` records declare the same version and point units, presentation
 revision and optional conversation reference, but remain partial ink, not a
 finished drawing or a request for action. Done with no new strokes emits no
 frame. A second drawing of a view contains only that session's new strokes.
-Incoming show is refused while drawing; finish Done and repeat the show.
-Save failure leaves the drawing available to retry and shows the failure.
+Content replacement and navigation are refused while drawing; finish Done and repeat the command.
+Save failure leaves the drawing available to retry and shows the failure. If the existing delivery queue is full, Done keeps the drawing open for retry after queued deliveries resume; it does not replace the new completed drawing with a gap.
 
 Older saved and queued records without `formatVersion` remain readable and
 are replayed without relabelling their coordinates: legacy Electron strokes
 are normalized fractions; legacy Apple strokes are logical points. Do not
 assume units from an unversioned record alone. Existing journal cursors,
 consumer acknowledgements, deduplication and source-gap semantics are unchanged.
-Saved originals and prior completed drawings remain in local durable state;
-upgrades do not rewrite pending records into the new format.
+Existing saved drawings and pending records keep their current storage and journal retention rules; upgrades do not rewrite pending records into the new format.
 
 ## Work with panes
 

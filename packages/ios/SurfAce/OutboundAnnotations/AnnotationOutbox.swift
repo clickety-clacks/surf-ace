@@ -260,7 +260,17 @@ struct AnnotationOutboxState: Codable, Sendable {
 
     /// The caller commits the completed drawing and this draft before sending.
     mutating func stageDone(_ frame: CompletedAnnotationFrame, source: OutboundAnnotationSource) throws -> String {
-        try stage(frame: frame, delta: nil, source: source)
+        if frame.formatVersion != 1 { return try stage(frame: frame, delta: nil, source: source) }
+        var candidate = self
+        let eventId = try candidate.stage(frame: frame, delta: nil, source: source)
+        guard candidate.windows.contains(where: { window in
+            window.pending.contains(where: { $0.sourceEventId == eventId && $0.frame != nil })
+        }) else {
+            throw NSError(domain: "Drawing", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                "Drawing delivery queue is full; work retained. Retry Done after queued deliveries resume"])
+        }
+        self = candidate
+        return eventId
     }
 
     /// Stage only the incremental payload supplied by the existing drawing flush.
@@ -365,7 +375,7 @@ struct AnnotationOutboxState: Codable, Sendable {
                      entryId: frame.entryId, sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
                      kind: "frame_commit",
                      frame: .init(formatVersion: frame.formatVersion, coordinateSpace: frame.coordinateSpace,
-                                  presentationRevision: frame.presentationRevision, conversationRef: frame.conversationRef,
+                                  presentationRevision: frame.formatVersion == 1 ? frame.presentationRevision : nil, conversationRef: frame.conversationRef,
                                   markedPreview: frame.markedPreview, frameId: frame.frameId, contextKey: frame.contextKey, url: frame.url,
                                   openedAt: frame.openedAt, updatedAt: frame.updatedAt, viewport: frame.viewport,
                                   strokes: frame.strokes, image: image))

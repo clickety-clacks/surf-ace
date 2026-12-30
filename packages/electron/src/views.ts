@@ -1424,7 +1424,7 @@ export class Views {
         url,
         title: contents.getTitle(),
         loading: contents.isLoadingMainFrame(),
-        drawingMode: drawingMode ?? this.drawings.has(pane.id),
+        drawingMode: drawingMode ?? (this.drawings.has(pane.id) || this.drawingStarts.has(pane.id)),
         viewport: this.viewport(frame, pane),
       };
     }

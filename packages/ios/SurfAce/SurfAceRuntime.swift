@@ -6834,18 +6834,20 @@ extension SurfAceRuntime {
                     return
                 }
                 let upload = try await prepareOutboundUpload(request, on: connection)
-                if request.action == "show",
-                   outboundDrawingStarts.contains(Self.outboundFrameKey(targetSurface.surfaceId, targetPane.paneLineageId)) {
-                    pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = "Finish drawing (Done) before replacing this pane"
-                    throw SurfAceFleetError("annotation_mode_active", "Finish drawing (Done) before replacing this pane")
-                }
                 let result: SurfAceFleetFields
                 do {
+                    let replacesContent = ["show", "clear", "history.move", "close"].contains(request.action)
+                    let opening = request.action == "close" && request.arguments["scope"] == .string("window")
+                        ? outboundDrawingStarts.contains(where: { $0.hasPrefix(targetSurface.surfaceId + ":") })
+                        : outboundDrawingStarts.contains(Self.outboundFrameKey(targetSurface.surfaceId, targetPane.paneLineageId))
+                    if replacesContent && opening {
+                        throw SurfAceFleetError("annotation_mode_active", "Finish annotation (Done) to navigate")
+                    }
                     result = try await adapter.outboundEdit { state in
                         try SurfAceOutboundCommands.edit(request, file: upload, state: &state)
                     }
                 } catch {
-                    if request.action == "show" {
+                    if ["show", "clear", "history.move", "close"].contains(request.action) {
                         pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = error.localizedDescription
                     }
                     if upload?["kind"] == .string("localFile"), let name = upload?["name"]?.fleetString {
@@ -7346,15 +7348,7 @@ extension SurfAceRuntime {
                     guard let window = outbound.windows[surfaceId], let ref = window.panes[lineage] else {
                         throw SurfAceFleetError("superseded", "The drawing pane has changed")
                     }
-                    var annotations = pane.history.visible.annotations.fleetObject ?? [:]
-                    var previous = annotations["previousDrawings"]?.fleetArray ?? []
-                    if annotations["drawingData"]?.fleetString?.isEmpty == false {
-                        var saved = annotations
-                        saved.removeValue(forKey: "previousDrawings")
-                        previous.append(.object(saved))
-                    }
-                    pane.history.visible.annotations = .object(["drawingData": .string(""), "strokesById": .object([:]),
-                                                                "previousDrawings": .array(previous)])
+                    pane.history.visible.annotations = .object(["drawingData": .string(""), "strokesById": .object([:])])
                     begun.windowRef = window.ref
                     begun.paneRef = ref
                     if begun.fleetId == nil { begun.fleetId = outbound.selectedFleet }
@@ -7369,9 +7363,6 @@ extension SurfAceRuntime {
                    let draft = outbound.drawingDrafts?.removeValue(forKey: paneRef),
                    draft.entryId == pane.history.visible.historyEntryId, !draft.strokes.isEmpty {
                     let origin = draft.source(in: outbound)
-                    var savedFrames = outbound.savedDrawingFrames ?? [:]
-                    savedFrames[draft.frameId] = draft
-                    outbound.savedDrawingFrames = savedFrames
                     var eventId = ""
                     try outbound.editAnnotations { eventId = try $0.stageDone(draft.completed(), source: origin) }
                     var references = outbound.annotationReferences ?? [:]

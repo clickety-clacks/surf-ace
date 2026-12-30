@@ -112,7 +112,14 @@ export function bindFirstFleet(state: AnnotationOutboxState, fleetId: string): v
 export function stageDone(
   state: AnnotationOutboxState, completed: CompletedAnnotationFrame, source: AnnotationSource,
 ): string {
-  return stage(state, { kind: "frame_commit", frame: completed }, source);
+  if (completed.formatVersion !== 1) return stage(state, { kind: "frame_commit", frame: completed }, source);
+  const candidate = structuredClone(state);
+  const eventId = stage(candidate, { kind: "frame_commit", frame: completed }, source);
+  if (!candidate.windows.some(window => window.pending.some(item => item.kind === "frame_commit" && item.sourceEventId === eventId))) {
+    throw new Error("Drawing delivery queue is full; work retained. Retry Done after queued deliveries resume");
+  }
+  state.windows = candidate.windows;
+  return eventId;
 }
 
 /** Stage only the incremental payload from an existing drawing flush. */
@@ -290,7 +297,7 @@ function payloadRecord(window: SourceWindow, pending: PendingPayload, transferId
     bytes,
     record: {
       ...base, entryId, kind: pending.kind,
-      frame: { ...frame, presentationRevision, image: {
+      frame: { ...frame, ...(frame.formatVersion === 1 ? { presentationRevision } : {}), image: {
         transferId, byteLength: String(bytes.length), mediaType: "image/png",
         sha256: createHash("sha256").update(bytes).digest("hex"),
       } },

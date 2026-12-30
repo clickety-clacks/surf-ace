@@ -31,7 +31,6 @@ export type Pane = {
   targets?: Record<string, NativeTarget>;
   targetEpoch?: number;
   drawings?: Record<string, { eventId: string; frame: CompletedAnnotationFrame }>;
-  savedDrawingFrames?: Record<string, CompletedAnnotationFrame>;
 };
 export type Tree = Pane | {
   splitId: string; children: Tree[]; direction: "horizontal" | "vertical"; weights: number[];

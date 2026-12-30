@@ -154,16 +154,16 @@ export type NativeDescriptor = {
 export type ShowArgs = {
   kind: "url" | "terminal";
   url: string;
-  conversationRef?: string;
   friendlyChatName?: string;
   providerName?: string;
+  conversationRef?: string;
 } | {
   kind: "html" | "markdown" | "pdf" | "image" | "canvas" | "video";
   file: Blob;
-  conversationRef?: string;
   friendlyChatName?: string;
   providerName?: string;
   sourcePath?: string;
+  conversationRef?: string;
 };
 
 export type AgentHello = {
@@ -831,14 +831,6 @@ export type JournalStroke = {
 };
 
 export type JournalFrame = {
-  /** Version 1: points from the captured viewport's top-left; scale is PNG pixels per point. */
-  formatVersion?: 1;
-  coordinateSpace?: "viewport-points";
-  presentationRevision?: number;
-  conversationRef?: string;
-  /** Ready-to-view PNG, base64 encoded, with the same dimensions as image. */
-  markedPreview?: string;
-
   frameId: string;
   contextKey: string;
   openedAt: number;
@@ -847,6 +839,11 @@ export type JournalFrame = {
   strokes: Array<JournalStroke>;
   image: Blob;
   url?: string;
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
+  markedPreview?: string;
 };
 
 export type ProducerSource = {
@@ -876,12 +873,15 @@ export type ProducerRecord = {
   sourceEventId: string;
   source: ProducerSource;
   kind: "live_delta";
-  formatVersion?: 1; coordinateSpace?: "viewport-points"; presentationRevision?: number; conversationRef?: string;
   entryId: string;
   frameId: string;
   viewport: Viewport;
   strokes: Array<JournalStroke>;
   sourceTimestamp: string;
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
 } | {
   sourceEpoch: string;
   sourceSequence: string;
@@ -952,12 +952,15 @@ export type JournalRecord = {
   sourceEventId: string;
   source: JournalSource;
   kind: "live_delta";
-  formatVersion?: 1; coordinateSpace?: "viewport-points"; presentationRevision?: number; conversationRef?: string;
   entryId: string;
   frameId: string;
   viewport: Viewport;
   strokes: Array<JournalStroke>;
   sourceTimestamp: string;
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
 } | {
   sourceEpoch: string;
   sourceSequence: string;

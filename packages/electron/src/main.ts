@@ -331,8 +331,6 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       const eventId = stageDone(state.annotations, frame, source);
       livePane.drawings ??= {};
       livePane.drawings[frame.entryId] = { eventId, frame };
-      livePane.savedDrawingFrames ??= {};
-      livePane.savedDrawingFrames[frame.frameId] = frame;
     }
     await store.save(state);
     if (done) {
@@ -778,8 +776,19 @@ async function command(message: Command, media: MediaLane) {
   }
 }
 
+const contentReplacementActions = new Set(["show", "clear", "history.move", "native.launch", "target.apply"]);
+
+function drawingBlocksCommand(message: Command, pane: Pane, window: LocalWindow): boolean {
+  const affected = message.action === "close" && message.args.scope === "window" ? panes(window.tree) : [pane];
+  return (contentReplacementActions.has(message.action) || message.action === "close") && affected.some(item => views.drawing(item.ref));
+}
+
 async function executeCommand(message: Command, key: string, signature: string, staged?: string) {
   let detachFailure: EditError | undefined;
+  const selected = resolve(store.state, message.target);
+  if (selected && drawingBlocksCommand(message, selected.pane, selected.window)) {
+    return store.order(() => commitCommand(message, key, signature, staged));
+  }
   if (appliance.bridge) {
     try {
       const resuming = !!store.state.receipts[key]?.nativeClose;
@@ -1178,6 +1187,7 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
           }));
         }
         if (liveView.drawingMode) {
+          views.paneNotice(paneRef, "Finish annotation (Done) to navigate");
           return finish(resultFor(message, "failed", {
             code: "drawing_mode",
             message: "Browser acts are refused while the pane is in drawing mode",
@@ -1473,6 +1483,10 @@ async function commitCommand(message: Command, key: string, signature: string, s
     receipt.paneRef = pane.ref;
     try {
       if (detachFailure) throw detachFailure;
+      if (drawingBlocksCommand(message, pane, window)) {
+        views.paneNotice(pane.ref, "Finish annotation (Done) to navigate");
+        throw new EditError("annotation_mode_active", "Finish annotation (Done) to navigate");
+      }
       switch (action) {
         case "target.register": {
           if (args.expectedTargetEpoch !== (pane.targetEpoch ?? null)) {
@@ -1498,10 +1512,6 @@ async function commitCommand(message: Command, key: string, signature: string, s
           break;
         }
         case "show": {
-          if (views.drawing(pane.ref)) {
-            views.paneNotice(pane.ref, "Finish drawing (Done) before replacing this pane");
-            throw new EditError("annotation_mode_active", "Finish drawing before replacing this pane");
-          }
           const entry = makeEntry({
             kind: String(args.kind), url: typeof args.url === "string" ? args.url : undefined,
             file: args.file as BlobDescriptor | undefined,
