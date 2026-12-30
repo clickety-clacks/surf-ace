@@ -153,11 +153,135 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     assert.equal(retired.conversationRef, 'conversation-original');
     assert.equal(retired.unassigned, true);
 
+    // Retirement is about the exact accepting conversation, not the capture
+    // route or a stable responder ID shared by successive conversations.
+    const claim = { requestId: routedId, responderId: 'retirement-responder',
+      acceptanceId: randomUUID(), acceptingConversationRef: 'accepting-conversation-old' };
+    const claimReceipt = await write(reader, 'notes.accept', claim);
+    const capturedGet = () => call(reader, 'notes.get', { noteId: captured.noteId }, 'notes.got');
+    const current = async () => (await capturedGet()).requests.find(r => r.requestId === routedId);
+    const retirement = { retirementId: randomUUID(), ...claim, retired: true };
+    const assertRetry = (actual, original) => {
+      assert.equal(actual.duplicate, true);
+      for (const key of ['operation', 'entityId', 'committedAt', 'sequence', 'applied']) {
+        assert.deepEqual(actual[key], original[key]);
+      }
+    };
+    const beforeWrong = await capturedGet();
+    const wrongFeed = await call(reader, 'notes.changes', { after: '0' }, 'notes.changed');
+    const wrongRetirement = { ...retirement, retirementId: randomUUID(),
+      acceptingConversationRef: captured.views[0].conversationRef };
+    assert.equal((await write(reader, 'notes.requeue', wrongRetirement)).applied, false);
+    assert.deepEqual(await capturedGet(), beforeWrong);
+    assert.equal((await call(reader, 'notes.changes', { after: wrongFeed.sequence }, 'notes.changed')).sequence,
+      wrongFeed.sequence);
+    // Retiring only the captured route must also leave the acceptor untouched.
+    await write(reader, 'notes.unassign', { requestId: routedId });
+    assert.equal((await current()).acceptanceId, claim.acceptanceId);
+    assert.equal((await current()).acceptingConversationRef, claim.acceptingConversationRef);
+
+    const released = await write(reader, 'notes.requeue', retirement);
+    assert.equal(released.operation, 'requeue');
+    assert.equal(released.entityId, retirement.retirementId);
+    assert.equal(released.applied, true);
+    const pending = await current();
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.unassigned, true);
+    assert.equal(pending.acceptanceId, null);
+    assert.equal(pending.responderId, null);
+    assert.equal(pending.noteId, captured.noteId);
+    assert.equal(pending.revisionId, captured.revisionId);
+    assert.equal(pending.conversationRef, captured.views[0].conversationRef);
+    const history = (await capturedGet()).acceptances.find(a => a.acceptanceId === claim.acceptanceId);
+    assert.equal(history.acceptingConversationRef, claim.acceptingConversationRef);
+    assert.equal(history.revisionId, captured.revisionId);
+    assert.equal(typeof history.retiredAt, 'number');
+    assertRetry(await write(reader, 'notes.accept', claim), claimReceipt);
+    assert.equal((await current()).status, 'pending');
+
+    const replacement = { ...claim, acceptanceId: randomUUID(),
+      acceptingConversationRef: 'accepting-conversation-new' };
+    await write(reader, 'notes.accept', replacement);
+    const replacementState = await capturedGet();
+    assertRetry(await write(reader, 'notes.requeue', retirement), released);
+    assert.equal((await write(reader, 'notes.requeue', { ...retirement, retirementId: randomUUID() })).applied, false);
+    assertRetry(await write(reader, 'notes.accept', claim), claimReceipt);
+    assert.deepEqual(await capturedGet(), replacementState);
+    assert.equal(expect(await reader.ask('notes.reply', { requestId: routedId,
+      responderId: claim.responderId, acceptanceId: claim.acceptanceId,
+      replyId: randomUUID(), text: 'Stale conversation answer' }), 'error').code, 'notes_not_accepted');
+    assert.equal(expect(await reader.ask('notes.reply', { requestId: routedId,
+      responderId: replacement.responderId, replyId: randomUUID(), text: 'Missing explicit claim' }), 'error').code,
+    'notes_not_accepted');
+    const replacementRetirement = { ...retirement, ...replacement, retirementId: randomUUID() };
+    const replacementRelease = await write(reader, 'notes.requeue', replacementRetirement);
+    assert.equal(replacementRelease.applied, true);
+
+    // Two independent peers race reply against retirement. Exactly one result
+    // can win: a durable answer, or release followed by stale-claim rejection.
+    const raceId = randomUUID();
+    await write(reconnected.peer, 'notes.send', { requestId: raceId, noteId: captured.noteId,
+      revisionId: captured.revisionId, viewId: captured.views[0].viewId });
+    const raceClaim = { ...claim, requestId: raceId, acceptanceId: randomUUID() };
+    await write(reader, 'notes.accept', raceClaim);
+    const raceRetirement = { ...retirement, ...raceClaim, retirementId: randomUUID() };
+    const raceReply = { requestId: raceId, responderId: raceClaim.responderId,
+      acceptanceId: raceClaim.acceptanceId, replyId: randomUUID(), text: 'Answer racing retirement' };
+    const racer = await agent(service, 'notes-retirement-racer');
+    const [replyResult, requeueResult] = await Promise.all([
+      reader.ask('notes.reply', raceReply), racer.ask('notes.requeue', raceRetirement),
+    ]);
+    const raceReceipt = expect(requeueResult, 'notes.committed').receipt;
+    const raceState = await capturedGet();
+    const raceRequest = raceState.requests.find(r => r.requestId === raceId);
+    const raceReplies = raceState.replies.filter(r => r.requestId === raceId);
+    if (raceReceipt.applied) {
+      assert.equal(expect(replyResult, 'error').code, 'notes_not_accepted');
+      assert.equal(raceRequest.status, 'pending');
+      assert.equal(raceRequest.unassigned, true);
+      assert.deepEqual(raceReplies, []);
+    } else {
+      expect(replyResult, 'notes.committed');
+      assert.equal(raceRequest.status, 'answered');
+      assert.equal(raceReplies.length, 1);
+      assert.equal(raceReplies[0].acceptanceId, raceClaim.acceptanceId);
+      assert.equal(raceReplies[0].revisionId, captured.revisionId);
+      assertRetry(await write(reader, 'notes.reply', raceReply), replyResult.receipt);
+    }
+    // Establish an answered explicit claim regardless of the race ordering,
+    // then confirm retirement of that exact claim preserves its reply.
+    let answeredClaim = raceClaim;
+    if (raceReceipt.applied) {
+      answeredClaim = { ...raceClaim, acceptanceId: randomUUID() };
+      await write(reader, 'notes.accept', answeredClaim);
+      await write(reader, 'notes.reply', { ...raceReply, acceptanceId: answeredClaim.acceptanceId,
+        replyId: randomUUID() });
+    }
+    const answeredRace = await capturedGet();
+    const answeredFeed = await call(reader, 'notes.changes', { after: '0' }, 'notes.changed');
+    assert.equal((await write(reader, 'notes.requeue', { ...raceRetirement, ...answeredClaim,
+      retirementId: randomUUID() })).applied, false);
+    assert.deepEqual(await capturedGet(), answeredRace);
+    assert.equal((await call(reader, 'notes.changes', { after: answeredFeed.sequence }, 'notes.changed')).sequence,
+      answeredFeed.sequence);
+    // The earlier legacy answered request cannot be released either.
+    const answeredBefore = await get();
+    assert.equal((await write(reader, 'notes.requeue', { retirementId: randomUUID(), requestId,
+      responderId: winner, acceptanceId: null, acceptingConversationRef: 'unrelated-conversation', retired: true })).applied, false);
+    assert.deepEqual(await get(), answeredBefore);
+    const retirementBeforeRestart = await capturedGet();
+
     // Restart the actual service before reading the immutable records and assets.
     service = await restart();
     reader = await agent(service, 'notes-after-restart');
     const recovered = await call(reader, 'notes.get', { noteId: captured.noteId }, 'notes.got');
     assert.deepEqual(recovered.revisions, [captured]);
+    assert.deepEqual(recovered, retirementBeforeRestart);
+    assertRetry(await write(reader, 'notes.requeue', retirement), released);
+    assertRetry(await write(reader, 'notes.requeue', replacementRetirement), replacementRelease);
+    assertRetry(await write(reader, 'notes.requeue', raceRetirement), raceReceipt);
+    assertRetry(await write(reader, 'notes.accept', claim), claimReceipt);
+    assert.deepEqual(await capturedGet(), retirementBeforeRestart);
     for (const bytes of [clean, marked]) {
       const download = await call(reader, 'notes.asset.get', { asset: asset(bytes) }, 'notes.asset');
       assert.deepEqual(await reader.take(download.asset), bytes);
