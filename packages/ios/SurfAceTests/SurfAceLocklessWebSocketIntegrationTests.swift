@@ -208,11 +208,12 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         try await assertDoneLocalFailure(storageFault: true)
     }
 
-    func testHeldDoneCannotChangeTheReplacementEntryAfterOutboundShow() async throws {
+    func testHeldDoneBlocksOutboundShowThenPreservesSavedDrawingAfterReplacement() async throws {
         let fleet = try await startTestFleet()
         let gate = SurfAceAnnotationDoneMutationGate(failAfterRelease: false)
         addTeardownBlock { await gate.release() }
-        let runtime = try makeOutboundTestInstallation().runtime(location: fleet.location,
+        let installation = try makeOutboundTestInstallation()
+        let runtime = installation.runtime(location: fleet.location,
             annotationModeMutationPreparation: { enabled in try await gate.prepare(enabled: enabled) })
         let surface = try await openOutboundTestSurface(runtime)
         let pane = try XCTUnwrap(surface.panes.first)
@@ -229,20 +230,80 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         runtime.setAnnotationMode(surfaceId: surface.surfaceId, paneId: pane.paneId, enabled: true, fingerDrawEnabled: true)
         await runtime.awaitAnnotationModeTransition(surfaceId: surface.surfaceId, paneId: pane.paneId)
         XCTAssertTrue(pane.annotationMode)
+        let stroke = SurfAceStroke(strokeId: "held-done-stroke", points: [
+            .init(x: 10, y: 20, pressure: 0.5, timestamp: 1_000),
+            .init(x: 12, y: 24, pressure: 0.7, timestamp: 1_010),
+        ], tool: "pencil")
+        runtime.handleNewStrokes(surfaceId: surface.surfaceId, paneId: pane.paneId,
+                                 strokes: [stroke], drawingData: Data())
+        await runtime.awaitAnnotationStrokeCapture(surfaceId: surface.surfaceId, paneId: pane.paneId)
+        let adapter = try runtime.locklessAuthorityForLocalMutation()
+        let originalState = await adapter.snapshot()
+        let paneRef = try XCTUnwrap(originalState.outbound?.windows[surface.surfaceId]?.panes[pane.paneLineageId])
+        let draft = try XCTUnwrap(originalState.outbound?.drawingDrafts?[paneRef])
+        XCTAssertEqual(draft.strokes.map(\.strokeId), [stroke.strokeId])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let originalEntry = try encoder.encode(pane.currentEntry)
+        let originalHistory = try encoder.encode(pane.backStack)
+
         runtime.setAnnotationMode(surfaceId: surface.surfaceId, paneId: pane.paneId, enabled: false, fingerDrawEnabled: false)
         let held = expectation(description: "Done waits before writing its original annotation mode")
         Task { await gate.waitUntilHeld(); held.fulfill() }
         await fulfillment(of: [held], timeout: 10)
+        // Step 1 keeps the drawing lock until Done has durably committed.
+        let refused = try await fleet.invoke("show", args: [
+            "kind": .string("url"), "url": .string(fleet.page("/replacement")),
+        ], expectsFailure: true, in: self)
+        XCTAssertEqual(refused.fields["code"], .string("annotation_mode_active"))
+        XCTAssertEqual(pane.toast, "Finish annotation (Done) to navigate")
+        XCTAssertTrue(pane.annotationMode)
+        XCTAssertTrue(pane.annotationDonePending)
+        XCTAssertEqual(try encoder.encode(pane.currentEntry), originalEntry)
+        XCTAssertEqual(try encoder.encode(pane.backStack), originalHistory)
+        let heldState = await adapter.snapshot()
+        XCTAssertEqual(heldState.outbound?.drawingDrafts?[paneRef], draft)
+        XCTAssertEqual(try encoder.encode(heldState.liveSurfaces), try encoder.encode(originalState.liveSurfaces))
+
+        await gate.release()
+        await runtime.awaitAnnotationModeTransition(surfaceId: surface.surfaceId, paneId: pane.paneId)
+        XCTAssertFalse(pane.annotationMode)
+        XCTAssertFalse(pane.annotationDonePending)
+        XCTAssertNil(pane.annotationDoneError)
+        XCTAssertEqual(pane.currentEntry.contentId, initial.fields["entryId"]?.fleetString)
+        XCTAssertEqual(pane.currentEntry.strokesById[stroke.strokeId], stroke)
+        let saved = try XCTUnwrap(SurfAceLocklessGenerationStore(stateURL: installation.stateURL).load())
+        let outbound = try XCTUnwrap(saved.outbound)
+        let reference = try XCTUnwrap(outbound.annotationReferences?[draft.entryId])
+        XCTAssertEqual(reference.frameId, draft.frameId)
+        var queued = outbound.annotationOutbox
+        while let earlier = queued.nextPending(fleetId: fleet.fleetId),
+              earlier.record.kind == "live_delta" {
+            queued.recordAcceptance(fleetId: fleet.fleetId, sourceEventId: earlier.record.sourceEventId,
+                                    cursor: .init(epoch: "inspection", sequence: earlier.record.sourceSequence))
+        }
+        let completed = try XCTUnwrap(queued.nextPending(fleetId: fleet.fleetId))
+        XCTAssertEqual(completed.record.kind, "frame_commit")
+        XCTAssertEqual(completed.record.sourceEventId, reference.eventId)
+        XCTAssertEqual(completed.record.entryId, draft.entryId)
+        XCTAssertEqual(completed.record.frame?.frameId, draft.frameId)
+        XCTAssertEqual(completed.record.frame?.strokes.map(\.strokeId), [stroke.strokeId])
+        XCTAssertFalse(try XCTUnwrap(completed.bytes).isEmpty)
+        XCTAssertNil(outbound.drawingDrafts?[paneRef])
+        XCTAssertEqual(saved.liveSurfaces[surface.surfaceId]?.panes[String(pane.paneId)]?.annotationMode, false)
+
+        // Only a later Show may replace the entry. Done must not stamp its status onto it.
         let replacement = try await fleet.show(path: "/replacement", in: self)
         XCTAssertEqual(pane.currentEntry.contentId, replacement.fields["entryId"]?.fleetString)
         let before = pane.annotationDeliveryStatus
-        await gate.release()
         await runtime.awaitAnnotationModeTransition(surfaceId: surface.surfaceId, paneId: pane.paneId)
         XCTAssertTrue(surface.panes.first === pane, "projection reuses the pane model")
         XCTAssertEqual(pane.currentEntry.contentId, replacement.fields["entryId"]?.fleetString)
         XCTAssertEqual(pane.annotationDeliveryStatus, before)
         XCTAssertNotEqual(pane.annotationDeliveryStatus, "Saved on device")
         XCTAssertEqual(pane.backStack.last?.contentId, initial.fields["entryId"]?.fleetString)
+        XCTAssertEqual(pane.backStack.last?.strokesById[stroke.strokeId], stroke)
+
     }
 
     private func assertDoneLocalFailure(storageFault: Bool) async throws {
