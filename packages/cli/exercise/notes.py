@@ -159,7 +159,7 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                         drop_accept = False
                         await socket.close()
                         return
-                    if operation == "reply" and drop_reply:
+                    if operation == "reply" and drop_reply and m["text"] == "original answer":
                         drop_reply = False
                         await socket.close()
                         return
