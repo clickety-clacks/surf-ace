@@ -141,6 +141,12 @@ export async function exerciseNotesAssociation({ service, display, reader, expec
   assert.equal(feed.reset, true);
   assert(feed.notes.some(n => n.noteId === revision.noteId));
   assert(!feed.notes.some(n => n.noteId === legacy.noteId));
+  const retainedOriginal = family.journalRecords.find(material =>
+    material.record.sourceEventId === legacy.frame.sourceEventId &&
+    material.record.sourceEpoch === legacy.frame.sourceEpoch);
+  assert(retainedOriginal);
+  assert.deepEqual(retainedOriginal.record, original.legacy.record);
+  assert.deepEqual(retainedOriginal.cleanImage, original.legacy.cleanImage);
   const asset = await call(reader, 'notes.asset.get', { asset: original.legacy.cleanImage }, 'notes.asset');
   assert.deepEqual(await reader.take(asset.asset), legacy.png);
 
@@ -204,7 +210,13 @@ export async function exerciseNotesAssociation({ service, display, reader, expec
   assert.equal(freshRetry.duplicate, true);
   assert.equal(freshRetry.noteId, fresh.noteId);
   for (const key of ['cursor', 'sourceId', 'committedAt']) assert.deepEqual(freshRetry[key], freshJournal[key]);
-  assert.deepEqual((await get(fresh.noteId)).revisions, [fresh]);
+  const freshRead = await get(fresh.noteId);
+  assert.deepEqual(freshRead.revisions, [fresh]);
+  const freshOriginal = freshRead.journalRecords.find(material =>
+    material.record.sourceEventId === freshRecord.sourceEventId);
+  assert(freshOriginal);
+  assert.deepEqual(freshOriginal.record, freshRecord);
+  assert.equal(freshOriginal.record.sourceSequence, '1');
   const freshProjection = (await list({ legacyFrameId: freshRecord.frame.frameId })).notes;
   assert.deepEqual(freshProjection.map(n => n.noteId), [fresh.noteId]);
 
