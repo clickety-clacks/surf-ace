@@ -699,6 +699,24 @@ productExercise: try {
       }, Boolean);
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       assert.equal(queued.frame.strokes.length, 1);
+      // specs/notes.md Step 2: Done is a private save, never a request.
+      const quietNote = (await localState()).notes.records.find(note =>
+        note.sourceKey.endsWith("/" + queued.frame.frameId));
+      assert(quietNote, "Done durably retains the Notes original while offline");
+      assert.equal(quietNote.requestId, undefined, "Done never requests an agent");
+      assert.equal(quietNote.revision.views[0].conversationRef, conversationRef);
+      const noteStatusText = async () => {
+        const overlay = await debugTarget(({ url, title }) =>
+          url.includes("/overlay.html?part=controls") && title === secondLabel);
+        try {
+          return (await command(overlay.socket, "Runtime.evaluate", {
+            returnByValue: true,
+            expression: `document.querySelector('[title="Retry Notes sync"]')?.textContent`,
+          })).result.value;
+        } finally { overlay.socket.close(); }
+      };
+      await until(noteStatusText, text => text?.includes("Saved on device"));
+
       const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
         .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
       assert.equal(delta.delta.strokes[0].strokeId, queued.frame.strokes[0].strokeId);
@@ -708,9 +726,23 @@ productExercise: try {
       }) + "\n");
       chrome.close();
       await stop(desktop);
+      // Model an upgrade from the journal-only state: preserve all old saved
+      // drawings and pending IDs, remove only the new optional Notes store.
+      const legacyEnvelope = JSON.parse(await readFile(statePath, "utf8"));
+      const legacyPending = structuredClone(legacyEnvelope.state.annotations);
+      delete legacyEnvelope.state.notes;
+      await writeFile(statePath, JSON.stringify(legacyEnvelope));
       desktop = launch(buildB, "desktop-offline.log");
       const offlineChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
       offlineChrome.socket.close();
+      const migrated = await until(localState, state => state.notes?.records.some(note =>
+        note.sourceKey.endsWith("/" + queued.frame.frameId)));
+      const migratedNote = migrated.notes.records.find(note => note.sourceKey.endsWith("/" + queued.frame.frameId));
+      assert.deepEqual(migratedNote.revision.views[0].strokes, queued.frame.strokes);
+      assert.equal(migratedNote.revision.views[0].conversationRef, conversationRef);
+      assert.equal(migratedNote.requestId, undefined, "Migrating old work never sends it");
+      assert.deepEqual(migrated.annotations, legacyPending, "Migration preserves the active legacy queue");
+      const migratedIdentity = migratedNote.revision.revisionId;
       const restoredQueue = (await localState()).annotations.windows.flatMap(({ pending }) => pending);
       assert(restoredQueue.some(({ sourceEventId }) => sourceEventId === queued.sourceEventId));
       const observer = spawn(cli, ["--service", address, "--state-root", join(out, "reader"),
@@ -731,6 +763,11 @@ productExercise: try {
       assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
+      const syncedQuiet = await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === migratedIdentity)?.saveReceipt);
+      assert.equal(syncedQuiet.notes.records.find(note =>
+        note.revision.revisionId === migratedIdentity).requestId, undefined);
+      await until(noteStatusText, text => text === "Saved in fleet");
       // Read the portable record through the shipped CLI, not just the local outbox.
       const portableEvent = records.find(({ record }) => record.kind === "frame_commit");
       const portable = portableEvent.record.frame;
@@ -771,7 +808,60 @@ productExercise: try {
       const fresh = await strokePosition();
       await drawStroke([fresh[0], fresh[1] + 60], true);
       const freshCapture = await screenshot("fresh-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
-      await clickControl("Done", secondLabel);
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), value => value.windows?.[0]?.online === false);
+      await clickControl("Send", secondLabel);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+      const pendingSend = await until(async () => (await localState()).notes.records.find(note =>
+        note.requestId), Boolean);
+      assert.equal(pendingSend.saveReceipt, undefined, "Send keeps the local original before a fleet receipt");
+      assert.equal(pendingSend.sendReceipt, undefined);
+      assert.equal(pendingSend.revision.views[0].conversationRef, conversationRef);
+      await until(noteStatusText, text => text?.includes("Send pending"));
+      await pressOverlay(secondLabel, await noteStatusText()); // visible Retry sync control
+      assert.equal((await localState()).notes.records.find(note =>
+        note.revision.revisionId === pendingSend.revision.revisionId).requestId, pendingSend.requestId);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const sent = await until(localState, state => state.notes.records.find(note =>
+        note.requestId === pendingSend.requestId)?.sendReceipt);
+      const sentNote = sent.notes.records.find(note => note.requestId === pendingSend.requestId);
+      assert(sentNote.saveReceipt, "The exact revision commits before Send");
+      assert.deepEqual(sentNote.revision, pendingSend.revision);
+      await until(noteStatusText, text => text === "Sent · Waiting for agent");
+      // Use the public store protocol as a responder; this is display coverage,
+      // independent of CLI/bridge command coverage.
+      const responder = new WS(address);
+      await once(responder, "open");
+      let responseSequence = 0;
+      const exchange = (type, fields) => new Promise((resolve, reject) => {
+        const id = "display-notes-" + (++responseSequence);
+        const timer = setTimeout(() => { responder.off("message", receive); reject(new Error(type + " timed out")); }, 15_000);
+        function receive(bytes, binary) {
+          if (binary) return;
+          const message = JSON.parse(bytes.toString());
+          if (message.id !== id) return;
+          clearTimeout(timer);
+          responder.off("message", receive);
+          if (message.type === "error") reject(new Error(JSON.stringify(message)));
+          else resolve(message);
+        }
+        responder.on("message", receive);
+        responder.send(JSON.stringify({ v: 1, type, id, ...fields }));
+      });
+      try {
+        await exchange("hello", { role: "agent", controllerId: "e2e-notes-display",
+          fleetId: null, capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+        await exchange("notes.accept", { requestId: pendingSend.requestId, responderId: "e2e-responder" });
+        await until(noteStatusText, text => text === "Accepted by agent");
+        await exchange("notes.reply", { requestId: pendingSend.requestId,
+          responderId: "e2e-responder", replyId: "e2e-display-reply",
+          text: "The captured view is understood." });
+        await until(noteStatusText, text => text?.includes("Answered") &&
+          text.includes("The captured view is understood."));
+      } finally { responder.close(); }
+
       const next = await until(() => journal.find(({ record }) => record?.kind === "frame_commit" &&
         record.frame.frameId !== portable.frameId), Boolean);
       assert.equal(next.record.frame.strokes.length, 1, "A fresh drawing excludes the previous drawing's ink");

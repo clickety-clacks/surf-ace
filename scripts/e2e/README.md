@@ -100,3 +100,16 @@ upgrade with pre-versioned saved and pending drawings. A same-revision restart
 in the desktop journey establishes retry preservation, not legacy migration.
 Full isolated journey execution is a release check; writing coverage does not
 claim that the journey has passed.
+
+Step 2 extends that same desktop journey with quiet Done (no request), a
+journal-only upgrade fixture that preserves pending IDs while creating a Notes
+copy, offline Send and visible retry with stable request identity, fleet receipt,
+agent acceptance, and answered/reply text in the pane controls. The responder
+uses the public Notes protocol against the disposable fleet; it does not test
+the optional notification bridge. The Apple rotation/offline journey adds
+distinct Done/Send controls, Send-pending feedback, retry and relaunch retention.
+These are authored assertions; syntax checks do not establish a journey pass.
+The upgrade fixture removes only the optional Notes field from a stopped
+profile and retains legacy drawings and queue data. It models an old schema,
+rather than claiming an actual older binary was installed. Apple receipt,
+acceptance and reply display still require isolated runtime qualification.

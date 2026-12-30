@@ -28,7 +28,9 @@ final class SurfAceResizeUITests: XCTestCase {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
         start.press(forDuration: 0.15, thenDragTo: end)
+        XCTAssertTrue(app.buttons["Send"].firstMatch.exists, "Done and Send are distinct choices")
         done.tap()
+        XCTAssertFalse(app.buttons["Send"].firstMatch.exists, "Quiet Done exits the drawing surface")
         let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
         if saved.waitForExistence(timeout: 15) {
             XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
@@ -56,6 +58,28 @@ final class SurfAceResizeUITests: XCTestCase {
             next.tap()
             XCTAssertTrue(app.staticTexts["Next local card"].firstMatch.waitForExistence(timeout: 10))
         }
+        // specs/notes.md Step 2: a second drawing explicitly sends; offline
+        // saving remains visible and recoverable independently of fleet transfer.
+        sketch.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        start.press(forDuration: 0.15, thenDragTo: end)
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.exists)
+        send.tap()
+        let pendingSend = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            saved.exists && saved.label.contains("Saved on device") && saved.label.contains("Send pending")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [pendingSend], timeout: 15), .completed)
+        XCTAssertFalse(done.exists)
+        let retry = app.buttons["Retry sync"].firstMatch
+        XCTAssertTrue(retry.exists)
+        retry.tap()
+        XCTAssertTrue(saved.label.contains("Send pending"), saved.debugDescription)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertTrue(saved.label.contains("Send pending"), saved.debugDescription)
+        attachRecoveryScreenshot("Offline Send survives relaunch with retry")
         XCUIDevice.shared.orientation = .portrait
     }
 
