@@ -312,24 +312,41 @@ else:
                     assert len(change_calls) == baseline and change_calls[-1]["after"] == "0"
                     assert scanned.empty() and (root / "calls").read_text() == ""
                     continue
-                # A blocked changes call proves the prior disposition was persisted.
+                # The feed uses a separate connection: blocked feed is not a
+                # barrier for disposition persistence on the command connection.
+                async def persisted():
+                    key = hashlib.sha256(("bridge:NOTES:" + mode).encode()).hexdigest()
+                    path = root / ("bridge-" + mode) / "notes" / (key + ".json")
+                    for _ in range(250):
+                        if path.exists():
+                            return json.loads(path.read_text())
+                        await asyncio.sleep(.02)
+                    raise AssertionError("bridge disposition not persisted")
+
                 await asyncio.wait_for(bridge_idle.get(), 5)
+                prior = await persisted()
                 if mode == "notify":
-                    # Retirement alone emits no Notes change: current bridge cannot discover it.
+                    # Retire independently; leave the Notes feed blocked throughout.
                     (root / "mode").write_text("absent")
-                    before = (root / "calls").read_text()
-                    await asyncio.sleep(.15)
-                    assert (root / "calls").read_text() == before
-                    assert requests[0]["unassigned"] is False
-                    # Explicitly model a LATER store change, not a retirement notification.
-                changed.set()
-                await asyncio.wait_for(bridge_idle.get(), 5)
-                if mode == "notify":
-                    assert await asyncio.wait_for(unassigned.get(), 5) == mode
+                    feed_calls = len(change_calls)
+                    retired_at = asyncio.get_running_loop().time()
+                    assert await asyncio.wait_for(unassigned.get(), 35) == mode
+                    elapsed = asyncio.get_running_loop().time() - retired_at
+                    assert elapsed >= 29, elapsed
+                    assert len(change_calls) == feed_calls and not changed.is_set()
                     assert requests[0]["unassigned"] is True
-                    key = hashlib.sha256(b"bridge:NOTES:notify").hexdigest()
-                    disposition = json.loads((root / "bridge-notify" / "notes" / (key + ".json")).read_text())
-                    assert disposition == {"requestId": "notify", "destination": DESTINATION, "result": "unassigned"}
+                    for _ in range(250):
+                        disposition = await persisted()
+                        if disposition["result"] == "unassigned":
+                            break
+                        await asyncio.sleep(.02)
+                    assert disposition == dict(prior, result="unassigned")
+                else:
+                    while not scanned.empty():
+                        scanned.get_nowait()
+                    changed.set()
+                    await asyncio.wait_for(scanned.get(), 5)
+                    await asyncio.wait_for(bridge_idle.get(), 5)
                 calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
                 wakes = [c for c in calls if c[0] == "wake"]
                 assert len(wakes) == (0 if mode in {"quiet", "absent"} else 2 if mode == "retry" else 1), calls

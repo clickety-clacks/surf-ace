@@ -844,7 +844,7 @@ async def exercise_browser(binary, root):
 async def main():
     with tempfile.TemporaryDirectory() as work:
         await asyncio.wait_for(exercise(str(Path(sys.argv[1]).resolve()), Path(work)), timeout=30)
-        await asyncio.wait_for(exercise_notes(str(Path(sys.argv[1]).resolve()), Path(work), send, descriptor, transmit, PNG), timeout=40)
+        await asyncio.wait_for(exercise_notes(str(Path(sys.argv[1]).resolve()), Path(work), send, descriptor, transmit, PNG), timeout=80)
         await asyncio.wait_for(exercise_browser(str(Path(sys.argv[1]).resolve()), Path(work)), timeout=30)
 
 
