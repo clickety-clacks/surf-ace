@@ -45,6 +45,24 @@ had already sent its request, the state is `unknown` and the message gives
 the `status` command that checks it. For `annotations ack` and `annotations
 retire` the message says how to check. `list` changes nothing; run it again.
 
+## Notes
+
+`notes list/get/accept/reply/wait` uses the shared
+[store-v1 contract](../protocol/notes-service.md). `notes request REQUEST_ID`
+retrieves the exact sent revision and verified clean/marked images. Accept and
+reply save a permanent operation before transmission; `notes pending` and
+`notes retry OPERATION_ID` recover uncertain writes without changing request,
+responder, reply identity or text. Wait reconnects within the original fleet.
+Use the shipped guide and `help notes` for filters and complete syntax.
+
+`notes bridge --tightbeam enabled` explicitly opts into the optional Tightbeam
+consumer. It uses only supported `tightbeam list` and `tightbeam wake --key`
+interfaces in the caller's existing CLI context, with no credentials or
+organization destinations embedded in Surf Ace. Other harnesses use list/wait.
+The bridge stores successful request dispositions in the selected state root,
+queries pending requests after reconnect, and blocks on store changes between
+passes. Keep that root and its controller identity stable across restarts.
+
 ## Exercise the CLI
 
 With Python 3 and `websockets==15.0.1` in an isolated environment:

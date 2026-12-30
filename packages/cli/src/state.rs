@@ -98,7 +98,7 @@ impl State {
                 io::Error::other("Use --state-root to select a local state directory")
             })?;
         let root = std::path::absolute(root)?;
-        for name in ["requests", "consumers", "annotation-images"] {
+        for name in ["requests", "consumers", "annotation-images", "notes"] {
             fs::create_dir_all(root.join(name))?;
         }
         Ok(Self(root, selected))
@@ -223,6 +223,12 @@ impl State {
         self.0
             .join("consumers")
             .join(format!("{:x}.json", Sha256::digest(key)))
+    }
+
+    pub fn notes_path(&self, key: &str) -> PathBuf {
+        self.0
+            .join("notes")
+            .join(format!("{:x}.json", Sha256::digest(key.as_bytes())))
     }
 
     pub fn annotation_image(&self, digest: &str) -> PathBuf {

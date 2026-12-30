@@ -301,7 +301,7 @@ impl Connection {
                 "commit":env!("SURF_ACE_BUILD_COMMIT"),
                 "platform":std::env::consts::OS,
             },
-            "capabilities":{"actions":[],"contentKinds":[],"annotations":["consume"],"binaryParts":true},
+            "capabilities":{"actions":[],"contentKinds":[],"annotations":["consume"],"notes":["store-v1"],"binaryParts":true},
         }))?, "welcome")?;
         connection.fleet.id = welcome["fleetId"]
             .as_str()

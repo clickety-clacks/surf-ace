@@ -1,0 +1,460 @@
+//! Harness-independent Notes consumer. Permanent write identities live in CLI state.
+use crate::{
+    state::{self, State},
+    wire::{self, expect_type, failure, local, protocol, Blob, Connection, Result},
+};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, thread, time::Duration};
+use uuid::Uuid;
+
+fn usage() -> Value {
+    failure("usage", "Run surf-ace help notes for syntax")
+}
+
+struct Input {
+    action: String,
+    args: Vec<String>,
+    flags: BTreeMap<String, String>,
+}
+impl Input {
+    fn parse(words: &[String]) -> Result<Self> {
+        let mut input = Self {
+            action: words.get(1).ok_or_else(usage)?.clone(),
+            args: vec![],
+            flags: BTreeMap::new(),
+        };
+        let mut tail = &words[2..];
+        while let Some(word) = tail.first() {
+            if word == "--" {
+                input.args.extend_from_slice(&tail[1..]);
+                break;
+            }
+            if word.starts_with("--") {
+                if word == "--unassigned" {
+                    input.flags.insert(word.clone(), "true".into());
+                    tail = &tail[1..];
+                    continue;
+                }
+                let value = tail.get(1).filter(|v| !v.is_empty()).ok_or_else(usage)?;
+                if input.flags.insert(word.clone(), value.clone()).is_some() {
+                    return Err(usage());
+                }
+                tail = &tail[2..];
+            } else {
+                input.args.push(word.clone());
+                tail = &tail[1..];
+            }
+        }
+        let (count, allowed): (usize, &[&str]) = match input.action.as_str() {
+            "list" | "wait" => (
+                0,
+                &[
+                    "--state",
+                    "--status",
+                    "--unassigned",
+                    "--conversation-ref",
+                    "--responder-id",
+                ],
+            ),
+            "get" => (1, &["--revision"]),
+            "request" => (1, &[]),
+            "accept" => (1, &["--responder-id"]),
+            "reply" => (2, &["--responder-id", "--reply-id"]),
+            "retry" => (1, &[]),
+            "pending" => (0, &[]),
+            "bridge" => (0, &["--tightbeam"]),
+            _ => return Err(usage()),
+        };
+        if input.args.len() != count
+            || input.args.iter().any(String::is_empty)
+            || input
+                .flags
+                .keys()
+                .any(|key| !allowed.contains(&key.as_str()))
+        {
+            return Err(usage());
+        }
+        if input.action == "bridge"
+            && input.flags.get("--tightbeam").map(String::as_str) != Some("enabled")
+        {
+            return Err(usage());
+        }
+        Ok(input)
+    }
+    fn filter(&self) -> Value {
+        let mut filter = json!({});
+        for (flag, key) in [
+            ("--state", "state"),
+            ("--status", "status"),
+            ("--conversation-ref", "conversationRef"),
+            ("--responder-id", "responderId"),
+        ] {
+            if let Some(value) = self.flags.get(flag) {
+                filter[key] = json!(value);
+            }
+        }
+        if self.flags.contains_key("--unassigned") {
+            filter["unassigned"] = json!(true);
+        }
+        filter
+    }
+}
+pub fn validate(words: &[String]) -> Result<()> {
+    Input::parse(words).map(|_| ())
+}
+
+fn interrupted(error: &Value) -> bool {
+    matches!(
+        error["code"].as_str(),
+        Some("service_unavailable" | "transfer_interrupted")
+    )
+}
+fn reconnect(
+    state: &State,
+    old: &Connection,
+    controller: &str,
+    hint: Option<&str>,
+) -> Result<Connection> {
+    let mut delay = 250u64;
+    loop {
+        if state
+            .fleet()
+            .map_err(local)?
+            .is_none_or(|f| f.id != old.fleet.id)
+        {
+            return Err(failure(
+                "fleet_mismatch",
+                "Select the original fleet to resume Notes",
+            ));
+        }
+        thread::sleep(Duration::from_millis(
+            (Uuid::new_v4().as_u128() % u128::from(delay + 1)) as u64,
+        ));
+        match wire::locate(hint, controller, Some(&old.fleet.id), &[&old.fleet.url]) {
+            Ok(next) => return Ok(next),
+            Err(error) if interrupted(&error) => delay = (delay * 2).min(30_000),
+            Err(error) => return Err(error),
+        }
+    }
+}
+fn committed(connection: &mut Connection, message: Value) -> Result<Value> {
+    let operation = message["type"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("notes.")
+        .to_owned();
+    let entity = if operation == "reply" {
+        message["replyId"].clone()
+    } else {
+        message["requestId"].clone()
+    };
+    let value = expect_type(connection.exchange(message)?, "notes.committed")?;
+    if value["receipt"]["operation"] != operation || value["receipt"]["entityId"] != entity {
+        return Err(protocol("Mismatched Notes receipt"));
+    }
+    Ok(value)
+}
+fn write(state: &State, connection: &mut Connection, operation: &Value) -> Result<Value> {
+    if operation["fleetId"] != connection.fleet.id {
+        return Err(failure(
+            "fleet_mismatch",
+            "Retry Notes writes in their original fleet",
+        ));
+    }
+    let mut result = committed(connection, operation["message"].clone()).map_err(|mut error| {
+        error["operationId"] = operation["operationId"].clone();
+        if interrupted(&error) || error["code"] == "protocol_error" {
+            error["state"] = json!("unknown");
+            error["recovery"] = json!(format!(
+                "surf-ace {}notes retry {}",
+                state.option(),
+                operation["operationId"].as_str().unwrap_or("")
+            ));
+        }
+        error
+    })?;
+    result["operationId"] = operation["operationId"].clone();
+    state::save_json(
+        &state.notes_path(operation["operationId"].as_str().ok_or_else(usage)?),
+        &json!({"operation": operation, "result":result}),
+    )
+    .map_err(local)?;
+    Ok(result)
+}
+fn get(
+    state: &State,
+    connection: &mut Connection,
+    note: &str,
+    revision: Option<&str>,
+) -> Result<Value> {
+    let mut message = json!({"type":"notes.get","noteId":note});
+    if let Some(revision) = revision {
+        message["revisionId"] = json!(revision);
+    }
+    let mut value = expect_type(connection.exchange(message)?, "notes.got")?;
+    if value["note"]["noteId"] != note {
+        return Err(protocol("Mismatched note"));
+    }
+    let revisions = value["revisions"]
+        .as_array_mut()
+        .ok_or_else(|| protocol("Missing Notes revisions"))?;
+    if let Some(revision) = revision {
+        if revisions.len() != 1 || revisions[0]["revisionId"] != revision {
+            return Err(protocol("Missing exact sent revision"));
+        }
+    }
+    for saved in revisions {
+        let views = saved["views"]
+            .as_array_mut()
+            .ok_or_else(|| protocol("Missing Notes views"))?;
+        for view in views {
+            for (field, path_field) in [
+                ("cleanImage", "cleanImagePath"),
+                ("markedPreview", "markedPreviewPath"),
+            ] {
+                let asset = view[field].clone();
+                let response = expect_type(
+                    connection.exchange(json!({"type":"notes.asset.get","asset":asset}))?,
+                    "notes.asset",
+                )?;
+                let blob = Blob::read(&response["asset"])?;
+                if json!(blob.sha256) != asset["sha256"]
+                    || json!(blob.byte_length) != asset["byteLength"]
+                    || json!(blob.media_type) != asset["mediaType"]
+                {
+                    return Err(protocol("Mismatched Notes asset"));
+                }
+                let path = state.annotation_image(&blob.sha256);
+                connection.download(&blob, &path, None)?;
+                view[path_field] = json!(path);
+            }
+        }
+    }
+    Ok(value)
+}
+
+pub fn pending(state: &State) -> Result<Value> {
+    let fleet = state.fleet().map_err(local)?;
+    let mut operations = vec![];
+    for entry in std::fs::read_dir(state.notes_path("").parent().unwrap()).map_err(local)? {
+        let path = entry.map_err(local)?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let value: Value = state::read_optional(&path)
+                .map_err(local)?
+                .unwrap_or(Value::Null);
+            if value.get("result").is_none()
+                && fleet
+                    .as_ref()
+                    .is_some_and(|f| value["operation"]["fleetId"] == f.id)
+            {
+                operations.push(value["operation"].clone());
+            }
+        }
+    }
+    Ok(json!({"v":1,"type":"notes.pending","operations":operations}))
+}
+
+pub fn run(
+    state: &State,
+    mut connection: Connection,
+    controller: &str,
+    hint: Option<&str>,
+    words: &[String],
+) -> Result<Option<Value>> {
+    let input = Input::parse(words)?;
+    let arg = || input.args.first().map(String::as_str).unwrap_or("");
+    let result = match input.action.as_str() {
+        "list" => expect_type(
+            connection.exchange(json!({"type":"notes.list", "filter":input.filter()}))?,
+            "notes.listed",
+        )?,
+        "get" => get(
+            state,
+            &mut connection,
+            arg(),
+            input.flags.get("--revision").map(String::as_str),
+        )?,
+        "request" => {
+            let listed = expect_type(
+                connection.exchange(json!({"type":"notes.list"}))?,
+                "notes.listed",
+            )?;
+            let request = listed["requests"]
+                .as_array()
+                .and_then(|rs| rs.iter().find(|r| r["requestId"] == arg()))
+                .ok_or_else(|| failure("request_not_found", "No such Notes request"))?;
+            get(
+                state,
+                &mut connection,
+                request["noteId"]
+                    .as_str()
+                    .ok_or_else(|| protocol("Missing noteId"))?,
+                Some(
+                    request["revisionId"]
+                        .as_str()
+                        .ok_or_else(|| protocol("Missing revisionId"))?,
+                ),
+            )?
+        }
+        "accept" | "reply" => {
+            let id = Uuid::new_v4().to_string();
+            let responder = input
+                .flags
+                .get("--responder-id")
+                .map(String::as_str)
+                .unwrap_or(controller);
+            let mut message = json!({"type":format!("notes.{}", input.action), "requestId":arg(), "responderId":responder});
+            if input.action == "reply" {
+                message["replyId"] = json!(input
+                    .flags
+                    .get("--reply-id")
+                    .cloned()
+                    .unwrap_or_else(|| id.clone()));
+                message["text"] = json!(input.args[1]);
+            }
+            let operation =
+                json!({"operationId":id,"fleetId":connection.fleet.id,"message":message});
+            state::save_json(&state.notes_path(&id), &json!({"operation":operation}))
+                .map_err(local)?;
+            write(state, &mut connection, &operation)?
+        }
+        "retry" => {
+            let record: Value = state::read_optional(&state.notes_path(arg()))
+                .map_err(local)?
+                .ok_or_else(|| {
+                    failure(
+                        "operation_not_found",
+                        "Use an operationId from notes pending",
+                    )
+                })?;
+            write(state, &mut connection, &record["operation"])?
+        }
+        "pending" => pending(state)?,
+        "wait" => loop {
+            match connection
+                .exchange(json!({"type":"notes.wait", "filter":input.filter()}))
+                .and_then(|v| expect_type(v, "notes.available"))
+            {
+                Ok(value) => break value,
+                Err(error) if interrupted(&error) => {
+                    connection = reconnect(state, &connection, controller, hint)?
+                }
+                Err(error) => return Err(error),
+            }
+        },
+        "bridge" => return bridge(state, connection, controller, hint),
+        _ => return Err(usage()),
+    };
+    Ok(Some(result))
+}
+
+fn tightbeam(args: &[&str]) -> Result<Value> {
+    let output = std::process::Command::new("tightbeam")
+        .args(args)
+        .output()
+        .map_err(local)?;
+    if !output.status.success() {
+        // Do not copy diagnostics (which may contain environment details) into public Notes.
+        return Err(failure(
+            "bridge_failed",
+            "Tightbeam command failed; pending work remains in the Notes store",
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(protocol)
+}
+fn bridge(
+    state: &State,
+    mut connection: Connection,
+    controller: &str,
+    hint: Option<&str>,
+) -> Result<Option<Value>> {
+    // Snapshot before listing, so a Send racing with list cannot be lost.
+    let mut sequence = "0".to_owned();
+    loop {
+        let round = (|| -> Result<()> {
+            let changed = expect_type(
+                connection.exchange(
+                    json!({"type":"notes.changes", "after":sequence, "wait":sequence != "0"}),
+                )?,
+                "notes.changed",
+            )?;
+            let next = changed["sequence"]
+                .as_str()
+                .ok_or_else(|| protocol("Missing Notes sequence"))?
+                .to_owned();
+            let listed = expect_type(
+                connection.exchange(
+                    json!({"type":"notes.list", "filter":{"status":"pending", "unassigned":false}}),
+                )?,
+                "notes.listed",
+            )?;
+            let sessions = tightbeam(&["list"])?;
+            let sessions = sessions["sessions"]
+                .as_array()
+                .ok_or_else(|| protocol("Missing Tightbeam sessions"))?;
+            for request in listed["requests"]
+                .as_array()
+                .ok_or_else(|| protocol("Missing Notes requests"))?
+            {
+                let reference = request["conversationRef"].as_str().unwrap_or("");
+                let destination = reference.strip_prefix("tightbeam:").unwrap_or(reference);
+                // Other harness references remain available to their own notes wait consumers.
+                if !destination.starts_with("agent:") {
+                    continue;
+                }
+                let id = request["requestId"]
+                    .as_str()
+                    .ok_or_else(|| protocol("Missing requestId"))?;
+                let key = format!("bridge:{}:{id}", connection.fleet.id);
+                let path = state.notes_path(&key);
+                if state::read_optional::<Value>(&path)
+                    .map_err(local)?
+                    .is_some()
+                {
+                    continue;
+                }
+                if sessions
+                    .iter()
+                    .any(|s| s["sessionKey"] == destination && s["state"] == "active")
+                {
+                    let prompt = format!("Surf Ace request {id} for note {} revision {} is available. Read it with surf-ace notes request {id}; accept before replying.", request["noteId"].as_str().unwrap_or(""), request["revisionId"].as_str().unwrap_or(""));
+                    let response = tightbeam(&[
+                        "wake",
+                        "--session",
+                        destination,
+                        "--key",
+                        &key,
+                        "--prompt",
+                        &prompt,
+                    ])?;
+                    if response.get("redirectedFrom").is_some() {
+                        committed(
+                            &mut connection,
+                            json!({"type":"notes.unassign", "requestId":id}),
+                        )?;
+                    }
+                } else {
+                    committed(
+                        &mut connection,
+                        json!({"type":"notes.unassign", "requestId":id}),
+                    )?;
+                }
+                state::save_json(
+                    &path,
+                    &json!({"requestId":id,"result":"notified-or-unassigned"}),
+                )
+                .map_err(local)?;
+            }
+            sequence = next;
+            Ok(())
+        })();
+        match round {
+            Ok(()) => (),
+            Err(error) if interrupted(&error) => {
+                connection = reconnect(state, &connection, controller, hint)?;
+                sequence = "0".into();
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}

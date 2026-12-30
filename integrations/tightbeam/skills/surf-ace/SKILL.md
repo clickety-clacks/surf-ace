@@ -121,6 +121,66 @@ assume units from an unversioned record alone. Existing journal cursors,
 consumer acknowledgements, deduplication and source-gap semantics are unchanged.
 Existing saved drawings and pending records keep their current storage and journal retention rules; upgrades do not rewrite pending records into the new format.
 
+## Read and answer Notes
+
+```sh
+surf-ace notes list --status outstanding
+surf-ace notes list --status outstanding --unassigned
+surf-ace notes wait --conversation-ref conversation:review-42
+surf-ace notes request REQUEST_ID
+surf-ace notes accept REQUEST_ID
+surf-ace notes reply REQUEST_ID "Here is the answer."
+```
+
+Send creates a durable request for the exact captured revision. Save/Done and
+pause are quiet. List/get/request/wait never accept work. `notes request`
+resolves the request's original revision; `notes get NOTE_ID --revision ID`
+reads a specified revision, while omitting `--revision` reads all revisions.
+The returned views include context, ink, verified `cleanImagePath` and
+`markedPreviewPath` files. View the marked preview directly. A later edit or
+pane replacement does not change those sent pixels or their history.
+
+Accept records one responder, using the controller identity in your saved CLI
+state by default. Use the same state root for reply, or explicitly pass the
+same `--responder-id ID` to both. Concurrent waiters can see the same request;
+only one responder can accept it. Wait reconnects and queries outstanding
+work again after a disconnect. Its default is pending work; use
+`--status outstanding` to include accepted requests. A reply answers the
+request and remains on the note; it does not close the note.
+
+Accept/reply save the permanent request/responder/reply identity and text
+before sending. If the outcome is uncertain, use `notes retry OPERATION_ID`
+with the returned operation ID. `notes pending` finds saved operations if
+interruption happened before output. Retry reuses the original content and
+identities in the original fleet. Do not issue a fresh reply for the same
+uncertain operation. `--reply-id ID` also permits a caller-supplied permanent
+reply identity. Old annotation watches, recovery and acknowledgements remain
+available throughout migration.
+
+### Optional Tightbeam bridge
+
+Only enable the bridge when that fleet should route requests to Tightbeam:
+
+```sh
+surf-ace notes bridge --tightbeam enabled
+```
+
+This opt-in command requires `tightbeam` on PATH in its normal authenticated
+context. For Tightbeam content, pass the full session key from
+`tightbeam identity current` as `show ... --conversation-ref`, optionally
+prefixed with `tightbeam:`. Friendly chat names are never routing keys.
+Other harness references remain available through Notes list/wait.
+
+The bridge reads durable pending routed requests, resolves the captured key
+with `tightbeam list`, and sends a direct `wake --key` naming the request,
+note and revision. Tightbeam delivers an idle session's prompt or queues it
+until a running session's turn boundary. A missing destination becomes
+unassigned. The bridge saves successful dispositions, recovers pending work
+after reconnect, and blocks on store changes between passes. A repeated wake
+uses the same fleet/request key. It never accepts a request, and quiet saves,
+Done, pause, transfer receipts and journal acknowledgements never wake anyone.
+Stop the bridge process to opt out; requests remain queryable in the store.
+
 ## Work with panes
 
 - Use `inspect ADDRESS` for layout and current entry, `history ADDRESS` for

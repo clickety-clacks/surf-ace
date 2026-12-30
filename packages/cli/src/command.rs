@@ -22,6 +22,7 @@ pub enum Command {
     Status(Uuid, bool),
     Pane { address: String, action: Action },
     Journal(Vec<String>),
+    Notes(Vec<String>),
 }
 
 pub struct Source {
@@ -111,6 +112,10 @@ pub fn parse(args: &[String]) -> Result<(Options, Command)> {
         ["--help" | "-h"] => Command::Help(Vec::new()),
         ["help" | "schema", ..] => Command::Help(tail.to_vec()),
         ["list"] => Command::List,
+        ["notes", ..] => {
+            crate::notes::validate(tail)?;
+            Command::Notes(tail.to_vec())
+        }
         ["requests"] => Command::Requests,
         ["fleet", "switch", "--to", url, "--expect-fleet", expect] => Command::Switch {
             url: (*url).into(),

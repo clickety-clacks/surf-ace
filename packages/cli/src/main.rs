@@ -1,6 +1,7 @@
 mod annotations;
 mod command;
 mod help;
+mod notes;
 mod state;
 mod wire;
 
@@ -185,10 +186,7 @@ fn render_node(
         }
     }
     if let Some(states) = node["states"].as_array() {
-        let names = states
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>();
+        let names = states.iter().filter_map(Value::as_str).collect::<Vec<_>>();
         if !names.is_empty() {
             line.push_str(" (");
             line.push_str(&names.join(", "));
@@ -451,6 +449,10 @@ fn run(options: Options, command: Command) -> Result<Option<Value>> {
                     .map(Request::summary).collect::<Vec<_>>()}),
         ));
     }
+    if matches!(&command, Command::Notes(words) if words.get(1).map(String::as_str) == Some("pending"))
+    {
+        return notes::pending(&state).map(Some);
+    }
     let controller = state.controller().map_err(local)?;
     if let Command::Switch { url, expect } = command {
         let connection = Connection::probe(&wire::service_url(&url)?, &controller)?;
@@ -499,6 +501,7 @@ fn run(options: Options, command: Command) -> Result<Option<Value>> {
         Command::Pane { address, action } => {
             run_pane(&state, &mut connection, &controller, &address, action).map(Some)
         }
+        Command::Notes(words) => notes::run(&state, connection, &controller, hint, &words),
         Command::Journal(words) => annotations::run(&state, connection, &controller, hint, &words),
         _ => unreachable!("local and recovery commands are handled before discovery"),
     }
