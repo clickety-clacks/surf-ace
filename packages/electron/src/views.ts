@@ -294,9 +294,15 @@ export class Views {
             // A settled failed flush leaves its exact prefix pending. Done
             // stages that prefix and the rest with the frame in one write.
             await draft.flushing;
-            await this.commitDrawing(frame.id, input.paneRef, {
-              ...draft.frame, strokes: input.strokes ?? [], updatedAt: Date.now(),
-            }, true, draft.pending);
+            const strokes = input.strokes ?? [];
+            if (strokes.length) {
+              const prepared = await frame.window.webContents.executeJavaScript(
+                `prepareDrawingImages(${JSON.stringify({ ...draft.frame, strokes })})`);
+              await this.commitDrawing(frame.id, input.paneRef, {
+                ...draft.frame, ...prepared, viewport: { ...draft.frame.viewport, scale: prepared.scale },
+                strokes, updatedAt: Date.now(),
+              }, true, draft.pending);
+            }
           } catch (error) {
             draft.closing = false;
             throw error;
@@ -1295,14 +1301,17 @@ export class Views {
     const image = await this.capture(pane.ref, entry?.entryId ?? null);
     const at = Date.now();
     const frameId = randomUUID();
+    const prepared = await frame.window.webContents.executeJavaScript(
+      `prepareDrawingImages(${JSON.stringify({ image: (image.page?.toPNG() ?? image.bytes).toString("base64"), strokes: [], viewport: image.viewport })})`);
     const draft: CompletedAnnotationFrame = {
+      formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: entry?.provenance?.conversationRef,
       frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
-      presentationRevision: image.presentationRevision, viewport: image.viewport,
+      presentationRevision: image.presentationRevision, viewport: { ...image.viewport, scale: prepared.scale },
       openedAt: at, updatedAt: at, strokes: [],
       // The composed picture also holds the pane's controls and pointer. Draw on the page alone.
-      image: (image.page?.toPNG() ?? image.bytes).toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
+      image: prepared.image, url: entry && "url" in entry ? entry.url : undefined,
     };
-    const initialStrokes = pane.drawings?.[draft.entryId]?.frame.strokes ?? [];
+    const initialStrokes: CompletedAnnotationFrame["strokes"] = [];
     const overlays = frame.overlays.get(id);
     if (overlays) overlays.minimized = false;
     this.drawings.set(id, {
@@ -1310,7 +1319,7 @@ export class Views {
       pending: [], lastFlush: 0, lastStroke: at, closing: false,
     });
     this.redraw();
-    return { frameId, image: draft.image, strokes: initialStrokes };
+    return { frameId, image: draft.image, strokes: initialStrokes, viewport: draft.viewport };
   }
 
   private dropDrawing(ref: string) {
@@ -1562,10 +1571,11 @@ export class Views {
         if (!includeDrawings) return bytes;
         const window = this.state().windows.find(({ ref }) => ref === frame.ref);
         const localPane = window && panes(window.tree).find(({ ref }) => ref === paneRef);
-        const strokes = localPane?.drawings?.[entryId ?? localPane.blankEntryId]?.frame.strokes;
+        const savedFrame = localPane?.drawings?.[entryId ?? localPane.blankEntryId]?.frame;
+        const strokes = savedFrame?.strokes;
         if (!strokes?.length) return bytes;
         const encoded = await frame.window.webContents.executeJavaScript(
-          `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes })})`,
+          `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes, viewport: savedFrame?.formatVersion === 1 ? savedFrame.viewport : undefined })})`,
         ) as string;
         requireReservedPresentation();
         return Buffer.from(encoded, "base64");

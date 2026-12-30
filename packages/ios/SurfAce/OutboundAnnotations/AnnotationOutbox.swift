@@ -42,6 +42,10 @@ struct OutboundAnnotationStroke: Codable, Sendable {
 }
 
 struct OutboundAnnotationLiveDelta: Codable, Sendable {
+    var formatVersion: Int?
+    var coordinateSpace: String?
+    var presentationRevision: Int?
+    var conversationRef: String?
     var entryId: String
     var frameId: String
     var viewport: OutboundAnnotationViewport
@@ -50,6 +54,11 @@ struct OutboundAnnotationLiveDelta: Codable, Sendable {
 }
 
 struct CompletedAnnotationFrame: Codable, Sendable {
+    var formatVersion: Int?
+    var coordinateSpace: String?
+    var conversationRef: String?
+    var markedPreview: String?
+
     var entryId: String
     var presentationRevision: Int
     var frameId: String
@@ -97,6 +106,11 @@ struct PendingOutboundAnnotation: Sendable {
                 var sha256: String
             }
 
+            var formatVersion: Int?
+            var coordinateSpace: String?
+            var presentationRevision: Int?
+            var conversationRef: String?
+            var markedPreview: String?
             var frameId: String
             var contextKey: String
             var url: String?
@@ -128,6 +142,10 @@ struct PendingOutboundAnnotation: Sendable {
             }
         }
 
+        var formatVersion: Int?
+        var coordinateSpace: String?
+        var presentationRevision: Int?
+        var conversationRef: String?
         var sourceEpoch: String
         var source: Origin
         var entryId: String?
@@ -346,7 +364,9 @@ struct AnnotationOutboxState: Codable, Sendable {
                                    paneRef: pending.paneRef, paneAssignment: pending.paneAttribution?.assignment),
                      entryId: frame.entryId, sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
                      kind: "frame_commit",
-                     frame: .init(frameId: frame.frameId, contextKey: frame.contextKey, url: frame.url,
+                     frame: .init(formatVersion: frame.formatVersion, coordinateSpace: frame.coordinateSpace,
+                                  presentationRevision: frame.presentationRevision, conversationRef: frame.conversationRef,
+                                  markedPreview: frame.markedPreview, frameId: frame.frameId, contextKey: frame.contextKey, url: frame.url,
                                   openedAt: frame.openedAt, updatedAt: frame.updatedAt, viewport: frame.viewport,
                                   strokes: frame.strokes, image: image))
     }
@@ -354,7 +374,9 @@ struct AnnotationOutboxState: Codable, Sendable {
     private static func liveRecord(
         _ delta: OutboundAnnotationLiveDelta, pending: Pending, window: SourceWindow
     ) -> PendingOutboundAnnotation.Record {
-        .init(sourceEpoch: window.sourceEpoch,
+        .init(formatVersion: delta.formatVersion, coordinateSpace: delta.coordinateSpace,
+              presentationRevision: delta.presentationRevision, conversationRef: delta.conversationRef,
+              sourceEpoch: window.sourceEpoch,
               source: .init(windowRef: window.windowRef, windowAssignment: window.windowAttribution?.assignment,
                             paneRef: pending.paneRef, paneAssignment: pending.paneAttribution?.assignment),
               entryId: delta.entryId, sourceSequence: pending.sequence, sourceEventId: pending.sourceEventId,
@@ -472,3 +494,67 @@ struct AnnotationOutboxState: Codable, Sendable {
         return nil
     }
 }
+
+#if canImport(UIKit)
+import UIKit
+
+extension CompletedAnnotationFrame {
+    mutating func prepareImages() throws {
+        guard let picture = UIImage(data: image), viewport.width > 0, viewport.height > 0 else {
+            throw NSError(domain: "Drawing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Drawing capture is unavailable; work retained for retry"])
+        }
+        let pixelWidth = Double(picture.cgImage?.width ?? Int(picture.size.width * picture.scale))
+        let pixelHeight = Double(picture.cgImage?.height ?? Int(picture.size.height * picture.scale))
+        var ratio = min(1, 16384 / pixelWidth, 16384 / pixelHeight, sqrt(33554432 / (pixelWidth * pixelHeight)))
+        while true {
+            let width = max(1, floor(pixelWidth * ratio))
+            let height = max(1, (width * viewport.height / viewport.width).rounded())
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+            let clean = renderer.pngData { _ in picture.draw(in: CGRect(x: 0, y: 0, width: width, height: height)) }
+            let marked = renderer.pngData { output in
+                picture.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+                let ctx = output.cgContext
+                ctx.scaleBy(x: width / viewport.width, y: height / viewport.height)
+                ctx.setStrokeColor(UIColor(red: 242/255, green: 101/255, blue: 76/255, alpha: 1).cgColor)
+                ctx.setFillColor(UIColor(red: 242/255, green: 101/255, blue: 76/255, alpha: 1).cgColor)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                for stroke in strokes {
+                    guard let first = stroke.points.first else { continue }
+                    let thickness = max(2, (first.pressure.flatMap { $0 == 0 ? nil : $0 } ?? 0.5) * 6)
+                    ctx.setLineWidth(thickness)
+                    if stroke.points.count == 1 {
+                        ctx.fillEllipse(in: CGRect(x: first.x - thickness/2, y: first.y - thickness/2, width: thickness, height: thickness))
+                    } else {
+                        ctx.beginPath()
+                        ctx.move(to: CGPoint(x: first.x, y: first.y))
+                        for point in stroke.points.dropFirst() { ctx.addLine(to: CGPoint(x: point.x, y: point.y)) }
+                        ctx.strokePath()
+                    }
+                }
+            }
+            let preview = marked.base64EncodedString()
+            let vectors = try JSONEncoder().encode(strokes)
+            if clean.count <= 10485760 && clean.count + preview.utf8.count + vectors.count + 8192 < 16777216 {
+                image = clean
+                markedPreview = preview
+                viewport.scale = width / viewport.width
+                return
+            }
+            guard width > 1 || height > 1 else {
+                throw NSError(domain: "Drawing", code: 2, userInfo: [NSLocalizedDescriptionKey: "Drawing is too large to save; work retained for retry"])
+            }
+            ratio *= 0.75
+        }
+    }
+}
+#else
+extension CompletedAnnotationFrame {
+    mutating func prepareImages() throws {
+        throw NSError(domain: "Drawing", code: 1, userInfo: [NSLocalizedDescriptionKey: "PNG rendering is unavailable; work retained for retry"])
+    }
+}
+#endif

@@ -321,6 +321,8 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
     };
     if (delta.length) {
       stageLiveDelta(state.annotations, {
+        formatVersion: frame.formatVersion, coordinateSpace: frame.coordinateSpace,
+        presentationRevision: frame.presentationRevision, conversationRef: frame.conversationRef,
         entryId: frame.entryId, frameId: frame.frameId, viewport: frame.viewport, strokes: delta,
         sourceTimestamp: new Date(frame.updatedAt).toISOString(),
       }, source);
@@ -329,6 +331,8 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       const eventId = stageDone(state.annotations, frame, source);
       livePane.drawings ??= {};
       livePane.drawings[frame.entryId] = { eventId, frame };
+      livePane.savedDrawingFrames ??= {};
+      livePane.savedDrawingFrames[frame.frameId] = frame;
     }
     await store.save(state);
     if (done) {
@@ -1494,6 +1498,10 @@ async function commitCommand(message: Command, key: string, signature: string, s
           break;
         }
         case "show": {
+          if (views.drawing(pane.ref)) {
+            views.paneNotice(pane.ref, "Finish drawing (Done) before replacing this pane");
+            throw new EditError("annotation_mode_active", "Finish drawing before replacing this pane");
+          }
           const entry = makeEntry({
             kind: String(args.kind), url: typeof args.url === "string" ? args.url : undefined,
             file: args.file as BlobDescriptor | undefined,
@@ -1506,7 +1514,8 @@ async function commitCommand(message: Command, key: string, signature: string, s
           const name = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
           const friendlyChatName = name(args.friendlyChatName);
           const providerName = name(args.providerName);
-          entry.provenance = { controllerId, requestId, ...(friendlyChatName !== undefined ? { friendlyChatName } : {}),
+          const conversationRef = typeof args.conversationRef === "string" ? args.conversationRef : undefined;
+          entry.provenance = { controllerId, requestId, ...(conversationRef !== undefined ? { conversationRef } : {}), ...(friendlyChatName !== undefined ? { friendlyChatName } : {}),
             ...(providerName !== undefined ? { providerName } : {}) };
           editHistory(state, pane, entry);
           Object.assign(receipt, contentFields(pane));

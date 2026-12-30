@@ -15,6 +15,14 @@ export type Stroke = {
 };
 export type FrameImage = { transferId: string; byteLength: string; mediaType: string; sha256: string; name?: string };
 export type Frame = {
+  /** Version 1: points from the captured viewport's top-left; scale is PNG pixels per point. */
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
+  /** Ready-to-view PNG, base64 encoded, with the same dimensions as image. */
+  markedPreview?: string;
+
   frameId: string;
   contextKey: string;
   url?: string;
@@ -38,6 +46,7 @@ type PaneOrigin = AnnotationOrigin & { paneRef: string; paneAssignment: Assignme
 type WindowOrigin = Omit<AnnotationOrigin, "paneRef" | "paneAssignment">;
 type FrameCommit = Source & { entryId: string; kind: "frame_commit"; frame: Frame };
 type LiveDelta = Source & {
+  formatVersion?: 1; coordinateSpace?: "viewport-points"; presentationRevision?: number; conversationRef?: string;
   entryId: string; kind: "live_delta"; frameId: string; viewport: Viewport; strokes: Stroke[]; sourceTimestamp: string;
 };
 type SourceGap = Source & {

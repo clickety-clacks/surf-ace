@@ -142,6 +142,7 @@ struct SurfAceLocklessCapacityLimits: Codable, Equatable, Sendable {
 }
 
 struct SurfAceLocklessEntryProvenance: Codable, Equatable, Sendable {
+    var conversationRef: String?
     var friendlyChatName: String?
     var controllerProductName: String?
 }

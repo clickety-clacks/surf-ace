@@ -80,6 +80,48 @@ the missing range. A received drawing image is saved to its reported
 ordinary cursor. Use a separate consumer ID and state root for each
 independent reader.
 
+## Read a captured drawing
+
+A show can carry `--conversation-ref REFERENCE`, an optional opaque stable
+conversation or work reference independent of any harness. For example:
+`surf-ace show 12 https://example.org --conversation-ref conversation:review-42`.
+This is distinct from the friendly `--chat` label. The display saves the reference
+with that history entry and copies it into drawings of that original view.
+It does not route, send or wake an agent.
+
+A `frame_commit` with `frame.formatVersion: 1` includes:
+
+- `coordinateSpace: "viewport-points"`: logical points from the captured view's
+  top-left, x right and y down. `viewport.width` and `height` describe that
+  frozen space. Multiply points by `viewport.scale` for image pixels; do not
+  add the scroll offset. Crop and device rotation are already applied.
+- `presentationRevision`, `entryId`, frame ID, capture times, optional URL and
+  `conversationRef`: attribution to the original captured view, even after a
+  later show or navigation. A URL alone does not prove current pixels match.
+- `image`: the clean PNG transfer descriptor. The CLI writes verified bytes to
+  the event's `imagePath`.
+- `markedPreview`: base64 PNG of the same captured view with this drawing's ink,
+  ready to view. Decode it to a PNG instead of reconstructing vectors. For an
+  NDJSON event saved as `drawing.json`, use
+  `jq -r '.record.frame.markedPreview' drawing.json | base64 --decode > marked.png`.
+  The preview shares the clean image's dimensions. Large images are reduced
+  together, with the resulting pixels-per-point scale recorded in the frame.
+
+New `live_delta` records declare the same version and point units, presentation
+revision and optional conversation reference, but remain partial ink, not a
+finished drawing or a request for action. Done with no new strokes emits no
+frame. A second drawing of a view contains only that session's new strokes.
+Incoming show is refused while drawing; finish Done and repeat the show.
+Save failure leaves the drawing available to retry and shows the failure.
+
+Older saved and queued records without `formatVersion` remain readable and
+are replayed without relabelling their coordinates: legacy Electron strokes
+are normalized fractions; legacy Apple strokes are logical points. Do not
+assume units from an unversioned record alone. Existing journal cursors,
+consumer acknowledgements, deduplication and source-gap semantics are unchanged.
+Saved originals and prior completed drawings remain in local durable state;
+upgrades do not rewrite pending records into the new format.
+
 ## Work with panes
 
 - Use `inspect ADDRESS` for layout and current entry, `history ADDRESS` for

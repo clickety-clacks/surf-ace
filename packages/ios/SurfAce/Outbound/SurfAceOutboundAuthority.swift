@@ -122,6 +122,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     var unboundReleases: [SurfAceFleetRelease] = []
     var receipts: [SurfAceOutboundRequestKey: SurfAceOutboundReceipt] = [:]
     var drawingDrafts: [String: SurfAceOutboundDrawingDraft]?
+    var savedDrawingFrames: [String: SurfAceOutboundDrawingDraft]?
     var annotationReferences: [String: SurfAceOutboundAnnotationReference]?
     private var annotationMaterial: SurfAceLocklessJSON?
 
@@ -561,6 +562,7 @@ struct SurfAceOutboundOwnershipStore: Sendable {
 }
 
 struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
+    var conversationRef: String?
     let entryId: String
     let frameId: String
     var windowRef: String
@@ -602,16 +604,20 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
     }
 
     func delta(for strokes: [SurfAceAnnotationFrameStroke], at date: String) throws -> OutboundAnnotationLiveDelta {
-        OutboundAnnotationLiveDelta(entryId: entryId, frameId: frameId, viewport: try wireViewport(),
+        OutboundAnnotationLiveDelta(formatVersion: 1, coordinateSpace: "viewport-points",
+                                    presentationRevision: presentationRevision, conversationRef: conversationRef, entryId: entryId, frameId: frameId, viewport: try wireViewport(),
                                     strokes: wireStrokes(strokes), sourceTimestamp: date)
     }
 
     func completed() throws -> CompletedAnnotationFrame {
-        CompletedAnnotationFrame(
+        var frame = CompletedAnnotationFrame(
+            formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: conversationRef,
             entryId: entryId, presentationRevision: presentationRevision, frameId: frameId,
             contextKey: url ?? entryId, url: url, openedAt: openedAt, updatedAt: updatedAt,
             viewport: try wireViewport(), strokes: wireStrokes(strokes), image: image
         )
+        try frame.prepareImages()
+        return frame
     }
 }
 

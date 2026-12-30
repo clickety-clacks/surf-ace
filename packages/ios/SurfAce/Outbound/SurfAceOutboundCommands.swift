@@ -48,6 +48,9 @@ enum SurfAceOutboundCommands {
         var result: SurfAceFleetFields
         switch request.action {
         case "show":
+            guard !pane.annotationMode else {
+                throw SurfAceFleetError("annotation_mode_active", "Finish drawing (Done) before replacing this pane")
+            }
             let material = try content(args, file: file)
             let saved = try push(material, request: request, surface: surface, pane: pane, state: &state)
             result = contentResult(saved)
@@ -254,7 +257,7 @@ enum SurfAceOutboundCommands {
             contentType: material.0,
             historyEntryId: id,
             lastVisibleSequence: updated.history.nextVisibleSequence,
-            provenance: SurfAceLocklessEntryProvenance(friendlyChatName: nil, controllerProductName: request.controllerId),
+            provenance: SurfAceLocklessEntryProvenance(conversationRef: request.arguments["conversationRef"]?.fleetString, friendlyChatName: request.arguments["friendlyChatName"]?.fleetString, controllerProductName: request.arguments["providerName"]?.fleetString ?? request.controllerId),
             revision: updated.history.nextRevision
         )
         updated.history.nextRevision += 1

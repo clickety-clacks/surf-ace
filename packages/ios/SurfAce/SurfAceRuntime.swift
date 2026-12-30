@@ -2393,6 +2393,7 @@ final class SurfAceRuntime {
         } catch {
             runtimeFleetTrace(["type": .string("annotationStrokeError"), "message": .string(error.localizedDescription)])
             endpointError = "Annotation stroke save failed: \(error.localizedDescription)"
+            pane(surfaceId: surfaceId, paneId: paneId)?.toast = endpointError
         }
     }
 
@@ -6834,6 +6835,9 @@ extension SurfAceRuntime {
                         try SurfAceOutboundCommands.edit(request, file: upload, state: &state)
                     }
                 } catch {
+                    if request.action == "show" {
+                        pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = error.localizedDescription
+                    }
                     if upload?["kind"] == .string("localFile"), let name = upload?["name"]?.fleetString {
                         try? FileManager.default.removeItem(at: surfAceLocalContentFile(name))
                     }
@@ -7170,6 +7174,7 @@ extension SurfAceRuntime {
             throw SurfAceFleetError("capture_unavailable", "The drawing source changed while its frame was being captured")
         }
         return SurfAceOutboundDrawingDraft(
+            conversationRef: entry.provenance.conversationRef,
             entryId: entry.historyEntryId, frameId: UUID().uuidString.lowercased(),
             windowRef: windowRef, paneRef: paneRef, fleetId: fleet, url: sourceURL,
             presentationRevision: presentationRevision, openedAt: openedAt, updatedAt: timestampNow(),
@@ -7185,6 +7190,7 @@ extension SurfAceRuntime {
         guard let entry = adapter.committedRegistrationSnapshot().liveSurfaces[surfaceId]?.panes[paneId]?.history.visible else { return }
         let encodedStrokes = try SurfAceLocklessJSON.fleetEncode(Dictionary(uniqueKeysWithValues: strokes.map { ($0.strokeId, $0) }))
         let ordered = strokes.map(Self.annotationFrameStroke)
+        let currentSize = pane.geometrySnapshot?.contentViewport.size
         let frame = try await adapter.outboundEdit { state in
             guard var outbound = state.outbound, var surface = state.liveSurfaces[surfaceId],
                   var pane = surface.panes[paneId], pane.paneLineageId == lineage,
@@ -7205,7 +7211,17 @@ extension SurfAceRuntime {
             surface.panes[paneId] = pane
             surface.surfaceRevision += 1
             state.liveSurfaces[surfaceId] = surface
-            for stroke in ordered {
+            for var stroke in ordered {
+                if let size = currentSize, size.width > 0, size.height > 0,
+                   let width = draft.viewport["width"]?.fleetNumber,
+                   let height = draft.viewport["height"]?.fleetNumber {
+                    let sx = width / Double(size.width), sy = height / Double(size.height)
+                    stroke.points = stroke.points.map { point in
+                        var point = point; point.x *= sx; point.y *= sy; return point
+                    }
+                    stroke.bbox.x *= sx; stroke.bbox.y *= sy
+                    stroke.bbox.width *= sx; stroke.bbox.height *= sy
+                }
                 if let index = draft.strokes.firstIndex(where: { $0.strokeId == stroke.strokeId }) {
                     draft.strokes[index] = stroke
                 } else {
@@ -7317,6 +7333,15 @@ extension SurfAceRuntime {
                     guard let window = outbound.windows[surfaceId], let ref = window.panes[lineage] else {
                         throw SurfAceFleetError("superseded", "The drawing pane has changed")
                     }
+                    var annotations = pane.history.visible.annotations.fleetObject ?? [:]
+                    var previous = annotations["previousDrawings"]?.fleetArray ?? []
+                    if annotations["drawingData"]?.fleetString?.isEmpty == false {
+                        var saved = annotations
+                        saved.removeValue(forKey: "previousDrawings")
+                        previous.append(.object(saved))
+                    }
+                    pane.history.visible.annotations = .object(["drawingData": .string(""), "strokesById": .object([:]),
+                                                                "previousDrawings": .array(previous)])
                     begun.windowRef = window.ref
                     begun.paneRef = ref
                     if begun.fleetId == nil { begun.fleetId = outbound.selectedFleet }
@@ -7331,6 +7356,9 @@ extension SurfAceRuntime {
                    let draft = outbound.drawingDrafts?.removeValue(forKey: paneRef),
                    draft.entryId == pane.history.visible.historyEntryId, !draft.strokes.isEmpty {
                     let origin = draft.source(in: outbound)
+                    var savedFrames = outbound.savedDrawingFrames ?? [:]
+                    savedFrames[draft.frameId] = draft
+                    outbound.savedDrawingFrames = savedFrames
                     var eventId = ""
                     try outbound.editAnnotations { eventId = try $0.stageDone(draft.completed(), source: origin) }
                     var references = outbound.annotationReferences ?? [:]

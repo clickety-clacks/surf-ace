@@ -1,0 +1,262 @@
+{
+  "formatVersion": 1,
+  "coordinateSpace": "viewport-points",
+  "description": "Both exporters render onto the clean captured viewport. No scroll/crop/rotation transform remains for readers. Expected pixel samples use a white background and the fixed round orange pen, width 3 points, pressure 0.5. Sample coordinates are integer pixel indices.",
+  "cases": [
+    {
+      "name": "center",
+      "viewport": {
+        "width": 100,
+        "height": 80,
+        "scale": 2
+      },
+      "point": [
+        50,
+        40
+      ],
+      "imagePixels": {
+        "width": 200,
+        "height": 160
+      },
+      "expectedSamples": [
+        {
+          "x": 100,
+          "y": 80,
+          "rgba": [
+            242,
+            101,
+            76,
+            255
+          ]
+        },
+        {
+          "x": 196,
+          "y": 156,
+          "rgba": [
+            255,
+            255,
+            255,
+            255
+          ]
+        }
+      ]
+    },
+    {
+      "name": "origin",
+      "viewport": {
+        "width": 100,
+        "height": 80,
+        "scale": 2
+      },
+      "point": [
+        0,
+        0
+      ],
+      "imagePixels": {
+        "width": 200,
+        "height": 160
+      },
+      "expectedSamples": [
+        {
+          "x": 0,
+          "y": 0,
+          "rgba": [
+            242,
+            101,
+            76,
+            255
+          ]
+        },
+        {
+          "x": 196,
+          "y": 156,
+          "rgba": [
+            255,
+            255,
+            255,
+            255
+          ]
+        }
+      ]
+    },
+    {
+      "name": "crop",
+      "viewport": {
+        "width": 100,
+        "height": 80,
+        "scale": 2
+      },
+      "point": [
+        25,
+        20
+      ],
+      "imagePixels": {
+        "width": 200,
+        "height": 160
+      },
+      "expectedSamples": [
+        {
+          "x": 50,
+          "y": 40,
+          "rgba": [
+            242,
+            101,
+            76,
+            255
+          ]
+        },
+        {
+          "x": 196,
+          "y": 156,
+          "rgba": [
+            255,
+            255,
+            255,
+            255
+          ]
+        }
+      ],
+      "captureCropInSourcePoints": {
+        "x": 100,
+        "y": 200,
+        "width": 100,
+        "height": 80
+      },
+      "sourcePoint": [
+        125,
+        220
+      ]
+    },
+    {
+      "name": "resize",
+      "viewport": {
+        "width": 100,
+        "height": 80,
+        "scale": 1
+      },
+      "point": [
+        50,
+        40
+      ],
+      "imagePixels": {
+        "width": 100,
+        "height": 80
+      },
+      "expectedSamples": [
+        {
+          "x": 50,
+          "y": 40,
+          "rgba": [
+            242,
+            101,
+            76,
+            255
+          ]
+        },
+        {
+          "x": 96,
+          "y": 76,
+          "rgba": [
+            255,
+            255,
+            255,
+            255
+          ]
+        }
+      ],
+      "inputViewport": {
+        "width": 200,
+        "height": 160
+      },
+      "inputPoint": [
+        100,
+        80
+      ]
+    },
+    {
+      "name": "rotation",
+      "viewport": {
+        "width": 80,
+        "height": 100,
+        "scale": 2
+      },
+      "point": [
+        20,
+        50
+      ],
+      "imagePixels": {
+        "width": 160,
+        "height": 200
+      },
+      "expectedSamples": [
+        {
+          "x": 40,
+          "y": 100,
+          "rgba": [
+            242,
+            101,
+            76,
+            255
+          ]
+        },
+        {
+          "x": 156,
+          "y": 196,
+          "rgba": [
+            255,
+            255,
+            255,
+            255
+          ]
+        }
+      ],
+      "sourceViewport": {
+        "width": 100,
+        "height": 80
+      },
+      "clockwiseDegrees": 90,
+      "sourcePoint": [
+        50,
+        60
+      ]
+    },
+    {
+      "name": "downscale",
+      "viewport": {
+        "width": 100,
+        "height": 80,
+        "scale": 0.5
+      },
+      "point": [
+        50,
+        40
+      ],
+      "imagePixels": {
+        "width": 50.0,
+        "height": 40.0
+      },
+      "expectedSamples": [
+        {
+          "x": 25,
+          "y": 20,
+          "rgba": [
+            242,
+            101,
+            76,
+            255
+          ]
+        },
+        {
+          "x": 46,
+          "y": 36,
+          "rgba": [
+            255,
+            255,
+            255,
+            255
+          ]
+        }
+      ]
+    }
+  ]
+}
