@@ -766,7 +766,7 @@ productExercise: try {
       let lostNotesReceipt;
       const displayWrites = [];
       observeDisplayWrite = message => {
-        if (["notes.save", "notes.recover", "annotation.append"].includes(message.type))
+        if (["notes.save", "notes.recover", "notes.list", "notes.get", "annotation.append"].includes(message.type))
           displayWrites.push(structuredClone(message));
       };
       let droppedJournalReceipt = false;
@@ -944,12 +944,33 @@ productExercise: try {
           fleetId: null, build: { version: "0.0.0-e2e",
             commit: process.env.SURF_ACE_BUILD_COMMIT ?? "display-journey", platform: "e2e" },
           capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+        // Read authoritative store history after the display's own Done/Send.
+        // A second store identity for the same visible capture is a failure.
+        const savedHistory = await exchange("notes.get", { noteId: migratedNote.revision.noteId });
+        assert.equal(savedHistory.revisions.filter(revision =>
+          revision.revisionId === migratedIdentity).length, 1);
+        assert.deepEqual(savedHistory.requests, [], "Quiet Done never creates a request");
+        const frameListing = await exchange("notes.list", { filter: { legacyFrameId: queued.frame.frameId } });
+        const canonicalIds = new Set(frameListing.notes.map(note => note.canonicalNoteId ?? note.noteId));
+        assert.equal(canonicalIds.size, 1, "Display journal and Notes saves resolve to one canonical note");
+        const sentHistory = await exchange("notes.get", { noteId: pendingSend.revision.noteId });
+        assert.equal(sentHistory.requests.filter(request => request.requestId === pendingSend.requestId).length, 1);
+        assert.equal(sentHistory.requests.find(request => request.requestId === pendingSend.requestId).revisionId,
+          pendingSend.revision.revisionId, "Visible saved-view Send retains its exact revision");
         await exchange("notes.accept", { requestId: pendingSend.requestId, responderId: "e2e-responder" });
         await until(noteStatusText, text => text === "Accepted by agent");
         await exchange("notes.reply", { requestId: pendingSend.requestId,
           responderId: "e2e-responder", replyId: "e2e-display-reply",
           text: "The captured view is understood." });
         await until(noteStatusText, text => text === "Answered");
+        const answeredHistory = await exchange("notes.get", { noteId: pendingSend.revision.noteId });
+        for (const alias of answeredHistory.note.aliases ?? []) {
+          const aliased = await exchange("notes.get", { noteId: alias });
+          assert.deepEqual(aliased.revisions, answeredHistory.revisions, "Old note aliases remain readable");
+          assert.deepEqual(aliased.requests, answeredHistory.requests, "Alias preserves sent request history");
+          assert.deepEqual(aliased.replies, answeredHistory.replies, "Alias preserves independent replies");
+        }
+
         const visibleReply = async () => {
           const overlay = await debugTarget(({ url, title }) =>
             url.includes("/overlay.html?part=controls") && title === secondLabel);
