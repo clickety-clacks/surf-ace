@@ -19,7 +19,7 @@ export type NotesUpload = { asset: NotesAsset; bytes: Buffer };
 export type SendWrite = { requestId: string; noteId: string; revisionId: string; viewId: string | null };
 export type ReplyWrite = { replyId: string; requestId: string; responderId: string; acceptanceId?: string; text: string };
 export type RequeueWrite = { retirementId: string; requestId: string; responderId: string;
-  acceptanceId: string | null; acceptingConversationRef: string; retired: true };
+  acceptanceId: string; acceptingConversationRef: string; retired: true };
 const conflict = () => new FleetError('notes_conflict', 'The permanent ID already identifies different work');
 const missing = () => new FleetError('notes_not_found', 'The saved note, revision, request or asset was not found');
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value as CanonicalJson)).digest('hex');
@@ -245,13 +245,20 @@ export class NotesStore {
     if (!row) throw missing();
     return row;
   }
-  accept(requestId: string, responderId: string, acceptanceId?: string, acceptingConversationRef?: string): Promise<NotesReceipt> {
+  async accept(requestId: string, responderId: string, acceptanceId?: string, acceptingConversationRef?: string): Promise<NotesReceipt> {
+    if (acceptingConversationRef !== undefined && !acceptanceId) {
+      throw new FleetError('notes_acceptance_required', 'An accepting conversation requires a permanent acceptance ID');
+    }
     const value = { requestId, responderId,
       ...(acceptanceId === undefined ? {} : { acceptanceId }),
       ...(acceptingConversationRef === undefined ? {} : { acceptingConversationRef }) };
     return this.write('accept', acceptanceId ?? requestId, value, async (db, now) => {
       const row = await this.requested(db, requestId);
       if (row.responder_id !== null || row.answered) throw conflict();
+      if (acceptanceId === undefined && (await db.query(`SELECT 1 FROM notes_acceptances
+        WHERE fleet_id=$1 AND request_id=$2 AND retired_at IS NOT NULL`, [this.fleetId, requestId])).rows.length) {
+        throw new FleetError('notes_acceptance_required', 'A released request requires a fresh permanent acceptance ID');
+      }
       await db.query(`UPDATE notes_requests SET responder_id=$3,accepted_at=$4,acceptance_id=$5,accepting_conversation_ref=$6
         WHERE fleet_id=$1 AND request_id=$2`, [this.fleetId, requestId, responderId, now, acceptanceId ?? null, acceptingConversationRef ?? null]);
       await db.query(`INSERT INTO notes_acceptances(fleet_id,request_id,acceptance_id,responder_id,accepting_conversation_ref,accepted_at)
@@ -259,10 +266,11 @@ export class NotesStore {
       return row.note_id;
     });
   }
-  requeue(value: RequeueWrite): Promise<NotesReceipt> {
+  async requeue(value: RequeueWrite): Promise<NotesReceipt> {
+    if (!value.acceptanceId) throw new FleetError('notes_acceptance_required', 'Retirement requires an explicit permanent acceptance ID');
     return this.write('requeue', value.retirementId, value, async (db, now) => {
       const row = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 AND request_id=$2', [this.fleetId, value.requestId])).rows[0];
-      if (!row || row.answered || row.responder_id !== value.responderId || row.acceptance_id !== value.acceptanceId ||
+      if (!row || row.answered || row.acceptance_id === null || row.responder_id !== value.responderId || row.acceptance_id !== value.acceptanceId ||
           row.accepting_conversation_ref !== value.acceptingConversationRef) return { applied: false };
       await db.query(`UPDATE notes_requests SET responder_id=NULL,accepted_at=NULL,acceptance_id=NULL,
         accepting_conversation_ref=NULL,unassigned=true WHERE fleet_id=$1 AND request_id=$2`, [this.fleetId, value.requestId]);

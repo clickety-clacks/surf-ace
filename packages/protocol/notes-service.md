@@ -162,8 +162,10 @@ notes.reply {replyId, requestId, responderId, acceptanceId?, text}
 
 `acceptingConversationRef` is the exact optional harness-independent conversation
 that accepted the work. It is never inferred from the captured view's reference
-or the CLI's stable responder UUID. Legacy acceptors may omit the new fields;
-an unknown accepting conversation cannot be treated as confirmed retired.
+or the CLI's stable responder UUID. Legacy acceptors may omit the new fields. Declaring an accepting conversation
+requires a non-null permanent acceptanceId. A legacy claim without that identity
+never qualifies for retirement release; an unknown conversation is not retirement
+evidence.
 Requests expose the current `acceptanceId` and `acceptingConversationRef` (null
 when absent). `notes.get` also returns acceptance history, including retirement
 timestamps. Replies identify their acceptance when it has an explicit ID.
@@ -177,13 +179,12 @@ notes.requeue {retirementId, requestId, acceptanceId, responderId,
 ```
 
 `retirementId` is a permanent operation ID minted by the detecting consumer and
-retained across retries. `acceptanceId` is the current ID from the request, or
-null for a legacy acceptance. The service atomically compares the full current
+retained across retries. `acceptanceId` is the required non-null permanent ID of the current claim. The service atomically compares the full current
 acceptance tuple and requires the request still to be unanswered. A matching
 retirement clears only current ownership, retains the captured route and exact
 sent revision, marks the request pending/unassigned, and preserves acceptance,
-receipt and reply history. One responder can then acquire it with a fresh
-acceptanceId. New explicit acceptances require that same ID on reply, so a stale
+receipt and reply history. One responder can then acquire it with a distinct fresh
+acceptanceId. ID-less new claims after a release are rejected. New explicit acceptances require that same ID on reply, so a stale
 reply cannot attach to a later claim by the same responder.
 
 The durable receipt has `operation: "requeue"`, `entityId: retirementId` and
@@ -192,7 +193,8 @@ an already answered request, or an expired request returns `applied: false`
 without changing request state or advancing the derived feed. Repeating the
 same operation returns its original outcome and cannot release a replacement
 responder. A stale accept retry returns its original acceptance receipt and
-never reinstalls that ownership. Existing accept receipts are never deleted.
+never reinstalls that ownership. Explicit accept receipts use
+`entityId: acceptanceId`; legacy ID-less receipts keep `entityId: requestId`. Existing accept receipts are never deleted.
 
 A reply that commits first prevents retirement release; a release that commits
 first prevents the old claim from adding a reply. Both use the ordinary

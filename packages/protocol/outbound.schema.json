@@ -5814,7 +5814,12 @@
         "requestId",
         "responderId"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "acceptingConversationRef": [
+          "acceptanceId"
+        ]
+      }
     },
     "NotesReplyWrite": {
       "type": "object",
@@ -6391,15 +6396,8 @@
           "minLength": 1
         },
         "acceptanceId": {
-          "oneOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "responderId": {
           "type": "string",

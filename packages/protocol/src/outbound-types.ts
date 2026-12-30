@@ -1395,7 +1395,7 @@ export type NotesRequeue = {
   id: string;
   retirementId: string;
   requestId: string;
-  acceptanceId: string | null;
+  acceptanceId: string;
   responderId: string;
   acceptingConversationRef: string;
   retired: true;
