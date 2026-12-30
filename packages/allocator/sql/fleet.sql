@@ -125,3 +125,26 @@ CREATE TABLE IF NOT EXISTS notes_changes (
 );
 CREATE INDEX IF NOT EXISTS notes_closed ON notes (fleet_id, closed_at) WHERE closed_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS notes_outstanding ON notes_requests (fleet_id, created_at) WHERE NOT answered;
+
+-- Acceptance ownership is independent of the captured conversation route.
+ALTER TABLE notes_requests ADD COLUMN IF NOT EXISTS acceptance_id text;
+ALTER TABLE notes_requests ADD COLUMN IF NOT EXISTS accepting_conversation_ref text;
+ALTER TABLE notes_replies ADD COLUMN IF NOT EXISTS acceptance_id text;
+ALTER TABLE notes_receipts ADD COLUMN IF NOT EXISTS applied boolean NOT NULL DEFAULT true;
+CREATE TABLE IF NOT EXISTS notes_acceptances (
+  fleet_id text NOT NULL,
+  request_id text NOT NULL,
+  acceptance_id text NOT NULL,
+  responder_id text NOT NULL,
+  accepting_conversation_ref text,
+  accepted_at bigint NOT NULL,
+  retired_at bigint,
+  PRIMARY KEY (fleet_id, request_id, acceptance_id),
+  FOREIGN KEY (fleet_id, request_id) REFERENCES notes_requests ON DELETE CASCADE
+);
+-- Empty internal ID represents the one legacy claim, whose receipt remains
+-- keyed by requestId. New explicit claims have their own permanent IDs.
+INSERT INTO notes_acceptances(fleet_id,request_id,acceptance_id,responder_id,accepting_conversation_ref,accepted_at)
+  SELECT fleet_id,request_id,COALESCE(acceptance_id,''),responder_id,accepting_conversation_ref,accepted_at
+  FROM notes_requests WHERE responder_id IS NOT NULL
+  ON CONFLICT DO NOTHING;

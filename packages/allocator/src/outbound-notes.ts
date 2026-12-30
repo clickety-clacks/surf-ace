@@ -111,8 +111,9 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
         case 'notes.send':
           receipt = await notes.send({ requestId: message.requestId as string, noteId: message.noteId as string, revisionId: message.revisionId as string, viewId: message.viewId as string | null });
           break;
-        case 'notes.accept': receipt = await notes.accept(message.requestId as string, message.responderId as string); break;
-        case 'notes.reply': receipt = await notes.reply({ replyId: message.replyId as string, requestId: message.requestId as string, responderId: message.responderId as string, text: message.text as string }); break;
+        case 'notes.accept': receipt = await notes.accept(message.requestId as string, message.responderId as string, message.acceptanceId as string | undefined, message.acceptingConversationRef as string | undefined); break;
+        case 'notes.requeue': receipt = await notes.requeue({ retirementId: message.retirementId as string, requestId: message.requestId as string, responderId: message.responderId as string, acceptanceId: message.acceptanceId as string | null, acceptingConversationRef: message.acceptingConversationRef as string, retired: true }); break;
+        case 'notes.reply': receipt = await notes.reply({ replyId: message.replyId as string, requestId: message.requestId as string, responderId: message.responderId as string, ...(message.acceptanceId === undefined ? {} : { acceptanceId: message.acceptanceId as string }), text: message.text as string }); break;
         case 'notes.close': receipt = await notes.close(message.operationId as string, message.noteId as string); break;
         case 'notes.unassign': receipt = await notes.unassign(message.requestId as string); break;
         case 'notes.list': await send('notes.listed', await notes.list(message.filter as NotesFilter | undefined)); return;
@@ -140,7 +141,7 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
       // The witnessed write has returned before any receipt or consumer hint.
       // Reply failure cannot erase a committed write or suppress other readers.
       try { await send('notes.committed', { receipt }); }
-      finally { fleet.notifyNotesChanged(); }
+      finally { if (receipt.applied !== false) fleet.notifyNotesChanged(); }
     },
     closed(socket) {
       for (const waiter of waiters) if (waiter.socket === socket) {

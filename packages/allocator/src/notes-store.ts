@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   canonicalJson, legacyNoteId, type CanonicalJson, type NotesAsset, type NotesFilter, type NotesReceipt,
-  type NotesReply, type NotesRequest, type NotesRevision, type NotesSummary,
+  type NotesAcceptance, type NotesReply, type NotesRequest, type NotesRevision, type NotesSummary,
 } from '@surf-ace/protocol/outbound';
 import type { FleetStore, PostgresQuery } from './outbound-store.js';
 import type { HistoricalOrigin, StoredRecord } from './annotations/records.js';
@@ -12,11 +12,14 @@ type RequestRow = {
   request_id: string; note_id: string; revision_id: string; view_id: string | null;
   conversation_ref: string | null; unassigned: boolean; created_at: string;
   responder_id: string | null; accepted_at: string | null; answered: boolean;
+  acceptance_id: string | null; accepting_conversation_ref: string | null;
 };
-type ReceiptRow = { digest: string; committed_at: string; sequence: string };
+type ReceiptRow = { digest: string; committed_at: string; sequence: string; applied: boolean };
 export type NotesUpload = { asset: NotesAsset; bytes: Buffer };
 export type SendWrite = { requestId: string; noteId: string; revisionId: string; viewId: string | null };
-export type ReplyWrite = { replyId: string; requestId: string; responderId: string; text: string };
+export type ReplyWrite = { replyId: string; requestId: string; responderId: string; acceptanceId?: string; text: string };
+export type RequeueWrite = { retirementId: string; requestId: string; responderId: string;
+  acceptanceId: string | null; acceptingConversationRef: string; retired: true };
 const conflict = () => new FleetError('notes_conflict', 'The permanent ID already identifies different work');
 const missing = () => new FleetError('notes_not_found', 'The saved note, revision, request or asset was not found');
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value as CanonicalJson)).digest('hex');
@@ -31,7 +34,8 @@ function request(row: RequestRow): NotesRequest {
     viewId: row.view_id, conversationRef: row.conversation_ref, unassigned: row.unassigned,
     status: row.answered ? 'answered' : row.responder_id === null ? 'pending' : 'accepted',
     createdAt: Number(row.created_at), responderId: row.responder_id,
-    acceptedAt: row.accepted_at === null ? null : Number(row.accepted_at) };
+    acceptedAt: row.accepted_at === null ? null : Number(row.accepted_at),
+    acceptanceId: row.acceptance_id, acceptingConversationRef: row.accepting_conversation_ref };
 }
 function matches(value: NotesRequest, filter: NotesFilter): boolean {
   return (filter.status === undefined || (filter.status === 'outstanding' ? value.status !== 'answered' : value.status === filter.status)) &&
@@ -80,25 +84,32 @@ export class NotesStore {
   }
 
   private async write(operation: string, entityId: string, content: unknown,
-    apply: (db: PostgresQuery, now: number) => Promise<string>): Promise<NotesReceipt> {
+    apply: (db: PostgresQuery, now: number) => Promise<string | { noteId?: string; applied: boolean }>): Promise<NotesReceipt> {
     await this.prune();
     const hash = digest(content);
     return this.fleet.write(async db => {
       await this.head(db);
-      const prior = (await db.query<ReceiptRow>(`SELECT digest,committed_at,sequence FROM notes_receipts
+      const prior = (await db.query<ReceiptRow>(`SELECT digest,committed_at,sequence,applied FROM notes_receipts
         WHERE fleet_id=$1 AND operation=$2 AND entity_id=$3`, [this.fleetId, operation, entityId])).rows[0];
       if (prior) {
         if (prior.digest !== hash) throw conflict();
-        return { operation, entityId, committedAt: Number(prior.committed_at), sequence: prior.sequence, duplicate: true };
+        return { operation, entityId, committedAt: Number(prior.committed_at), sequence: prior.sequence, duplicate: true,
+          ...(operation === 'requeue' ? { applied: prior.applied } : {}) };
       }
       const now = Number((await db.query<{ now: string }>('SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now')).rows[0].now);
-      const noteId = await apply(db, now);
-      await db.query('UPDATE notes SET updated_at=GREATEST(updated_at,$3) WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, noteId, now]);
-      const sequence = await this.sequence(db);
-      await this.changed(db, noteId, sequence);
-      await db.query(`INSERT INTO notes_receipts(fleet_id,operation,entity_id,digest,committed_at,sequence)
-        VALUES($1,$2,$3,$4,$5,$6)`, [this.fleetId, operation, entityId, hash, now, sequence]);
-      return { operation, entityId, committedAt: now, sequence, duplicate: false };
+      const result = await apply(db, now);
+      const noteId = typeof result === 'string' ? result : result.noteId;
+      const applied = typeof result === 'string' || result.applied;
+      const sequence = applied ? await this.sequence(db) :
+        (await db.query<{ sequence: string }>('SELECT sequence FROM notes_heads WHERE fleet_id=$1', [this.fleetId])).rows[0].sequence;
+      if (applied && noteId !== undefined) {
+        await db.query('UPDATE notes SET updated_at=GREATEST(updated_at,$3) WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, noteId, now]);
+        await this.changed(db, noteId, sequence);
+      }
+      await db.query(`INSERT INTO notes_receipts(fleet_id,operation,entity_id,digest,committed_at,sequence,applied)
+        VALUES($1,$2,$3,$4,$5,$6,$7)`, [this.fleetId, operation, entityId, hash, now, sequence, applied]);
+      return { operation, entityId, committedAt: now, sequence, duplicate: false,
+        ...(operation === 'requeue' ? { applied } : {}) };
     });
   }
 
@@ -234,20 +245,38 @@ export class NotesStore {
     if (!row) throw missing();
     return row;
   }
-  accept(requestId: string, responderId: string): Promise<NotesReceipt> {
-    return this.write('accept', requestId, { requestId, responderId }, async (db, now) => {
+  accept(requestId: string, responderId: string, acceptanceId?: string, acceptingConversationRef?: string): Promise<NotesReceipt> {
+    const value = { requestId, responderId,
+      ...(acceptanceId === undefined ? {} : { acceptanceId }),
+      ...(acceptingConversationRef === undefined ? {} : { acceptingConversationRef }) };
+    return this.write('accept', acceptanceId ?? requestId, value, async (db, now) => {
       const row = await this.requested(db, requestId);
-      await db.query('UPDATE notes_requests SET responder_id=$3,accepted_at=$4 WHERE fleet_id=$1 AND request_id=$2',
-        [this.fleetId, requestId, responderId, now]);
+      if (row.responder_id !== null || row.answered) throw conflict();
+      await db.query(`UPDATE notes_requests SET responder_id=$3,accepted_at=$4,acceptance_id=$5,accepting_conversation_ref=$6
+        WHERE fleet_id=$1 AND request_id=$2`, [this.fleetId, requestId, responderId, now, acceptanceId ?? null, acceptingConversationRef ?? null]);
+      await db.query(`INSERT INTO notes_acceptances(fleet_id,request_id,acceptance_id,responder_id,accepting_conversation_ref,accepted_at)
+        VALUES($1,$2,$3,$4,$5,$6)`, [this.fleetId, requestId, acceptanceId ?? '', responderId, acceptingConversationRef ?? null, now]);
       return row.note_id;
+    });
+  }
+  requeue(value: RequeueWrite): Promise<NotesReceipt> {
+    return this.write('requeue', value.retirementId, value, async (db, now) => {
+      const row = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 AND request_id=$2', [this.fleetId, value.requestId])).rows[0];
+      if (!row || row.answered || row.responder_id !== value.responderId || row.acceptance_id !== value.acceptanceId ||
+          row.accepting_conversation_ref !== value.acceptingConversationRef) return { applied: false };
+      await db.query(`UPDATE notes_requests SET responder_id=NULL,accepted_at=NULL,acceptance_id=NULL,
+        accepting_conversation_ref=NULL,unassigned=true WHERE fleet_id=$1 AND request_id=$2`, [this.fleetId, value.requestId]);
+      await db.query(`UPDATE notes_acceptances SET retired_at=COALESCE(retired_at,$4)
+        WHERE fleet_id=$1 AND request_id=$2 AND acceptance_id=$3`, [this.fleetId, value.requestId, value.acceptanceId ?? '', now]);
+      return { noteId: row.note_id, applied: true };
     });
   }
   reply(value: ReplyWrite): Promise<NotesReceipt> {
     return this.write('reply', value.replyId, value, async (db, now) => {
       const row = await this.requested(db, value.requestId);
-      if (row.responder_id !== value.responderId) throw new FleetError('notes_not_accepted', 'Accept this request before replying as its responder');
-      await db.query(`INSERT INTO notes_replies(fleet_id,reply_id,request_id,responder_id,text,created_at) VALUES($1,$2,$3,$4,$5,$6)`,
-        [this.fleetId, value.replyId, value.requestId, value.responderId, value.text, now]);
+      if (row.responder_id !== value.responderId || row.acceptance_id !== (value.acceptanceId ?? null)) throw new FleetError('notes_not_accepted', 'Accept this request before replying as its responder');
+      await db.query(`INSERT INTO notes_replies(fleet_id,reply_id,request_id,responder_id,text,created_at,acceptance_id) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [this.fleetId, value.replyId, value.requestId, value.responderId, value.text, now, value.acceptanceId ?? null]);
       await db.query('UPDATE notes_requests SET answered=true WHERE fleet_id=$1 AND request_id=$2', [this.fleetId, value.requestId]);
       return row.note_id;
     });
@@ -289,11 +318,18 @@ export class NotesStore {
       const revisions = revisionId ? [await this.revision(db, noteId, revisionId)] :
         (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND note_id=$2 ORDER BY revision_id', [this.fleetId, noteId])).rows.map(row => row.content);
       const requests = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 AND note_id=$2 ORDER BY created_at,request_id', [this.fleetId, noteId])).rows.map(request);
-      const replies = (await db.query<{ reply_id: string; request_id: string; responder_id: string; text: string; created_at: string; revision_id: string }>(
+      const replies = (await db.query<{ reply_id: string; request_id: string; responder_id: string; text: string; created_at: string; revision_id: string; acceptance_id: string | null }>(
         `SELECT r.*,q.revision_id FROM notes_replies r JOIN notes_requests q USING(fleet_id,request_id)
           WHERE r.fleet_id=$1 AND q.note_id=$2 ORDER BY r.created_at,r.reply_id`, [this.fleetId, noteId])).rows.map((row): NotesReply =>
-          ({ replyId: row.reply_id, requestId: row.request_id, noteId, revisionId: row.revision_id, responderId: row.responder_id, text: row.text, createdAt: Number(row.created_at) }));
-      return { note: summary(row), revisions, requests, replies };
+          ({ replyId: row.reply_id, requestId: row.request_id, noteId, revisionId: row.revision_id, responderId: row.responder_id, text: row.text, createdAt: Number(row.created_at), acceptanceId: row.acceptance_id }));
+      const acceptances = (await db.query<{ request_id: string; revision_id: string; acceptance_id: string;
+        responder_id: string; accepting_conversation_ref: string | null; accepted_at: string; retired_at: string | null }>(
+        `SELECT a.*,q.revision_id FROM notes_acceptances a JOIN notes_requests q USING(fleet_id,request_id)
+          WHERE a.fleet_id=$1 AND q.note_id=$2 ORDER BY a.accepted_at,a.acceptance_id`, [this.fleetId, noteId])).rows.map((value): NotesAcceptance =>
+        ({ requestId: value.request_id, noteId, revisionId: value.revision_id, acceptanceId: value.acceptance_id || null,
+          responderId: value.responder_id, acceptingConversationRef: value.accepting_conversation_ref,
+          acceptedAt: Number(value.accepted_at), retiredAt: value.retired_at === null ? null : Number(value.retired_at) }));
+      return { note: summary(row), revisions, requests, replies, acceptances };
     });
   }
   async asset(asset: NotesAsset): Promise<Buffer> {
