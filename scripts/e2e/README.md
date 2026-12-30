@@ -125,3 +125,13 @@ or live bridge), run `python3 packages/cli/exercise/notes_cleanup.py` with the
 journey's Python `websockets` dependency installed. It covers disconnect during
 long poll, preservation of an original assertion during server teardown,
 notification, cancellation and an unresponsive test-owned subprocess.
+
+The scripted Notes CLI fixture also checks blocking `notes.changes` at sequence
+zero (no repeated list or Tightbeam call on an empty store), and a previously
+notified pending request becoming unassigned on a later store reconciliation
+without a second wake. It explicitly observes retirement without a Notes mutation
+before releasing that reconciliation: the current bridge does not discover that
+retirement independently. This is a product gap, not automatic retirement coverage.
+Accepted-responder retirement is a separate service contract and is not exercised
+here. Reply-ID conflicts retain the original saved payload while leaving pending;
+accept/responder conflicts, lost replies and malformed receipts retain retry intent.

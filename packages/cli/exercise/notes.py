@@ -1,6 +1,7 @@
 """Notes CLI journey against a scripted store; no live harness is contacted."""
 import asyncio
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -64,6 +65,8 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
     bridge_idle = asyncio.Queue()
     unassigned = asyncio.Queue()
     drop_reply = True
+    rejection = None
+    change_calls = []
 
     async def peer(socket):
         nonlocal drop_reply
@@ -106,7 +109,9 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                         return
                     await reply("notes.available", requests=requests)
                 elif kind == "notes.changes":
-                    if m["after"] != "0":
+                    change_calls.append(m)
+                    assert m["wait"] is True
+                    if m["after"] != "0" or not requests:
                         await bridge_idle.put(True)
                         if not await until_closed(socket, changed):
                             return
@@ -114,6 +119,12 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                     await reply("notes.changed", sequence="1", reset=False, notes=[])
                 elif kind in {"notes.accept", "notes.reply", "notes.unassign"}:
                     writes.append(m)
+                    if rejection is not None:
+                        if rejection == "bad_receipt":
+                            await reply("notes.committed", receipt={"operation": "wrong", "entityId": "wrong"})
+                        else:
+                            await reply("error", code=rejection, message="Scripted rejection")
+                        continue
                     operation = kind.split(".")[1]
                     entity = m.get("replyId", m["requestId"])
                     identity = (operation, entity)
@@ -197,6 +208,37 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
         assert (await call("get", "note"))["note"]["state"] == "open"
 
+        # A permanent reply-ID collision is final, but never rewrites saved text.
+        def saved_operation(operation_id):
+            records = [json.loads(p.read_text()) for p in (root / "reader" / "notes").glob("*.json")]
+            return next(r for r in records if r.get("operation", {}).get("operationId") == operation_id)
+
+        rejection = "notes_conflict"
+        conflict = await call("reply", "request", "preserve this answer", "--reply-id", "collision", code=1)
+        original = saved_operation(conflict["operationId"])["operation"]
+        assert original["message"]["text"] == "preserve this answer"
+        assert original["message"]["replyId"] == "collision"
+        assert saved_operation(conflict["operationId"])["result"]["code"] == rejection
+        assert conflict["operationId"] not in {o["operationId"] for o in (await call("pending"))["operations"]}
+        await call("retry", conflict["operationId"], code=1)
+        assert saved_operation(conflict["operationId"])["operation"] == original
+
+        # Accept conflicts and reply-before-accept remain retryable, unlike reply-ID conflicts.
+        for command, code in ((("accept", "request"), "notes_conflict"),
+                              (("reply", "request", "waiting for acceptance"), "notes_not_accepted"),
+                              (("reply", "request", "wrong responder"), "notes_not_accepted"),
+                              (("reply", "request", "uncertain receipt"), "bad_receipt")):
+            rejection = code
+            failed = await call(*command, code=1)
+            if code == "bad_receipt":
+                assert failed["state"] == "unknown" and failed["code"] == "protocol_error"
+            operation = saved_operation(failed["operationId"])["operation"]
+            assert operation in (await call("pending"))["operations"]
+            await call("retry", failed["operationId"], code=1)
+            assert saved_operation(failed["operationId"])["operation"] == operation
+            assert "result" not in saved_operation(failed["operationId"])
+        rejection = None
+
         # Old drawings without portable geometry retain the original record.
         modern = revision
         revision = legacy
@@ -262,10 +304,32 @@ else:
                     assert disposition["cancellation"]["canceled"] == (mode == "redirect")
                     if mode == "redirect-delivered":
                         assert disposition["limitation"]
+                # At sequence zero an empty store blocks before list or Tightbeam.
+                if mode == "quiet":
+                    await asyncio.wait_for(bridge_idle.get(), 5)
+                    baseline = len(change_calls)
+                    await asyncio.sleep(.15)
+                    assert len(change_calls) == baseline and change_calls[-1]["after"] == "0"
+                    assert scanned.empty() and (root / "calls").read_text() == ""
+                    continue
                 # A blocked changes call proves the prior disposition was persisted.
                 await asyncio.wait_for(bridge_idle.get(), 5)
+                if mode == "notify":
+                    # Retirement alone emits no Notes change: current bridge cannot discover it.
+                    (root / "mode").write_text("absent")
+                    before = (root / "calls").read_text()
+                    await asyncio.sleep(.15)
+                    assert (root / "calls").read_text() == before
+                    assert requests[0]["unassigned"] is False
+                    # Explicitly model a LATER store change, not a retirement notification.
                 changed.set()
                 await asyncio.wait_for(bridge_idle.get(), 5)
+                if mode == "notify":
+                    assert await asyncio.wait_for(unassigned.get(), 5) == mode
+                    assert requests[0]["unassigned"] is True
+                    key = hashlib.sha256(b"bridge:NOTES:notify").hexdigest()
+                    disposition = json.loads((root / "bridge-notify" / "notes" / (key + ".json")).read_text())
+                    assert disposition == {"requestId": "notify", "destination": DESTINATION, "result": "unassigned"}
                 calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
                 wakes = [c for c in calls if c[0] == "wake"]
                 assert len(wakes) == (0 if mode in {"quiet", "absent"} else 2 if mode == "retry" else 1), calls
