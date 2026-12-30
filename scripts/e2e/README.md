@@ -82,7 +82,15 @@ The desktop exporter also consumes the shared center, origin, crop, resize and
 rotation expected-pixel vectors and checks oversized clean/marked alignment. The
 fleet journal journey commits an independently constructed legacy payload, loses
 its receipt, restores the queue, retries, and delivers the following drawing; it
-also checks queue-full rollback and subsequent retry for versioned frames.
+also checks offline versioned Done behind exhausted staging, with separate earlier
+and later gaps, restart and final-close retention, ordered delivery and a lost
+receipt retry with the same source ID and one journal append. The desktop final
+close journey closes while a new draft is active and preserves the earlier
+completed frame. Apple outbox assertions cover versioned Done between gaps over
+restart and final close; the existing runtime offline-Done journey checks exit
+from drawing mode, and the HTML navigation assertion checks drawing-refusal
+feedback. These Apple assertions are authored coverage, not compiled or executed
+device evidence.
 
 These assertions do not establish Apple export equivalence or visible save-error
 and retry controls on a device. Those still need the Apple device journey,

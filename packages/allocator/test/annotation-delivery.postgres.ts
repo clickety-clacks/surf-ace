@@ -477,20 +477,63 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     assert.equal(following.record.sourceEventId, followingId, "Upgrade retry unblocks the following drawing");
     await journal.append(legacyProducer, following.record, following.bytes);
 
-    // New-format completed work must remain retryable when the window is full.
-    const full = emptyAnnotationOutbox();
+    // Done saves offline even behind exhausted staging and gaps (product contract §Drawing).
+    const deferredProducer = { fleetId: "offline-completed", installationId: "display" };
+    await pool.query("INSERT INTO historical_origins VALUES ('offline-completed','display','9','10',NULL,NULL)");
+    const deferredSource = { ...named, fleetId: deferredProducer.fleetId };
+    let full = emptyAnnotationOutbox();
     const modern = { ...original, formatVersion: 1 as const, coordinateSpace: "viewport-points" as const,
       markedPreview: png.toString("base64") };
-    for (let index = 0; index < 255; index++) stageDone(full, { ...modern, frameId: `full-${index}` }, named);
-    const fullSnapshot = structuredClone(full);
-    const waiting = { ...modern, frameId: "retry-after-capacity" };
-    assert.throws(() => stageDone(full, waiting, named), /retained.*retry/i);
-    assert.deepEqual(full, fullSnapshot, "Failed Done preserves all earlier pending work and its delivery positions");
-    const drained = nextPending(full, named.fleetId)!;
-    recordAcceptance(full, named.fleetId, drained.record.sourceEventId, { epoch: "capacity", sequence: "1" });
-    const retriedId = stageDone(full, waiting, named);
-    assert(full.windows.some(window => window.pending.some(item => item.sourceEventId === retriedId)),
-      "The retained completed drawing can be staged after capacity is available");
+    const prefix = Array.from({ length: 255 }, (_, index) =>
+      stageDone(full, { ...modern, frameId: `full-${index}` }, deferredSource));
+    const earlierGap = stageDone(full, original, deferredSource);
+    const waiting = { ...modern, frameId: "completed-offline" };
+    const completedId = stageDone(full, waiting, deferredSource);
+    const laterGap = stageDone(full, original, deferredSource);
+    const followingCompleted = stageDone(full, { ...modern, frameId: "following-offline" }, deferredSource);
+    assert.notEqual(earlierGap, laterGap, "Losses on either side of Done must remain separate");
+    assert.equal(deliveryState(full, completedId)?.phase, "saved");
+    full = JSON.parse(JSON.stringify(full)); // installation restart before connection
+    finalizeWindow(full, deferredSource.windowRef);
+    full = JSON.parse(JSON.stringify(full)); // final close must retain completed delivery intent
+    const expectedIds = [...prefix, earlierGap, completedId, laterGap, followingCompleted];
+    const seen: string[] = [];
+    for (const id of expectedIds) {
+      const pending = nextPending(full, deferredProducer.fleetId)!;
+      assert.equal(pending.record.sourceEventId, id);
+      if (id === earlierGap || id === laterGap) {
+        assert.equal(pending.record.kind, "source_gap");
+        const sequence = id === earlierGap ? "256" : "258";
+        assert.equal(pending.record.lostFromSequence, sequence);
+        assert.equal(pending.record.lostThroughSequence, sequence);
+      }
+      if (id === completedId) {
+        assert.equal(pending.record.kind, "frame_commit");
+        if (pending.record.kind !== "frame_commit") throw new Error("Expected completed frame");
+        assert.deepEqual(pending.record.frame.strokes, waiting.strokes);
+        assert.deepEqual(pending.record.frame.viewport, waiting.viewport);
+        assert.equal(pending.record.entryId, waiting.entryId);
+        assert.equal(pending.record.source.paneRef, deferredSource.paneRef);
+        assert.equal(pending.bytes!.toString("base64"), waiting.image);
+      }
+      const accepted = await journal.append(deferredProducer, pending.record, pending.bytes);
+      if (id === completedId) {
+        // Server committed, but no receipt reached the display before another restart.
+        full = JSON.parse(JSON.stringify(full));
+        const retry = nextPending(full, deferredProducer.fleetId)!;
+        assert.equal(retry.record.sourceEventId, completedId);
+        assert.equal(retry.record.sourceSequence, pending.record.sourceSequence);
+        const recovered = await journal.append(deferredProducer, retry.record, retry.bytes);
+        assert.equal(recovered.duplicate, true);
+        assert.deepEqual(recovered.cursor, accepted.cursor);
+      }
+      seen.push(id);
+      recordAcceptance(full, deferredProducer.fleetId, id, accepted.cursor);
+    }
+    assert.deepEqual(seen, expectedIds);
+    assert(!nextPending(full, deferredProducer.fleetId));
+    assert.equal((await pool.query("SELECT count(*) FROM annotation_payloads WHERE fleet_id='offline-completed'")).rows[0].count,
+      String(expectedIds.length), "Lost receipt must not append a second completed drawing");
 
     const overflow = emptyAnnotationOutbox();
     const firstOverflow = Array.from({ length: 256 }, () => stageDone(overflow, original, named)).at(-1)!;

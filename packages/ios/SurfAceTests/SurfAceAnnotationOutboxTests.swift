@@ -201,6 +201,53 @@ final class SurfAceAnnotationOutboxTests: XCTestCase {
         XCTAssertEqual(state.nextPending(fleetId: fleet)?.record.sourceSequence, "258")
     }
 
+    // Offline Done must stay saved behind staging pressure, including after final close.
+    func testVersionedDoneBetweenGapsSurvivesRestartAndFinalClose() throws {
+        var state = AnnotationOutboxState()
+        let origin = source(fleetId: fleet, assigned: true)
+        let legacy = frame()
+        var completed = frame(entry: "offline-completed")
+        completed.formatVersion = 1
+        completed.coordinateSpace = "viewport-points"
+        completed.markedPreview = completed.image.base64EncodedString()
+        var prefix: [String] = []
+        for _ in 0..<255 { prefix.append(try state.stageDone(legacy, source: origin)) }
+        let earlierGap = try state.stageDone(legacy, source: origin)
+        let done = try state.stageDone(completed, source: origin)
+        let laterGap = try state.stageDone(legacy, source: origin)
+        let following = try state.stageDone(completed, source: origin)
+        XCTAssertNotEqual(earlierGap, laterGap)
+        XCTAssertEqual(state.deliveryState(for: done), .saved)
+        state = try reload(state)
+        state.finalizeWindow(windowRef: "1")
+        state = try reload(state)
+        for (index, event) in (prefix + [earlierGap, done, laterGap, following]).enumerated() {
+            let pending = try XCTUnwrap(state.nextPending(fleetId: fleet))
+            XCTAssertEqual(pending.record.sourceEventId, event)
+            if event == earlierGap || event == laterGap {
+                let sequence = event == earlierGap ? "256" : "258"
+                XCTAssertEqual(pending.record.kind, "source_gap")
+                XCTAssertEqual(pending.record.lostFromSequence, sequence)
+                XCTAssertEqual(pending.record.lostThroughSequence, sequence)
+            }
+            if event == done {
+                XCTAssertEqual(pending.record.kind, "frame_commit")
+                XCTAssertEqual(pending.record.entryId, completed.entryId)
+                XCTAssertEqual(pending.record.frame?.frameId, completed.frameId)
+                XCTAssertEqual(pending.record.source.paneRef, "2")
+                XCTAssertEqual(pending.bytes, completed.image)
+                // Receipt loss keeps precisely the same source identity and payload after restart.
+                state = try reload(state)
+                let retry = try XCTUnwrap(state.nextPending(fleetId: fleet))
+                XCTAssertEqual(try immutableRecord(retry), try immutableRecord(pending))
+                XCTAssertEqual(retry.bytes, pending.bytes)
+            }
+            state.recordAcceptance(fleetId: fleet, sourceEventId: event,
+                                   cursor: .init(epoch: "journal", sequence: String(index + 1)))
+        }
+        XCTAssertNil(state.nextPending(fleetId: fleet))
+    }
+
     func testBytePressureKeepsEarlierSameEntryReceiptSeparateFromLoss() throws {
         var state = AnnotationOutboxState()
         let origin = source(fleetId: fleet, assigned: true)

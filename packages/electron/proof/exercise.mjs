@@ -697,6 +697,7 @@ productExercise: try {
         const state = await localState();
         return state.annotations.windows.flatMap(({ pending }) => pending).find(({ frame }) => frame?.entryId === loaded.entryId);
       }, Boolean);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       assert.equal(queued.frame.strokes.length, 1);
       const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
         .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
@@ -846,6 +847,10 @@ productExercise: try {
         const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
         return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
       }, Boolean);
+      // Explicit final close retains its original behavior even while a new draft is open.
+      await clickControl("Draw or save annotation", "Pending name");
+      await drawStroke(await strokePosition(), true);
+      assert(await evaluate('Boolean(document.querySelector("canvas.drawing"))'));
       await evaluate('window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
       await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
         [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
