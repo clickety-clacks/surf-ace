@@ -115,8 +115,8 @@ export class AnnotationJournal {
       const head = await headFor(db, source.fleetId, true);
       const sourceKey = [source.fleetId, source.installationId, record.sourceEpoch, record.source.windowRef];
       const prior = await db.query<{
-        sequence: string; source_id: string; canonical_digest: string; canonical_length: number; committed_at: Date; record: StoredRecord | null;
-      }>(`SELECT r.sequence,r.source_id,r.canonical_digest,r.canonical_length,r.committed_at,p.record
+        sequence: string; source_id: string; canonical_digest: string; canonical_length: number; committed_at: Date; record: StoredRecord | null; window_id: string | null; pane_id: string | null;
+      }>(`SELECT r.sequence,r.source_id,r.canonical_digest,r.canonical_length,r.committed_at,p.record,p.window_id,p.pane_id
            FROM annotation_receipts r LEFT JOIN annotation_payloads p USING(fleet_id,sequence)
            WHERE r.fleet_id=$1 AND r.installation_id=$2 AND r.source_epoch=$3
            AND ((r.window_ref=$4 AND r.source_sequence=$5) OR r.source_event_id=$6)`,
@@ -128,7 +128,8 @@ export class AnnotationJournal {
           : canonicalJson(receipt.record as Parameters<typeof canonicalJson>[0]) === canonical;
         if (prior.rows.length !== 1 || !exact) throw new JournalError("annotation_source_event_conflict");
         if (this.store.preserve) await this.store.preserve(db, source, receipt.source_id, stored, image,
-          await this.store.resolveOrigin(db, source, record.source), receipt.committed_at.getTime());
+          receipt.record === null ? await this.store.resolveOrigin(db, source, record.source) :
+            { windowId: receipt.window_id, paneId: receipt.pane_id }, receipt.committed_at.getTime());
         return { sourceId: receipt.source_id, cursor: cursor(head.epoch, receipt.sequence), duplicate: true, committedAt: receipt.committed_at.toISOString() };
       }
       const historical = await this.store.resolveOrigin(db, source, record.source);

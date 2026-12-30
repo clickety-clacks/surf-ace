@@ -124,7 +124,10 @@ before changing legacy feed retention. Step 3 composer work is separate.
 ### Legacy frame representation
 
 The service backfills retained completed journal frames before compaction and
-preserves new completed frames in the journal's own transaction. Their stable
+preserves new completed frames in the journal's own transaction. Once the
+witnessed append returns, a shared change hook refreshes `notes.changes`
+waiters, including retry-created imports. This feed refresh creates no Send
+request or agent wake. Their stable
 note/revision ID is `legacyNoteId(installationId, sourceEpoch, sourceEventId)`,
 exported from the shared protocol. Completed-frame `annotation.appended` replies
 include optional `noteId` and `revisionId` so consumers can reconcile without
