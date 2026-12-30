@@ -122,6 +122,8 @@ productExercise: try {
   let holdNotesSaveReceipt;
   let observeDisplayWrite;
   let loseJournalReceipt;
+  let pendingLinkedEvent;
+  let linkedPendingInjected = false;
   let rejectNoteId;
   let legacyPeer = false;
   proxyHTTP = createServer();
@@ -141,6 +143,13 @@ productExercise: try {
       if (!binary) {
         const message = JSON.parse(data.toString());
         observeDisplayWrite?.(message);
+        if (message.type === "annotation.append" && message.notesRevision &&
+            message.record.sourceEventId === pendingLinkedEvent && !linkedPendingInjected) {
+          linkedPendingInjected = true;
+          client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
+            code: "notes_link_pending", message: "Linked revision is not durable yet; retry original append" }));
+          return;
+        }
         if (message.type === "notes.save" && message.revision.noteId === rejectNoteId) {
           client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
             code: "service_unavailable", message: "Proof holds one note transfer; local original retained" }));
@@ -786,6 +795,7 @@ productExercise: try {
       assert(migrationOriginal, "Raw pending input has installation custody before delivery");
       assert.deepEqual(migrationOriginal.frame, queued.frame);
       const migratedIdentity = migratedNote.revision.revisionId;
+      pendingLinkedEvent = queued.sourceEventId;
       let lostNotesReceipt;
       const displayWrites = [];
       observeDisplayWrite = message => {
@@ -835,14 +845,26 @@ productExercise: try {
       await until(() => droppedJournalReceipt, Boolean);
       const frameAttempts = () => displayWrites.filter(write => write.type === "annotation.append" &&
         write.record.sourceEventId === queued.sourceEventId);
-      await until(frameAttempts, attempts => attempts.length >= 2);
+      await until(frameAttempts, attempts => attempts.length >= 3);
+      assert(linkedPendingInjected, "The fixture returned the agreed transient linked-revision response");
       const canonicalWireRecord = record => {
         const copy = structuredClone(record);
         delete copy.frame.image.transferId; // transport lease, not saved material
         return copy;
       };
-      assert.deepEqual(canonicalWireRecord(frameAttempts()[0].record),
-        canonicalWireRecord(frameAttempts()[1].record), "Lost journal receipt replays original frame/epoch/sequence");
+      for (const attempt of frameAttempts().slice(1)) {
+        assert.deepEqual(canonicalWireRecord(attempt.record), canonicalWireRecord(frameAttempts()[0].record),
+          "Transient link pending and lost receipt both retry original frame/epoch/event/sequence");
+        assert.deepEqual(attempt.notesRevision, frameAttempts()[0].notesRevision,
+          "A transient pending response cannot replace the explicit revision link");
+      }
+      assert(!displayWrites.some(write => write.type === "annotation.append" && write.record.kind === "source_gap" &&
+        write.record.sourceEpoch === frameAttempts()[0].record.sourceEpoch &&
+        write.record.sourceSequence === frameAttempts()[0].record.sourceSequence),
+        "A linked revision awaiting durability must never turn the original frame into a gap");
+      assert(!journal.some(({ record }) => record?.kind === "source_gap" &&
+        record.sourceEpoch === frameAttempts()[0].record.sourceEpoch &&
+        record.sourceSequence === frameAttempts()[0].record.sourceSequence));
       assert.deepEqual(frameAttempts()[0].notesRevision, {
         noteId: migratedNote.revision.noteId, revisionId: migratedIdentity,
         viewId: migratedNote.revision.views[0].viewId,

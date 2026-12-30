@@ -176,3 +176,11 @@ visible recoverable-error status, including after relaunch. This separate
 seeded case is not selected by the basic three-journey Apple adapter and remains
 uncompiled/unexecuted until release qualification explicitly selects it using
 the existing UI-test procedure in `packages/ios/README.md`.
+
+The existing receipt/order recovery phase also injects the agreed
+`notes_link_pending` response before forwarding the first explicitly linked
+frame. It requires the display to retry the same frame, epoch, event, sequence
+and revision link, followed by the existing lost-receipt replay. Neither the
+display writes nor the observed journal may replace that source sequence with
+a gap. This injected response checks the consumer retry branch only; exact
+service compatibility still requires the service owner's runtime-ready revision.
