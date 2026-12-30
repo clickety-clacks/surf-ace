@@ -171,7 +171,7 @@ export async function exerciseNotesAssociation({ service, display, reader, expec
   const retained = await append(reconnected.peer);
   assert.equal(retained.noteId, revision.noteId);
   assert.equal(retained.revisionId, revision.revisionId);
-  assert.equal(retained.cursor, oldReceipt.cursor);
+  assert.deepEqual(retained.cursor, oldReceipt.cursor);
 
   // A newly queued original uses save-first association. A distinct source
   // epoch starts at sequence 1; no fabricated service DB migration is needed.
@@ -322,6 +322,16 @@ export async function exerciseNotesAssociation({ service, display, reader, expec
     const listedEdit = { ...listed, revisionId: randomUUID(), parentRevisionId: listed.revisionId, text: label };
     await write(reconnected.peer, 'notes.save', { revision: listedEdit });
     await appendRecord({ noteId: listed.noteId, revisionId: listed.revisionId, viewId: null });
+    // An older revision is sent with its ORIGINAL noteId. Pairing the listed
+    // canonical noteId with the older revisionId is not found and records nothing.
+    const mixedPair = { requestId: randomUUID(), noteId: listed.noteId, revisionId: olderRevision.revisionId, viewId: null };
+    assert.equal(expect(await reader.ask('notes.send', mixedPair), 'error').code, 'notes_not_found');
+    const afterMixed = await get(listed.noteId);
+    assert(!afterMixed.requests.some(r => r.requestId === mixedPair.requestId));
+    assert.deepEqual(afterMixed.revisions.find(r => r.revisionId === olderRevision.revisionId), olderRevision);
+    // No receipt was kept: the same requestId with the original pair is new.
+    const corrected = await write(reader, 'notes.send', { ...mixedPair, noteId: older });
+    assert.notEqual(corrected.duplicate, true);
     // Work on both originals before Close: an answered-later accepted request
     // on the older drawing, a pending one on the listed edit.
     const olderRequest = { requestId: randomUUID(), noteId: older, revisionId: olderRevision.revisionId, viewId: null };
