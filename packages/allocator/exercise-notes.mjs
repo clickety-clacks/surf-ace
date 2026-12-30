@@ -161,7 +161,11 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     await write(reconnected.peer, 'notes.send', { requestId: retiringId,
       noteId: retiringRevision.noteId, revisionId: retiringRevision.revisionId,
       viewId: retiringRevision.views[0].viewId });
-    const routedGet = () => call(reader, 'notes.get', { noteId: retiringRevision.noteId }, 'notes.got');
+    // Each WebSocket exchange has a new envelope ID. Snapshot comparisons
+    // retain the checked message type, version and every durable payload field.
+    const withoutExchangeId = ({ id, ...state }) => state;
+    const routedGet = async () => withoutExchangeId(
+      await call(reader, 'notes.get', { noteId: retiringRevision.noteId }, 'notes.got'));
     const current = async () => (await routedGet()).requests.find(r => r.requestId === retiringId);
     const changes = after => call(reader, 'notes.changes', { after }, 'notes.changed');
     const sameReceipt = (retry, original) => {
@@ -228,6 +232,10 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     }, 'notes.available');
     assert(visible.requests.some(r => r.requestId === retiringId && r.revisionId === retiringRevision.revisionId));
 
+    sameReceipt(await write(reader, 'notes.accept', claim), acceptedReceipt);
+    assert.equal((await current()).status, 'pending');
+    assert.equal((await current()).responderId, null);
+
     // Reuse the stable responder with a fresh conversation/claim. An old reply
     // must still fail; checking responderId alone would attach it to this claim.
     expect(await reader.ask('notes.accept', { requestId: retiringId,
@@ -251,6 +259,9 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     expect(await reader.ask('notes.reply', { replyId: randomUUID(),
       requestId: retiringId, responderId: claim.responderId,
       acceptanceId: claim.acceptanceId, text: 'Stale answer' }), 'error');
+    expect(await reader.ask('notes.reply', { replyId: randomUUID(),
+      requestId: retiringId, responderId: replacement.responderId,
+      text: 'Missing explicit claim' }), 'error');
     assert.deepEqual(await routedGet(), replacementState);
     assert.equal((await changes(retryBaseline.sequence)).sequence, retryBaseline.sequence);
     const replacementReply = { replyId: randomUUID(), requestId: retiringId,
@@ -271,6 +282,46 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     assert.deepEqual(await routedGet(), finalAnswer);
     assert.equal((await changes(answeredBaseline.sequence)).sequence, answeredBaseline.sequence);
 
+    // Retiring only a capture route must leave its active acceptance intact.
+    // Independent peers then race answering that claim against its retirement.
+    const raceId = randomUUID();
+    await write(reconnected.peer, 'notes.send', { requestId: raceId,
+      noteId: retiringRevision.noteId, revisionId: retiringRevision.revisionId,
+      viewId: retiringRevision.views[0].viewId });
+    const raceClaim = { ...claim, requestId: raceId, acceptanceId: randomUUID() };
+    await write(reader, 'notes.accept', raceClaim);
+    await write(reader, 'notes.unassign', { requestId: raceId });
+    const routeRetired = (await routedGet()).requests.find(r => r.requestId === raceId);
+    assert.equal(routeRetired.status, 'accepted');
+    assert.equal(routeRetired.acceptanceId, raceClaim.acceptanceId);
+    assert.equal(routeRetired.acceptingConversationRef, raceClaim.acceptingConversationRef);
+    const raceRelease = { ...raceClaim, retirementId: randomUUID(), retired: true };
+    const raceReply = { requestId: raceId, responderId: raceClaim.responderId,
+      acceptanceId: raceClaim.acceptanceId, replyId: randomUUID(), text: 'Answer racing retirement' };
+    const racer = await agent(service, 'notes-retirement-racer');
+    const [replyResult, releaseResult] = await Promise.all([
+      reader.ask('notes.reply', raceReply), racer.ask('notes.requeue', raceRelease),
+    ]);
+    const raceReceipt = expect(releaseResult, 'notes.committed').receipt;
+    const raceState = await routedGet();
+    const raceRequest = raceState.requests.find(r => r.requestId === raceId);
+    const raceReplies = raceState.replies.filter(r => r.requestId === raceId);
+    if (raceReceipt.applied) {
+      expect(replyResult, 'error');
+      assert.equal(raceRequest.status, 'pending');
+      assert.equal(raceRequest.responderId, null);
+      assert.equal(raceRequest.unassigned, true);
+      assert.deepEqual(raceReplies, []);
+    } else {
+      expect(replyResult, 'notes.committed');
+      assert.equal(raceRequest.status, 'answered');
+      assert.equal(raceReplies.length, 1);
+      assert.equal(raceReplies[0].acceptanceId, raceClaim.acceptanceId);
+      assert.equal(raceReplies[0].revisionId, retiringRevision.revisionId);
+      sameReceipt(await write(reader, 'notes.reply', raceReply), replyResult.receipt);
+    }
+    const retirementBeforeRestart = await routedGet();
+
     // Legacy clients still retry accept/reply without explicit acceptance IDs.
     // Their unknown accepting conversation must not be guessed from a route.
     const legacyRevision = { ...revision, noteId: randomUUID(), revisionId: randomUUID() };
@@ -281,7 +332,8 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     const legacyClaim = { requestId: legacyRequest, responderId: randomUUID() };
     const legacyReceipt = await write(reader, 'notes.accept', legacyClaim);
     sameReceipt(await write(reader, 'notes.accept', legacyClaim), legacyReceipt);
-    const legacyGet = () => call(reader, 'notes.get', { noteId: legacyRevision.noteId }, 'notes.got');
+    const legacyGet = async () => withoutExchangeId(
+      await call(reader, 'notes.get', { noteId: legacyRevision.noteId }, 'notes.got'));
     const legacyBefore = await legacyGet();
     assert.equal(legacyBefore.requests[0].acceptingConversationRef, null);
     expect(await reader.ask('notes.requeue', { ...legacyClaim,
@@ -295,6 +347,11 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     reader = await agent(service, 'notes-after-restart');
     const recovered = await call(reader, 'notes.get', { noteId: captured.noteId }, 'notes.got');
     assert.deepEqual(recovered.revisions, [captured]);
+    assert.deepEqual(await routedGet(), retirementBeforeRestart);
+    sameReceipt(await write(reader, 'notes.accept', claim), acceptedReceipt);
+    sameReceipt(await write(reader, 'notes.requeue', release), releasedReceipt);
+    sameReceipt(await write(reader, 'notes.requeue', raceRelease), raceReceipt);
+    assert.deepEqual(await routedGet(), retirementBeforeRestart);
     for (const bytes of [clean, marked]) {
       const download = await call(reader, 'notes.asset.get', { asset: asset(bytes) }, 'notes.asset');
       assert.deepEqual(await reader.take(download.asset), bytes);

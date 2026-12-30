@@ -32,6 +32,14 @@ Closed notes expire after 30 days on store maintenance/access, while open notes
 are never automatically deleted. Minimal receipt tombstones prevent a late
 retry from resurrecting an expired note or duplicating a request/reply.
 
+New dual-delivered captures explicitly bind their original journal source to
+the offline-minted Notes revision. `notes.save.journalSource` commits the binding
+with the capture; `annotation.append.notesRevision` preserves the original event
+and sequence outside its canonical payload. Old backfilled IDs remain readable
+aliases with immutable history while list/feed expose one canonical note. The
+shared contract describes older-peer retries, frame candidate lookup and unknown
+legacy provenance; clients must preserve original local bytes and operations.
+
 Retained completed annotation frames are copied before startup compaction,
 one image at a time. New completed frames are preserved in the same witnessed
 transaction as their original journal receipt, including original-source

@@ -148,3 +148,44 @@ INSERT INTO notes_acceptances(fleet_id,request_id,acceptance_id,responder_id,acc
   SELECT fleet_id,request_id,COALESCE(acceptance_id,''),responder_id,accepting_conversation_ref,accepted_at
   FROM notes_requests WHERE responder_id IS NOT NULL
   ON CONFLICT DO NOTHING;
+
+-- Explicit source-to-revision links are independent of the canonical journal
+-- payload and remain as minimal retry/alias identity metadata after expiry.
+CREATE TABLE IF NOT EXISTS notes_journal_links (
+  fleet_id text NOT NULL,
+  installation_id text NOT NULL,
+  source_epoch text NOT NULL,
+  source_event_id text NOT NULL,
+  note_id text NOT NULL,
+  revision_id text NOT NULL,
+  view_id text,
+  legacy_note_id text NOT NULL,
+  frame_id text,
+  linked boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (fleet_id, installation_id, source_epoch, source_event_id),
+  UNIQUE (fleet_id, legacy_note_id)
+);
+CREATE INDEX IF NOT EXISTS notes_journal_note ON notes_journal_links(fleet_id,note_id);
+CREATE INDEX IF NOT EXISTS notes_journal_frame ON notes_journal_links(fleet_id,frame_id);
+CREATE INDEX IF NOT EXISTS notes_legacy_frame ON notes_revisions
+  (fleet_id,(content #>> '{legacy,record,frame,frameId}')) WHERE content ? 'legacy';
+CREATE INDEX IF NOT EXISTS notes_local_frame ON notes_revisions
+  (fleet_id,(content #>> '{legacy,record,frameId}')) WHERE content ? 'legacy';
+-- Original legacy projections attached to linked Notes remain readable without
+-- their feed entry. Their lifetime follows the authoritative note, not readers.
+CREATE TABLE IF NOT EXISTS notes_journal_material (
+  fleet_id text NOT NULL,
+  installation_id text NOT NULL,
+  source_epoch text NOT NULL,
+  source_event_id text NOT NULL,
+  note_id text NOT NULL,
+  revision_id text NOT NULL,
+  view_id text,
+  source_id text NOT NULL,
+  window_id text,
+  pane_id text,
+  committed_at bigint NOT NULL,
+  record jsonb NOT NULL,
+  PRIMARY KEY(fleet_id,installation_id,source_epoch,source_event_id),
+  FOREIGN KEY(fleet_id,note_id) REFERENCES notes ON DELETE CASCADE
+);

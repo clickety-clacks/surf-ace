@@ -1,4 +1,4 @@
-import { legacyNoteId } from '@surf-ace/protocol/outbound';
+import { type NotesRevisionLink } from '@surf-ace/protocol/outbound';
 import { NotesStore } from './notes-store.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -30,7 +30,7 @@ export async function journalTransport(
   const notes = new NotesStore(store);
   await notes.backfillLegacy();
   const journal = new AnnotationJournal({
-    preserve: (db, producer, sourceId, record, image, origin, committedAt) => notes.preserveLegacy(db, producer.installationId, sourceId, record, image, origin, committedAt),
+    preserve: (db, producer, sourceId, record, image, origin, committedAt, association) => notes.preserveLegacy(db, producer.installationId, sourceId, record, image, origin, committedAt, association),
     read: work => store.read(work),
     write: work => store.write(work),
     resolveOrigin: (db, producer, source) => store.resolveAnnotationSource(db, producer.installationId, source),
@@ -87,12 +87,17 @@ export async function journalTransport(
     if (!store.available) throw new FleetError('service_unavailable', 'Fleet storage is temporarily unavailable');
     const content = record(message.record) as unknown as AnnotationRecord;
     const image = content.kind === 'frame_commit' ? await transfers.receive(socket, blob(content.frame.image)) : undefined;
-    const accepted = await journal.append({ fleetId: store.fleetId, installationId: socket.installation }, content, image);
+    const linked = message.notesRevision === undefined ? undefined : record(message.notesRevision);
+    if (linked && content.kind !== 'frame_commit') throw new FleetError('invalid_message', 'A Notes revision link belongs to a completed frame');
+    const association: NotesRevisionLink | undefined = linked === undefined ? undefined : {
+      noteId: text(linked.noteId), revisionId: text(linked.revisionId), viewId: linked.viewId === null ? null : text(linked.viewId),
+    };
+    const { notesChanged, ...accepted } = await journal.append({ fleetId: store.fleetId, installationId: socket.installation }, content, image, association);
     wakeReaders();
-    if (content.kind === 'frame_commit') store.notifyNotesChanged();
-    const noteId = content.kind === 'frame_commit' ? legacyNoteId(socket.installation, content.sourceEpoch, content.sourceEventId) : undefined;
+    if (notesChanged) store.notifyNotesChanged();
+    const note = content.kind === 'frame_commit' ? await notes.journalIdentity(socket.installation, content.sourceEpoch, content.sourceEventId) : undefined;
     await socket.send({ type: 'annotation.appended', id: message.id, ...accepted,
-      ...(noteId === undefined ? {} : { noteId, revisionId: noteId }) });
+      ...(note === undefined ? {} : { noteId: note.noteId, revisionId: note.revisionId }) });
   }
 
   async function watch(socket: JournalPeer, message: Envelope, key: Consumer): Promise<void> {

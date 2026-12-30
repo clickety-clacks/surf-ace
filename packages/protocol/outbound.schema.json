@@ -6071,6 +6071,12 @@
           "items": {
             "$ref": "#/$defs/NotesAcceptance"
           }
+        },
+        "journalRecords": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesJournalMaterial"
+          }
         }
       },
       "required": [
@@ -6524,6 +6530,101 @@
         }
       },
       "required": [
+        "noteId",
+        "revisionId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesJournalMaterial": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "type": "object"
+        },
+        "installationId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committedAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanImage": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "conversationRef": {
+          "type": "string"
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "record",
+        "windowId",
+        "paneId",
+        "cleanImage",
         "noteId",
         "revisionId",
         "viewId"
