@@ -334,7 +334,12 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       const eventId = stageDone(state.annotations, frame, source);
       livePane.drawings ??= {};
       livePane.drawings[frame.entryId] = { eventId, frame };
-      saveNote(state.notes ??= emptyNotes(), frame, source, { installationId: state.binding?.installationId, sourceEventId: eventId }, send);
+      const journal = state.annotations.windows.find(window => window.pending.some(pending => pending.sourceEventId === eventId))!;
+      const pending = journal.pending.find(pending => pending.sourceEventId === eventId)!;
+      const origin = { installationId: state.binding?.installationId, sourceEpoch: journal.sourceEpoch,
+        sourceEventId: eventId, sourceSequence: pending.sourceSequence };
+      (state.notesMigration ??= []).push({ frame: structuredClone(frame), source: structuredClone(source), origin });
+      saveNote(state.notes ??= emptyNotes(), frame, source, origin, send);
     }
     await store.save(state);
     if (done) {

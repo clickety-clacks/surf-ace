@@ -609,6 +609,15 @@ export class Fleet {
     const { record, bytes } = pending;
     let sending = record;
     if (record.kind === "frame_commit") {
+      // Preserve the exact source identity before any peer can receipt and drain the legacy queue.
+      await this.store.order(async () => {
+        const state = structuredClone(this.store.state);
+        (state.journalCaptures ??= {})[record.sourceEventId] ??= {
+          fleetId: connection.binding!.fleetId, installationId: connection.binding!.installationId,
+          record: structuredClone(record),
+        };
+        await this.store.save(state);
+      });
       if (!bytes) throw new Error("Saved annotation image is unavailable");
       const { transferId: _id, ...metadata } = record.frame.image;
       const image = connection.transfers.offer(bytes, metadata);
@@ -617,6 +626,14 @@ export class Fleet {
     try {
       const reply = await connection.ask("annotation.append", { record: sending });
       if (reply.type !== "annotation.appended" || !reply.cursor || !reply.sourceId) throw new Error("Expected the durable annotation source and cursor");
+      if (record.kind === "frame_commit") {
+        await this.store.order(async () => {
+          const state = structuredClone(this.store.state);
+          const capture = state.journalCaptures?.[record.sourceEventId];
+          if (capture) capture.receipt = { sourceId: reply.sourceId, cursor: reply.cursor };
+          await this.store.save(state);
+        });
+      }
       if (record.kind === "frame_commit" && reply.noteId && reply.revisionId) {
         const mapping = { fleetId: connection.binding!.fleetId, noteId: reply.noteId, revisionId: reply.revisionId };
         await this.store.order(async () => {

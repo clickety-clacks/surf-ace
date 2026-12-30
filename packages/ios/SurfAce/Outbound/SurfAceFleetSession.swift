@@ -209,7 +209,12 @@ final class SurfAceFleetSession {
         guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
         }
-        let reply = try await socket.exchange("annotation.append", fields: ["record": try SurfAceLocklessJSON.fleetEncode(record)])
+        let encodedRecord = try SurfAceLocklessJSON.fleetEncode(record)
+        if record.kind == "frame_commit", let fields = encodedRecord.fleetObject {
+            try await runtime.retainOutboundJournalCapture(eventId: record.sourceEventId, fleetId: binding.fleetId,
+                                                          installationId: binding.installationId, record: fields)
+        }
+        let reply = try await socket.exchange("annotation.append", fields: ["record": encodedRecord])
         do {
             try reply.require("annotation.appended")
         } catch let error as SurfAceFleetError {
@@ -227,7 +232,8 @@ final class SurfAceFleetSession {
         if let noteId = reply.fields["noteId"]?.fleetString, let revisionId = reply.fields["revisionId"]?.fleetString {
             mapping = ["fleetId": .string(binding.fleetId), "noteId": .string(noteId), "revisionId": .string(revisionId)]
         } else { mapping = nil }
-        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind, noteMapping: mapping)
+        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind, noteMapping: mapping,
+            journalReceipt: ["cursor": cursor, "sourceId": reply.fields["sourceId"] ?? .null])
         return accepted
     }
 

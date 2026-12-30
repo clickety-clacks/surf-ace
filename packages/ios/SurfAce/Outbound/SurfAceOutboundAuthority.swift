@@ -113,6 +113,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     var noteMigrationArchive: [String: SurfAceLocklessJSON]?
     var noteMigrationOrder: [String]?
     var noteMigrationFailures: [String: String]?
+    var journalCaptures: [String: SurfAceFleetFields]?
     var noteMigrationReceipts: [String: SurfAceFleetFields]?
     var nextRef: UInt64 = 1
     // Refs created since the last persisted announce can belong to different objects in a restored fleet.

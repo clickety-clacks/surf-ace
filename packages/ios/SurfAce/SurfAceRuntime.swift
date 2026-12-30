@@ -6589,9 +6589,13 @@ extension SurfAceRuntime {
         }
     }
 
-    func recordOutboundAnnotationAcceptance(eventId: String, kind: String, noteMapping: SurfAceFleetFields? = nil) async throws {
+    func recordOutboundAnnotationAcceptance(eventId: String, kind: String, noteMapping: SurfAceFleetFields? = nil, journalReceipt: SurfAceFleetFields? = nil) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in
+            if let journalReceipt, var capture = state.outbound?.journalCaptures?[eventId] {
+                capture["receipt"] = .object(journalReceipt)
+                state.outbound?.journalCaptures?[eventId] = capture
+            }
             if let noteMapping {
                 var mappings = state.outbound?.noteMigrationReceipts ?? [:]
                 mappings[eventId] = noteMapping
@@ -7384,7 +7388,15 @@ extension SurfAceRuntime {
                     var eventId = ""
                     let completed = try draft.completed()
                     try outbound.editAnnotations { eventId = try $0.stageDone(completed, source: origin) }
-                    try outbound.saveNote(completed, source: origin, origin: ["sourceEventId": .string(eventId)], send: send)
+                    try outbound.archivePendingNotes()
+                    var noteOrigin: SurfAceFleetFields = ["sourceEventId": .string(eventId)]
+                    if let migration = outbound.annotationOutbox.notesMigrationFrames().first(where: { $0.2["sourceEventId"] == eventId }) {
+                        noteOrigin.merge(migration.2.mapValues(SurfAceLocklessJSON.string)) { _, current in current }
+                    }
+                    if let installationId = origin.fleetId.flatMap({ outbound.memberships[$0]?.binding.installationId }) {
+                        noteOrigin["installationId"] = .string(installationId)
+                    }
+                    try outbound.saveNote(completed, source: origin, origin: noteOrigin, send: send)
                     var references = outbound.annotationReferences ?? [:]
                     references[draft.entryId] = SurfAceOutboundAnnotationReference(eventId: eventId, frameId: draft.frameId)
                     outbound.annotationReferences = references
@@ -7589,6 +7601,24 @@ extension SurfAceRuntime {
                 projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
                 retryNotesSync()
             } catch { pane.toast = error.localizedDescription }
+        }
+    }
+}
+
+
+extension SurfAceRuntime {
+    func retainOutboundJournalCapture(eventId: String, fleetId: String, installationId: String,
+                                      record: SurfAceFleetFields) async throws {
+        let adapter = try ensureLocklessAdapter()
+        try await adapter.outboundEdit { state in
+            guard var outbound = state.outbound else { throw CancellationError() }
+            try outbound.archivePendingNotes()
+            var captures = outbound.journalCaptures ?? [:]
+            if captures[eventId] == nil {
+                captures[eventId] = ["fleetId": .string(fleetId), "installationId": .string(installationId), "record": .object(record)]
+            }
+            outbound.journalCaptures = captures
+            state.outbound = outbound
         }
     }
 }

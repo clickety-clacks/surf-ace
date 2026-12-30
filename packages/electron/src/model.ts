@@ -107,6 +107,7 @@ export type State = {
   notes?: import("./notes/outbox.js").NotesOutbox;
   notesMigration?: import("./notes/outbox.js").NoteMigration[];
   notesMigrationFailures?: Record<string, string>;
+  journalCaptures?: Record<string, { fleetId: string; installationId: string; record: Record<string, unknown>; receipt?: Record<string, unknown> }>;
   noteMigrationReceipts?: Record<string, { fleetId: string; noteId: string; revisionId: string }>;
   annotations: AnnotationOutboxState;
   nextRef: string;
