@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { Client } from 'pg';
 import WebSocket from 'ws';
 import { legacyNoteId } from '@surf-ace/protocol/outbound';
-import { exerciseNotes } from './exercise-notes.mjs';
+import { exerciseNotes, exerciseLegacyNotesNotifier } from './exercise-notes.mjs';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const WITNESS_DATABASE_URL = process.env.WITNESS_DATABASE_URL;
@@ -1177,6 +1177,8 @@ try {
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);
+  await exerciseLegacyNotesNotifier({ service: fifth, agent, producer: cFifth,
+    append, frame, db, expect, within });
   // specs/notes.md: durable Notes alongside the unchanged journal journey.
   await exerciseNotes({ service: fifth, display, agent, expect, db,
     legacy: { noteId: legacyNoteId(drawing.welcome.installationId, frame.sourceEpoch, frame.sourceEventId), frame, png },

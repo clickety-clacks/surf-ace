@@ -177,3 +177,70 @@ export async function exerciseNotes({ service, display, agent, expect, db, resta
   console.log(JSON.stringify({ type: 'notesStoreJourneyVerified', retry: true, exclusiveResponder: true,
     sentRevisionPreserved: true, missedNotificationRecovered: true }));
 }
+
+// Regression for Notes refresh after a journal Done, including a retained
+// source receipt from before the Notes store existed. The second case uses an
+// explicit disposable backing-store fixture, not a claim of a real upgrade.
+export async function exerciseLegacyNotesNotifier({ service, agent, producer, append, frame, db, expect, within }) {
+  const consumer = await agent(service, 'legacy-notes-changes');
+  const captured = { ...frame, sourceEpoch: randomUUID().replaceAll('-', ''),
+    sourceEventId: randomUUID(), sourceSequence: '1' };
+  const arm = async () => {
+    const snapshot = expect(await consumer.ask('notes.changes', { after: '0' }), 'notes.changed');
+    let changed;
+    let failure;
+    consumer.ask('notes.changes', { after: snapshot.sequence, wait: true })
+      .then(value => { changed = expect(value, 'notes.changed'); }, error => { failure = error; });
+    // Same-socket barrier ensures the waiter is registered before the append.
+    expect(await consumer.ask('list'), 'directory');
+    assert.equal(changed, undefined);
+    return async noteId => {
+      await within(10, 'legacy journal commit did not refresh blocked Notes changes', () => changed || failure);
+      if (failure) throw failure;
+      assert(changed.notes.some(note => note.noteId === noteId));
+      const stored = expect(await consumer.ask('notes.get', { noteId }), 'notes.got');
+      assert.deepEqual(stored.requests, []); // Done imports quietly, never Send.
+      assert.equal(stored.revisions[0].legacy.record.sourceEventId, captured.sourceEventId);
+      assert.equal((await db.query('SELECT note_id FROM notes WHERE note_id=$1', [noteId])).rowCount, 1);
+    };
+  };
+  const normalChange = await arm();
+  const committed = expect(await append(producer.peer, captured), 'annotation.appended');
+  assert.equal(committed.duplicate, false);
+  assert(committed.noteId);
+  await normalChange(committed.noteId);
+
+  // Seed the pre-Notes compacted-source condition: a source receipt remains,
+  // but neither journal payload nor independent imported note exists. Touch
+  // only this test's fresh event, preserving all existing journal proof data.
+  let removedPayload;
+  await db.query('BEGIN');
+  try {
+    await db.query('DELETE FROM notes WHERE note_id=$1', [committed.noteId]);
+    await db.query("DELETE FROM notes_receipts WHERE operation='save' AND entity_id=$1", [committed.noteId]);
+    removedPayload = (await db.query(`DELETE FROM annotation_payloads p USING annotation_receipts r
+      WHERE p.fleet_id=r.fleet_id AND p.sequence=r.sequence AND r.source_event_id=$1 RETURNING p.*`, [captured.sourceEventId])).rows[0];
+    assert(removedPayload);
+    const old = await db.query(`SELECT r.sequence,p.record FROM annotation_receipts r
+      LEFT JOIN annotation_payloads p USING(fleet_id,sequence) WHERE r.source_event_id=$1`, [captured.sourceEventId]);
+    assert.equal(old.rowCount, 1);
+    assert.equal(old.rows[0].record, null);
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  }
+  const retryChange = await arm();
+  const retried = expect(await append(producer.peer, captured), 'annotation.appended');
+  assert.equal(retried.duplicate, true);
+  for (const key of ['cursor', 'sourceId', 'committedAt', 'noteId', 'revisionId']) {
+    assert.deepEqual(retried[key], committed[key]);
+  }
+  await retryChange(retried.noteId);
+  // Restore the synthetic payload omission before the rest of the fleet
+  // journey, keeping its existing journal usage accounting and data intact.
+  await db.query(`INSERT INTO annotation_payloads(fleet_id,sequence,record,image,window_id,pane_id)
+    VALUES($1,$2,$3,$4,$5,$6)`, [removedPayload.fleet_id, removedPayload.sequence,
+    removedPayload.record, removedPayload.image, removedPayload.window_id, removedPayload.pane_id]);
+  console.log(JSON.stringify({ type: 'legacyNotesChangesRefreshed', normalDone: true, compactedReceiptRetry: true }));
+}
