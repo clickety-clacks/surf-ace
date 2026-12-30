@@ -100,3 +100,14 @@ upgrade with pre-versioned saved and pending drawings. A same-revision restart
 in the desktop journey establishes retry preservation, not legacy migration.
 Full isolated journey execution is a release check; writing coverage does not
 claim that the journey has passed.
+
+The CLI journey also exercises Notes through the real executable and a scripted
+store: quiet saved work versus a blocking Send wait, unassigned list filters,
+exact sent revision and verified image downloads after an edit, separate
+acceptance and reply, and recovery of a lost reply receipt with the original
+identity and text. Its job-owned fake `tightbeam` covers exact destination and
+stable wake key, quiet saves, missing/retired destinations, transport retry,
+unchanged-request deduplication, and reported redirection with cancellation and
+unassignment (including cancellation too late). It never invokes a live bridge.
+These assertions establish CLI/consumer behavior; service durability and display
+Save/Send behavior require their respective journeys.

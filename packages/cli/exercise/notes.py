@@ -1,0 +1,227 @@
+"""Notes CLI journey against a scripted store; no live harness is contacted."""
+import asyncio
+import copy
+import json
+import os
+from pathlib import Path
+
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
+
+DESTINATION = "agent:notes-example"
+
+
+async def exercise_notes(binary, root, send, descriptor, transmit, png):
+    asset = descriptor(png, "image/png")
+    asset.pop("transferId")
+    revision = {"noteId": "note", "revisionId": "sent", "text": "original",
+                "views": [{"viewId": "view", "conversationRef": DESTINATION,
+                           "context": {"url": "https://example.com/original"},
+                           "strokes": [{"id": "ink", "points": [{"x": 1, "y": 2}]}],
+                           "cleanImage": asset, "markedPreview": asset}]}
+    later = dict(revision, revisionId="edited", text="later edit")
+    request = {"requestId": "request", "noteId": "note", "revisionId": "sent",
+               "viewId": "view", "conversationRef": DESTINATION,
+               "status": "pending", "unassigned": False}
+    requests = []
+    writes = []
+    reads = []
+    replies = []
+    receipts = {}
+    available = asyncio.Event()
+    waiting = asyncio.Event()
+    changed = asyncio.Event()
+    scanned = asyncio.Queue()
+    bridge_idle = asyncio.Queue()
+    unassigned = asyncio.Queue()
+    drop_reply = True
+
+    async def peer(socket):
+        nonlocal drop_reply
+        try:
+            async for raw in socket:
+                m = json.loads(raw)
+                kind = m["type"]
+                async def reply(kind, **fields):
+                    await send(socket, kind, id=m["id"], **fields)
+                if kind == "hello":
+                    await reply("welcome", fleetId="NOTES", sessionId="peer")
+                elif kind == "notes.list":
+                    reads.append(m)
+                    rows = copy.deepcopy(requests)
+                    f = m.get("filter", {})
+                    if f.get("unassigned") is not None:
+                        rows = [r for r in rows if r["unassigned"] == f["unassigned"]]
+                    await reply("notes.listed", notes=[{"noteId": "note", "state": "open"}], requests=rows)
+                    await scanned.put(True)
+                elif kind == "notes.get":
+                    reads.append(m)
+                    revisions = [revision, later] if "revisionId" not in m else [revision]
+                    if "revisionId" in m:
+                        assert m["revisionId"] == "sent"
+                    await reply("notes.got", note={"noteId": "note", "state": "open"},
+                                revisions=revisions, requests=requests, replies=replies)
+                elif kind == "notes.asset.get":
+                    assert m["asset"] == asset
+                    blob = descriptor(png, "image/png")
+                    await reply("notes.asset", asset=blob)
+                    await transmit(socket, png, blob)
+                elif kind == "notes.wait":
+                    assert m.get("filter", {}).get("unassigned") is True
+                    waiting.set()
+                    await available.wait()
+                    await reply("notes.available", requests=requests)
+                elif kind == "notes.changes":
+                    if m["after"] != "0":
+                        await bridge_idle.put(True)
+                        await changed.wait()
+                        changed.clear()
+                    await reply("notes.changed", sequence="1", reset=False, notes=[])
+                elif kind in {"notes.accept", "notes.reply", "notes.unassign"}:
+                    writes.append(m)
+                    operation = kind.split(".")[1]
+                    entity = m.get("replyId", m["requestId"])
+                    identity = (operation, entity)
+                    original = {k: v for k, v in m.items() if k not in {"id", "v"}}
+                    if identity in receipts:
+                        assert receipts[identity] == original
+                    else:
+                        receipts[identity] = original
+                        if operation == "accept":
+                            request["status"] = "accepted"
+                        elif operation == "reply":
+                            assert request["status"] == "accepted"
+                            request["status"] = "answered"
+                            replies.append(dict(original, revisionId="sent"))
+                        else:
+                            requests[0]["unassigned"] = True
+                            await unassigned.put(entity)
+                    if operation == "reply" and drop_reply:
+                        drop_reply = False
+                        await socket.close()
+                        return
+                    await reply("notes.committed", receipt={"operation": operation, "entityId": entity,
+                                "sequence": "1", "committedAt": 1})
+                else:
+                    raise AssertionError(m)
+        except ConnectionClosed:
+            pass
+
+    async with serve(peer, "127.0.0.1", 0, max_size=None) as server:
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/ws"
+        async def start(*args, home="reader", env=None):
+            return await asyncio.create_subprocess_exec(
+                binary, "--state-root", str(root / home), "--service", url, "notes", *args,
+                env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        async def call(*args, code=0):
+            child = await start(*args)
+            out, err = await child.communicate()
+            assert child.returncode == code, (args, out, err)
+            return json.loads(out)
+        async def stop(child):
+            if child.returncode is None:
+                child.terminate()
+            await child.communicate()
+
+        # A synced save is readable, but has no request and cannot release wait.
+        assert (await call("list"))["requests"] == []
+        waiter = await start("wait", "--unassigned")
+        try:
+            await asyncio.wait_for(waiting.wait(), 5)
+            await asyncio.sleep(.1)
+            assert waiter.returncode is None and writes == []
+            request["unassigned"] = True
+            requests.append(request)
+            available.set()  # Display's explicit Send becomes durable in the peer.
+            out, err = await waiter.communicate()
+            assert waiter.returncode == 0, err
+            assert json.loads(out)["requests"][0]["revisionId"] == "sent"
+        finally:
+            await stop(waiter)
+        listed = await call("list", "--status", "outstanding", "--unassigned")
+        assert listed["requests"][0]["unassigned"] is True
+        assert reads[-1]["filter"] == {"status": "outstanding", "unassigned": True}
+        assert len((await call("get", "note"))["revisions"]) == 2
+        got = await call("request", "request")
+        saved = got["revisions"][0]
+        assert saved["revisionId"] == "sent" and saved["text"] == "original"
+        view = saved["views"][0]
+        assert view["context"] == revision["views"][0]["context"]
+        assert view["strokes"] == revision["views"][0]["strokes"]
+        for field in ("cleanImagePath", "markedPreviewPath"):
+            assert Path(view[field]).read_bytes() == png
+        assert writes == []  # Reading and waking never accept.
+        await call("accept", "request", "--responder-id", "example-responder")
+        assert request["status"] == "accepted" and replies == []
+        lost = await call("reply", "request", "original answer", "--responder-id", "example-responder", code=1)
+        assert lost["state"] == "unknown"
+        pending = await call("pending")
+        assert any(o["operationId"] == lost["operationId"] for o in pending["operations"])
+        await call("retry", lost["operationId"])
+        reply_writes = [m for m in writes if m["type"] == "notes.reply"]
+        assert len(reply_writes) == 2 and len(replies) == 1
+        assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
+        assert (await call("get", "note"))["note"]["state"] == "open"
+
+        # PATH contains only a job-owned fake for Tightbeam; no live bridge calls.
+        fake = root / "fake-bin"
+        fake.mkdir()
+        script = fake / "tightbeam"
+        script.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+root = pathlib.Path(os.environ["NOTES_FAKE_ROOT"])
+args = sys.argv[1:]
+with (root / "calls").open("a") as f: f.write(json.dumps(args) + "\\n")
+mode = (root / "mode").read_text()
+if args[0] == "list":
+    print(json.dumps({"sessions": [] if mode == "absent" else [{"sessionKey": "agent:notes-example", "state": "active"}]}))
+elif args[0] == "cancel-wake":
+    print(json.dumps({"canceled": mode == "redirect"}))
+elif mode == "retired":
+    print(json.dumps({"error": {"code": "session_retired"}}), file=sys.stderr); sys.exit(1)
+elif mode == "retry" and not (root / "failed").exists():
+    (root / "failed").touch(); sys.exit(1)
+else:
+    print(json.dumps({"wakeId": "fake-wake", **({"redirectedTo": "agent:other-example"} if mode.startswith("redirect") else {})}))
+''')
+        script.chmod(0o755)
+        env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ["PATH"], NOTES_FAKE_ROOT=str(root))
+        for mode in ("quiet", "notify", "absent", "retired", "retry", "redirect", "redirect-delivered"):
+            (root / "mode").write_text(mode)
+            (root / "calls").write_text("")
+            requests[:] = [] if mode == "quiet" else [dict(request, requestId=mode, status="pending", unassigned=False)]
+            while not bridge_idle.empty():
+                bridge_idle.get_nowait()
+            changed.clear()
+            while not scanned.empty():
+                scanned.get_nowait()
+            child = await start("bridge", "--tightbeam", "enabled", home="bridge-" + mode, env=env)
+            try:
+                if mode in {"absent", "retired", "redirect", "redirect-delivered"}:
+                    assert await asyncio.wait_for(unassigned.get(), 5) == mode
+                if mode.startswith("redirect"):
+                    line = await asyncio.wait_for(child.stdout.readline(), 5)
+                    disposition = json.loads(line)["disposition"]
+                    assert disposition["result"] == "unassigned" and disposition["redirected"]
+                    assert disposition["cancellation"]["canceled"] == (mode == "redirect")
+                    if mode == "redirect-delivered":
+                        assert disposition["limitation"]
+                # A blocked changes call proves the prior disposition was persisted.
+                await asyncio.wait_for(bridge_idle.get(), 5)
+                changed.set()
+                await asyncio.wait_for(bridge_idle.get(), 5)
+                calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+                wakes = [c for c in calls if c[0] == "wake"]
+                assert len(wakes) == (0 if mode in {"quiet", "absent"} else 2 if mode == "retry" else 1), calls
+                for wake in wakes:
+                    assert wake[wake.index("--session") + 1] == DESTINATION
+                    assert wake[wake.index("--key") + 1] == "bridge:NOTES:" + mode
+                    assert "notes request " + mode in wake[wake.index("--prompt") + 1]
+                if mode == "retry":
+                    assert wakes[0] == wakes[1]
+                if mode.startswith("redirect"):
+                    assert ["cancel-wake", "fake-wake"] in calls
+                assert not any(m["type"] in {"notes.accept", "notes.reply"} and m["requestId"] == mode for m in writes)
+            finally:
+                await stop(child)
+    print("CLI Notes consumption and fake bridge coverage passed")

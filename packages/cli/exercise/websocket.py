@@ -10,6 +10,7 @@ from pathlib import Path
 
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
+from notes import exercise_notes
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
@@ -843,6 +844,7 @@ async def exercise_browser(binary, root):
 async def main():
     with tempfile.TemporaryDirectory() as work:
         await asyncio.wait_for(exercise(str(Path(sys.argv[1]).resolve()), Path(work)), timeout=30)
+        await asyncio.wait_for(exercise_notes(str(Path(sys.argv[1]).resolve()), Path(work), send, descriptor, transmit, PNG), timeout=40)
         await asyncio.wait_for(exercise_browser(str(Path(sys.argv[1]).resolve()), Path(work)), timeout=30)
 
 
