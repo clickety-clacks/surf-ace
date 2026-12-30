@@ -7452,6 +7452,11 @@ extension SurfAceRuntime {
                     pane.noteReplies = note.replies
                     continue
                 }
+                if let reference = outbound.annotationReferences?[entry.historyEntryId],
+                   let failure = outbound.noteMigrationFailures?[reference.eventId] {
+                    pane.annotationDeliveryStatus = "Saved on device · \(failure) · Retry"
+                    continue
+                }
                 switch status["delivery"]?.fleetString {
                 case "pending":
                     let reference = outbound.annotationReferences?[entry.historyEntryId]
@@ -7484,6 +7489,7 @@ extension SurfAceRuntime {
             while !Task.isCancelled, notesSession?.id == session.id {
                 notesChanged = false
                 var activeRevision: String?
+                var failed = false
                 do {
                     let adapter = try ensureLocklessAdapter()
                     try await adapter.outboundEdit { state in
@@ -7496,6 +7502,7 @@ extension SurfAceRuntime {
                         guard notesSession?.id == session.id else { return }
                         if let fleetId = original.fleetId, fleetId != session.fleetId { continue }
                         activeRevision = original.revisionId
+                        do {
                         try await adapter.outboundEdit { state in
                             guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == original.revisionId }) else { return }
                             state.outbound?.localNotes?[index].fleetId = deliveryFleetId
@@ -7519,6 +7526,21 @@ extension SurfAceRuntime {
                         let history = try await session.exchange("notes.get", original)
                         try await update { $0.history = history; $0.failure = nil }
                         projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+                        } catch {
+                            if Task.isCancelled || notesSession?.id != session.id { break }
+                            let message = error.localizedDescription
+                            try? await adapter.outboundEdit { state in
+                                guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == original.revisionId }) else { return }
+                                state.outbound?.localNotes?[index].failure = message
+                            }
+                            projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+                            failed = true
+                        }
+                    }
+                    if failed {
+                        try? await Task.sleep(for: .seconds(Double.random(in: 0...ceiling)))
+                        ceiling = min(30, ceiling * 2)
+                        continue
                     }
                     ceiling = 0.25
                     if !notesChanged { break }
@@ -7557,7 +7579,10 @@ extension SurfAceRuntime {
                           let entry = state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible,
                           let reference = outbound.annotationReferences?[entry.historyEntryId] else { return }
                     try outbound.materializePendingNotes()
-                    guard let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) else { return }
+                    guard let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) else {
+                        throw SurfAceFleetError("notes_recovery_unavailable", outbound.noteMigrationFailures?[reference.eventId] ??
+                            "Saved drawing retained; its original store revision has not been recovered. Retry sync after service recovery.")
+                    }
                     outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
                     state.outbound = outbound
                 }

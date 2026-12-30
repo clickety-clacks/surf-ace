@@ -373,12 +373,22 @@ async function migrateLocalNotes() {
     await store.save(state);
   });
   for (const candidate of store.state.notesMigration ?? []) {
-    const frame = await views.prepareSavedNote(candidate.frame);
-    await store.order(async () => {
-      const state = structuredClone(store.state);
-      saveNote(state.notes ??= emptyNotes(), frame, candidate.source, candidate.origin);
-      await store.save(state);
-    });
+    const identity = String(candidate.origin.sourceEventId ?? candidate.frame.frameId);
+    try {
+      const frame = await views.prepareSavedNote(candidate.frame);
+      await store.order(async () => {
+        const state = structuredClone(store.state);
+        saveNote(state.notes ??= emptyNotes(), frame, candidate.source, candidate.origin);
+        if (state.notesMigrationFailures) delete state.notesMigrationFailures[identity];
+        await store.save(state);
+      });
+    } catch (error) {
+      await store.order(async () => {
+        const state = structuredClone(store.state);
+        (state.notesMigrationFailures ??= {})[identity] = String(error);
+        await store.save(state);
+      });
+    }
   }
 }
 
@@ -538,7 +548,7 @@ async function localEdit(edit: LocalEdit) {
     const { windowRef, paneRef } = edit;
     const location = locate(store.state, edit.windowRef, edit.paneRef);
     const saved = location && savedDrawing(location.pane);
-    if (!saved) return;
+    if (!saved) throw new Error("The original saved drawing is unavailable locally; retry after recovering its store revision");
     const frame = await views.prepareSavedNote(saved.frame);
     await store.order(async () => {
       const state = structuredClone(store.state);

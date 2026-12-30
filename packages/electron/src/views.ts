@@ -733,7 +733,8 @@ export class Views {
         const savedDelivery = saved && deliveryState(state.annotations, saved.eventId);
         const delivery = savedDelivery?.phase;
         const note = saved && state.notes?.records.findLast(note => note.sourceKey.endsWith(`/${saved.frame.frameId}`));
-        const noteText = note && noteStatus(note) + (!this.notesConnected &&
+        const migrationFailure = saved && state.notesMigrationFailures?.[saved.eventId];
+        const noteText = migrationFailure ? `Saved on device · ${migrationFailure} · Retry` : note && noteStatus(note) + (!this.notesConnected &&
           (!note.saveReceipt || (note.requestId && !note.sendReceipt)) ? " · Notes sync unavailable" : "");
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
@@ -1347,12 +1348,9 @@ export class Views {
   }
 
   async prepareSavedNote(frame: CompletedAnnotationFrame): Promise<CompletedAnnotationFrame> {
-    if (frame.markedPreview) return frame;
-    const window = [...this.frames.values()][0];
-    if (!window) throw new Error("Saved drawing retained; waiting for a local window to prepare its preview");
-    const prepared = await window.window.webContents.executeJavaScript(`prepareDrawingImages(${JSON.stringify(frame)})`);
-    return { ...frame, formatVersion: 1, coordinateSpace: "viewport-points", image: prepared.image,
-      markedPreview: prepared.markedPreview, viewport: { ...frame.viewport, scale: prepared.scale } };
+    // Migration must never re-encode the original or invent geometry/preview data.
+    if (frame.formatVersion === 1 && frame.coordinateSpace === "viewport-points" && frame.markedPreview) return frame;
+    throw new Error("Legacy drawing retained with its original bytes and geometry · Waiting to recover its store revision");
   }
 
   private dropDrawing(ref: string) {

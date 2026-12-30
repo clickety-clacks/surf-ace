@@ -112,6 +112,7 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     var localNotes: [SurfAceLocalNote]?
     var noteMigrationArchive: [String: SurfAceLocklessJSON]?
     var noteMigrationOrder: [String]?
+    var noteMigrationFailures: [String: String]?
     var noteMigrationReceipts: [String: SurfAceFleetFields]?
     var nextRef: UInt64 = 1
     // Refs created since the last persisted announce can belong to different objects in a restored fleet.
@@ -786,15 +787,24 @@ extension SurfAceOutboundState {
         try self.archivePendingNotes()
         for event in self.noteMigrationOrder ?? [] {
             guard let raw = self.noteMigrationArchive?[event] else { continue }
+            do {
             let migration = try raw.fleetDecode(SurfAceNoteMigration.self)
             let original = migration.frame
             let source = migration.source
             let identity = migration.identity
             let key = "\(source.windowRef)/\(source.paneRef)/\(original.frameId)"
             if self.localNotes?.contains(where: { $0.sourceKey == key }) == true { continue }
-            var frame = original
-            if frame.markedPreview == nil { try frame.prepareImages() }
+            let frame = original
+            guard frame.formatVersion == 1, frame.coordinateSpace == "viewport-points", frame.markedPreview != nil else {
+                throw SurfAceFleetError("notes_legacy_recovery", "Legacy drawing retained with original bytes and geometry; waiting to recover its store revision")
+            }
             try self.saveNote(frame, source: source, origin: identity.mapValues(SurfAceLocklessJSON.string))
+            self.noteMigrationFailures?.removeValue(forKey: event)
+            } catch {
+                var failures = self.noteMigrationFailures ?? [:]
+                failures[event] = error.localizedDescription
+                self.noteMigrationFailures = failures
+            }
         }
     }
 }

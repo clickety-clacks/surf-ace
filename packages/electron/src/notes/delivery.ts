@@ -24,41 +24,47 @@ export class NotesDelivery {
     void this.drain(session);
   }
   private async drain(session: NotesSession) {
-    let current: LocalNote | undefined;
+    let failed = false;
     try {
       do {
         this.changed = false;
         for (const record of this.read().records) {
           if (this.session !== session) return;
           if (record.fleetId !== null && record.fleetId !== session.fleetId) continue;
-          current = record;
           const update = async (mutation: (note: LocalNote) => void) => this.edit(state => {
             const note = state.records.find(note => note.revision.revisionId === record.revision.revisionId)!;
             note.fleetId ??= session.fleetId;
             mutation(note);
           });
-          // Bind before any wire attempt, so an uncertain result cannot follow a fleet move.
-          if (record.fleetId === null) await update(() => {});
-          if (!record.saveReceipt) {
-            const receipt = await session.save(record);
-            await update(note => { note.saveReceipt = receipt; delete note.failure; });
+          try {
+            // Each request is ordered behind its own revision, independent of unrelated failed notes.
+            if (record.fleetId === null) await update(() => {});
+            if (!record.saveReceipt) {
+              const receipt = await session.save(record);
+              await update(note => { note.saveReceipt = receipt; delete note.failure; });
+            }
+            if (record.requestId && !record.sendReceipt) {
+              const receipt = await session.send(record);
+              await update(note => { note.sendReceipt = receipt; delete note.failure; });
+            }
+            const history = await session.get(record);
+            await update(note => { note.history = { requests: history.requests, replies: history.replies }; delete note.failure; });
+          } catch (error) {
+            if (this.session !== session) return;
+            failed = true;
+            await update(note => { note.failure = String(error); }).catch(console.error);
           }
-          if (record.requestId && !record.sendReceipt) {
-            const receipt = await session.send(record);
-            await update(note => { note.sendReceipt = receipt; delete note.failure; });
-          }
-          const history = await session.get(record);
-          await update(note => { note.history = { requests: history.requests, replies: history.replies }; delete note.failure; });
         }
-        this.failures = 0;
       } while (this.changed && this.session === session);
-    } catch (error) {
-      if (current && this.session === session) {
-        const id = current.revision.revisionId;
-        await this.edit(state => { const note = state.records.find(note => note.revision.revisionId === id); if (note) note.failure = String(error); }).catch(console.error);
+      if (!failed) this.failures = 0;
+    } finally {
+      this.running.delete(session);
+      if (this.session !== session) return;
+      if (this.changed) this.wake();
+      else if (failed) {
         const backoff = Math.min(30_000, 250 * 2 ** this.failures++);
         this.retry = setTimeout(() => this.wake(), Math.random() * backoff);
       }
-    } finally { this.running.delete(session); if (this.changed && this.session === session) this.wake(); }
+    }
   }
 }
