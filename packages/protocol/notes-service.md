@@ -8,8 +8,9 @@ Old peers may omit that capability and retain their existing behavior.
 
 ## Records and writes
 
-The display mints permanent `noteId`, `revisionId`, `requestId`, and `replyId`
-values offline (UUIDs are suitable). Envelope `id` only correlates a wire call;
+The display mints permanent `noteId`, `revisionId` and `requestId` values
+offline (UUIDs are suitable). The replying agent or CLI mints its permanent
+`replyId` and reuses it for retries. Envelope `id` only correlates a wire call;
 it is not the write identity. Retain the original write until `notes.committed`.
 A reconnect may change envelope IDs and transfer IDs, but must reuse the
 permanent IDs and original content. Reusing an ID with different content is a
@@ -53,7 +54,8 @@ Other writes:
 | `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
 
 Every write returns `notes.committed {receipt}`. The receipt identifies the
-operation and entity, original commit time and store sequence. Receipts follow
+operation and entity, original commit time and store sequence. `operation` is
+the bare name: `save`, `send`, `accept`, `reply`, `close`, or `unassign`. Receipts follow
 the fleet's durable transaction and continuity acceptance. Notifications are
 subsequent hints. A failure leaves the display's pending original available for
 retry; no journal cursor or unread consumer can block a Notes save.
@@ -118,3 +120,29 @@ local-queue changes. They must not edit allocator/service or shared schema
 files concurrently; route needed contract corrections to the service owner.
 Integrate the finished service before consumers, then join migration evidence
 before changing legacy feed retention. Step 3 composer work is separate.
+
+### Legacy frame representation
+
+The service backfills retained completed journal frames before compaction and
+preserves new completed frames in the journal's own transaction. Their stable
+note/revision ID is `legacyNoteId(installationId, sourceEpoch, sourceEventId)`,
+exported from the shared protocol. Completed-frame `annotation.appended` replies
+include optional `noteId` and `revisionId` so consumers can reconcile without
+reimplementing ID encoding. This keeps old-source receipt-loss retries
+and display migration on the same identity. `NotesRevision.legacy` retains the
+original canonical record, historical source/pane identity, commit time and
+clean image asset. Original v1 captures also populate ordinary `views`; older
+captures retain their original geometry in `legacy.record` without inventing
+units or a missing marked image. For a legacy revision with no ordinary view,
+Send uses `viewId: null` and the original captured conversation when present.
+
+A display migrating a saved local legacy record must retain its original
+pending journal operation and sequence until that operation is receipted; it
+must not replace that event with a new journal event. Reconcile its store note
+by the exported legacy identity after source receipt. If a saved local record
+has no remaining journal operation, first query/reconcile its existing store
+revision. Preserve locally held material that is absent from the store through
+`notes.save`, retaining original fields and any known original event identity. Imported authoritative Notes do not
+relax the legacy journal's consumer/retention rules in this service chunk;
+local preservation evidence and the consumer transition still belong to the
+coordinated migration before those rules can change.

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createServer } from 'node:http';
 import { Bonjour } from 'bonjour-service';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
+import { notesTransport } from './outbound-notes.js';
 import { FleetStore, type Snapshot, type Window } from './outbound-store.js';
 import { blob, Transfers, type TransferEndpoint } from './outbound-transfer.js';
 import {
@@ -55,7 +56,7 @@ const mutating = new Set([
   'show', 'open', 'split', 'resize', 'rename', 'close', 'history.move', 'clear',
   'native.launch', 'target.register', 'target.apply', 'annotations.remove',
 ]);
-const capabilities: Capabilities = { actions: [], contentKinds: [], annotations: ['append', 'consume'], binaryParts: true };
+const capabilities: Capabilities = { actions: [], contentKinds: [], annotations: ['append', 'consume'], notes: ['store-v1'], binaryParts: true };
 
 function parseBytes(data: RawData): Buffer {
   if (Buffer.isBuffer(data)) return data;
@@ -103,6 +104,7 @@ export async function startFleetService(options: Options) {
   }>();
   let membership: Promise<unknown> = Promise.resolve();
   let journal: JournalTransport | undefined;
+  let notes: JournalTransport | undefined;
   let stopping: Promise<void> | undefined;
   let bonjour: Bonjour | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
@@ -115,6 +117,7 @@ export async function startFleetService(options: Options) {
     onRecovered: () => {
       options.log({ type: 'storeReconciled', fleetId: store.fleetId, decision: store.recoveryDecision });
       journal?.restored();
+      notes?.restored();
       void ordered(async () => {
         // Work queued during the reconnection may already have advanced the
         // store, so publish its current snapshot rather than the recovered one.
@@ -411,6 +414,8 @@ export async function startFleetService(options: Options) {
         relayRequest(session, message);
       } else if (session.role === 'display' && message.type === 'result') {
         relayResult(session, message);
+      } else if (session.role && message.type.startsWith('notes.')) {
+        await notes!.receive(session, message);
       } else if (session.role && message.type.startsWith('annotation.')) {
         await journal!.receive(session, message);
       } else {
@@ -434,6 +439,7 @@ export async function startFleetService(options: Options) {
       transfers.close(session);
       discardExchanges(session);
       journal?.closed(session);
+      notes?.closed(session);
       const installation = session.installation;
       if (stopping || installation === undefined || routes.get(installation) !== session) return;
       routes.delete(installation);
@@ -476,6 +482,7 @@ export async function startFleetService(options: Options) {
   try {
     const snapshot = await store.start();
     options.log({ type: 'storeReconciled', fleetId: store.fleetId, decision: store.recoveryDecision });
+    notes = await notesTransport(store, transfers, options.log);
     journal = await options.journal(store, transfers);
     updateDirectory(snapshot);
     traceAllocation(snapshot);
