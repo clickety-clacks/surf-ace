@@ -662,7 +662,7 @@ test("Tightbeam manifest assembles the hosted assets including the exact skill b
   const iosXCTest = Object.fromEntries(["build-a", "build-b"].map((lane, index) => {
     const simulatorUUID = `00000000-0000-4000-8000-00000000000${index + 1}`;
     return [lane, {
-      xcode: "Xcode 27.2\nBuild version 27B52",
+      xcode: "Xcode 27.3\nBuild version 27C50",
       simulatorUUID,
       command: `xcodebuild test -destination "platform=iOS Simulator,id=${simulatorUUID}"`,
     }];
@@ -675,7 +675,7 @@ test("Tightbeam manifest assembles the hosted assets including the exact skill b
   });
   const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
   assert.equal(manifest.toolchains.xcode, "27.0");
-  assert.equal(manifest.toolchains.iosXcode, "27.2");
+  assert.equal(manifest.toolchains.iosXcode, "27.3");
   assert.deepEqual(manifest.iosXCTest, iosXCTest);
   assert.deepEqual(manifest.commands.tests.filter((command) => command.startsWith("xcodebuild test ")),
     Object.values(iosXCTest).map(({ command }) => command));
