@@ -52,7 +52,9 @@ retire` the message says how to check. `list` changes nothing; run it again.
 retrieves the exact sent revision and verified clean/marked images. Accept and
 reply save a permanent operation before transmission; `notes pending` and
 `notes retry OPERATION_ID` recover uncertain writes without changing request,
-responder, reply identity or text. Wait reconnects within the original fleet.
+responder, reply identity or text. Wait reconnects within the original fleet. A permanent reply-ID content
+conflict is saved as a rejected result and excluded from pending; its original
+operation stays available. Uncertain writes and other retry intents are retained.
 Preserved legacy captures keep original context under `revision.legacy.record`
 and download the verified clean asset to `revision.legacy.cleanImagePath`,
 including older records with no ordinary view or marked preview. Request reads

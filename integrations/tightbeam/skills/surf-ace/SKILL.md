@@ -158,7 +158,11 @@ request and remains on the note; it does not close the note.
 Accept/reply save the permanent request/responder/reply identity and text
 before sending. If the outcome is uncertain, use `notes retry OPERATION_ID`
 with the returned operation ID. `notes pending` finds saved operations if
-interruption happened before output. Retry reuses the original content and
+interruption happened before output. A reply rejected because its permanent
+reply ID already identifies different content is recorded as rejected and
+excluded from pending; the original operation remains saved. Other rejections
+retain their saved retry intent, including conflicts accepting work that may
+later be released after responder retirement. Retry reuses the original content and
 identities in the original fleet. Do not issue a fresh reply for the same
 uncertain operation. `--reply-id ID` also permits a caller-supplied permanent
 reply identity. Old annotation watches, recovery and acknowledgements remain
@@ -179,8 +183,8 @@ prefixed with `tightbeam:`. Friendly chat names are never routing keys.
 Other harness references remain available through Notes list/wait.
 
 The bridge reads durable pending routed requests, resolves the captured key
-with `tightbeam list`, and sends a direct `wake --key` naming the request,
-note and revision. Tightbeam delivers an idle session's prompt or queues it
+with `tightbeam list`, and sends a direct `wake --key` naming the request.
+Tightbeam delivers an idle session's prompt or queues it
 until a running session's turn boundary. A successfully resolved missing or
 retired destination becomes unassigned. Lookup and transport failures leave
 requests pending and retry with capped backoff. If a retirement races the wake,
@@ -192,7 +196,9 @@ arrived. The hint contains only a durable request lookup and expected exact
 destination, never note contents, and tells a different receiving session to
 leave the request queued. The bridge saves successful dispositions,
 recovers pending work after reconnect, and blocks on store changes between passes. A repeated wake
-uses the same fleet/request key. It never accepts a request, and quiet saves,
+uses the same fleet/request key. On a later store reconciliation, notification
+deduplication does not prevent a still-pending request from becoming unassigned
+if its destination has since retired. It never accepts a request, and quiet saves,
 Done, pause, transfer receipts and journal acknowledgements never wake anyone.
 Stop the bridge process to opt out; requests remain queryable in the store.
 

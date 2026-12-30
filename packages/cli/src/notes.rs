@@ -161,18 +161,28 @@ fn write(state: &State, connection: &mut Connection, operation: &Value) -> Resul
             "Retry Notes writes in their original fleet",
         ));
     }
-    let mut result = committed(connection, operation["message"].clone()).map_err(|mut error| {
-        error["operationId"] = operation["operationId"].clone();
-        if interrupted(&error) || error["code"] == "protocol_error" {
-            error["state"] = json!("unknown");
-            error["recovery"] = json!(format!(
-                "surf-ace {}notes retry {}",
-                state.option(),
-                operation["operationId"].as_str().unwrap_or("")
-            ));
+    let mut result = match committed(connection, operation["message"].clone()) {
+        Ok(result) => result,
+        Err(mut error) => {
+            error["operationId"] = operation["operationId"].clone();
+            if interrupted(&error) || error["code"] == "protocol_error" {
+                error["state"] = json!("unknown");
+                error["recovery"] = json!(format!(
+                    "surf-ace {}notes retry {}",
+                    state.option(),
+                    operation["operationId"].as_str().unwrap_or("")
+                ));
+            }
+            if operation["message"]["type"] == "notes.reply" && error["code"] == "notes_conflict" {
+                state::save_json(
+                    &state.notes_path(operation["operationId"].as_str().ok_or_else(usage)?),
+                    &json!({"operation":operation,"result":error}),
+                )
+                .map_err(local)?;
+            }
+            return Err(error);
         }
-        error
-    })?;
+    };
     result["operationId"] = operation["operationId"].clone();
     state::save_json(
         &state.notes_path(operation["operationId"].as_str().ok_or_else(usage)?),
@@ -394,9 +404,8 @@ fn bridge(
     loop {
         let round = (|| -> Result<()> {
             let changed = expect_type(
-                connection.exchange(
-                    json!({"type":"notes.changes", "after":sequence, "wait":sequence != "0"}),
-                )?,
+                connection
+                    .exchange(json!({"type":"notes.changes", "after":sequence, "wait":true}))?,
                 "notes.changed",
             )?;
             let next = changed["sequence"]
@@ -428,18 +437,24 @@ fn bridge(
                     .ok_or_else(|| protocol("Missing requestId"))?;
                 let key = format!("bridge:{}:{id}", connection.fleet.id);
                 let path = state.notes_path(&key);
-                if state::read_optional::<Value>(&path)
-                    .map_err(local)?
-                    .is_some()
-                {
+                let active = sessions
+                    .iter()
+                    .any(|s| s["sessionKey"] == destination && s["state"] == "active");
+                if let Some(mut prior) = state::read_optional::<Value>(&path).map_err(local)? {
+                    // Notification dedupe must not hide a later retirement while work is pending.
+                    if !active {
+                        committed(
+                            &mut connection,
+                            json!({"type":"notes.unassign", "requestId":id}),
+                        )?;
+                        prior["result"] = json!("unassigned");
+                        state::save_json(&path, &prior).map_err(local)?;
+                    }
                     continue;
                 }
                 let mut disposition = json!({"requestId":id,"destination":destination});
                 let mut unassigned = true;
-                if sessions
-                    .iter()
-                    .any(|s| s["sessionKey"] == destination && s["state"] == "active")
-                {
+                if active {
                     let prompt = format!("Surf Ace durable request {id}. Expected exact destination: {destination}. If your current session differs from that destination, leave the request in the queue. Otherwise retrieve with surf-ace notes request {id}; accept before replying.");
                     match tightbeam(&[
                         "wake",
