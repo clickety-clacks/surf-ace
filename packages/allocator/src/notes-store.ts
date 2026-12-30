@@ -116,8 +116,10 @@ export class NotesStore {
         captured?.kind === 'frame_commit' ? captured.frame.frameId : prior?.frame_id ?? null]);
     if (legacyId !== root) await db.query('UPDATE notes_journal_links SET note_id=$3 WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, legacyId, root]);
     const ids = await this.family(db, root);
-    await db.query(`UPDATE notes SET closed_at=(SELECT min(closed_at) FROM notes WHERE fleet_id=$1 AND note_id=ANY($2::text[]))
-      WHERE fleet_id=$1 AND note_id=ANY($2::text[])`, [this.fleetId, ids]);
+    await db.query(`UPDATE notes SET closed_at=(SELECT min(closed_at) FROM (
+      SELECT closed_at FROM notes WHERE fleet_id=$1 AND note_id=ANY($2::text[])
+      UNION ALL SELECT archived_closed_at FROM notes_receipts WHERE fleet_id=$1 AND archived_note_id=ANY($2::text[])
+    ) closures) WHERE fleet_id=$1 AND note_id=ANY($2::text[])`, [this.fleetId, ids]);
     await this.head(db);
     if (publishChange) {
       const sequence = await this.sequence(db);
@@ -162,6 +164,10 @@ export class NotesStore {
     if (!due) return false;
     return this.fleet.write(async db => {
       await this.head(db);
+      await db.query(`UPDATE notes_receipts r SET archived_note_id=v.note_id,archived_closed_at=n.closed_at
+        FROM notes_revisions v JOIN notes n USING(fleet_id,note_id)
+        WHERE r.fleet_id=$1 AND r.operation='save' AND r.fleet_id=v.fleet_id AND r.entity_id=v.revision_id
+          AND n.closed_at <= floor(extract(epoch FROM clock_timestamp() - interval '30 days')*1000)`, [this.fleetId]);
       const removed = await db.query(`DELETE FROM notes WHERE fleet_id=$1
         AND closed_at <= floor(extract(epoch FROM clock_timestamp() - interval '30 days')*1000) RETURNING note_id`, [this.fleetId]);
       if (!removed.rows.length) return false;
@@ -352,7 +358,8 @@ export class NotesStore {
           [this.fleetId, asset.sha256])).rows[0];
         if (!stored || stored.length !== asset.byteLength) throw new FleetError('notes_asset_missing', 'Upload the referenced image before committing the revision');
       }
-      await db.query(`INSERT INTO notes(fleet_id,note_id,latest_revision_id,created_at,updated_at) VALUES($1,$2,$3,$4,$4)
+      await db.query(`INSERT INTO notes(fleet_id,note_id,latest_revision_id,created_at,updated_at,closed_at) VALUES($1,$2,$3,$4,$4,
+          (SELECT min(archived_closed_at) FROM notes_receipts WHERE fleet_id=$1 AND archived_note_id=$2))
         ON CONFLICT(fleet_id,note_id) DO UPDATE SET latest_revision_id=EXCLUDED.latest_revision_id,updated_at=EXCLUDED.updated_at`,
         [this.fleetId, root, revision.revisionId, now]);
       await db.query(`INSERT INTO notes_revisions(fleet_id,revision_id,note_id,parent_revision_id,content) VALUES($1,$2,$3,$4,$5)`,
