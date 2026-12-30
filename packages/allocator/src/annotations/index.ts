@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { QueryResultRow } from "pg";
-import { canonicalJson } from "@surf-ace/protocol/outbound";
+import { canonicalJson, type NotesRevisionLink } from "@surf-ace/protocol/outbound";
 import { retainPrefix, saveUsage, type JournalHead as Head } from "./retention.js";
 import {
   canonicalRecord, digest, JournalError, recordForDelivery, sequence,
@@ -18,7 +18,7 @@ export interface AnnotationJournalStore {
   read<T>(work: (db: AnnotationQuery) => Promise<T>): Promise<T>;
   write<T>(work: (db: AnnotationQuery) => Promise<T>): Promise<T>;
   resolveOrigin(db: AnnotationQuery, producer: Producer, origin: AnnotationOrigin): Promise<HistoricalOrigin>;
-  preserve?(db: AnnotationQuery, producer: Producer, sourceId: string, record: StoredRecord, image: Buffer | undefined, origin: HistoricalOrigin, committedAt: number): Promise<void>;
+  preserve?(db: AnnotationQuery, producer: Producer, sourceId: string, record: StoredRecord, image: Buffer | undefined, origin: HistoricalOrigin, committedAt: number, association?: NotesRevisionLink): Promise<boolean>;
 }
 
 export type Producer = { fleetId: string; installationId: string };
@@ -104,7 +104,7 @@ function gapFor(head: Head, requested: Cursor): HistoryGap | null {
 export class AnnotationJournal {
   constructor(private readonly store: AnnotationJournalStore) {}
 
-  async append(source: Producer, record: AnnotationRecord, image?: Buffer) {
+  async append(source: Producer, record: AnnotationRecord, image?: Buffer, association?: NotesRevisionLink) {
     const through = sequence(record.sourceSequence);
     const from = record.kind === "source_gap" ? sequence(record.lostFromSequence) : through;
     if (from > through || (record.kind === "source_gap" && record.lostThroughSequence !== record.sourceSequence)) {
@@ -127,10 +127,10 @@ export class AnnotationJournal {
           ? receipt.canonical_digest === canonicalDigest && receipt.canonical_length === canonicalLength
           : canonicalJson(receipt.record as Parameters<typeof canonicalJson>[0]) === canonical;
         if (prior.rows.length !== 1 || !exact) throw new JournalError("annotation_source_event_conflict");
-        if (this.store.preserve) await this.store.preserve(db, source, receipt.source_id, stored, image,
+        const notesChanged = await this.store.preserve?.(db, source, receipt.source_id, stored, image,
           receipt.record === null ? await this.store.resolveOrigin(db, source, record.source) :
-            { windowId: receipt.window_id, paneId: receipt.pane_id }, receipt.committed_at.getTime());
-        return { sourceId: receipt.source_id, cursor: cursor(head.epoch, receipt.sequence), duplicate: true, committedAt: receipt.committed_at.toISOString() };
+            { windowId: receipt.window_id, paneId: receipt.pane_id }, receipt.committed_at.getTime(), association) ?? false;
+        return { sourceId: receipt.source_id, cursor: cursor(head.epoch, receipt.sequence), duplicate: true, committedAt: receipt.committed_at.toISOString(), ...(this.store.preserve ? { notesChanged } : {}) };
       }
       const historical = await this.store.resolveOrigin(db, source, record.source);
       const sourceHead = await db.query<{ accepted_through: string; source_id: string }>(
@@ -150,7 +150,7 @@ export class AnnotationJournal {
       const bytes = canonicalLength + (image?.length ?? 0);
       const usage = await retainPrefix(db, source.fleetId, head, { bytes, sourceRows: metadataRows, sourceBytes: metadataBytes });
       const committedAt = (await db.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now.toISOString();
-      await this.store.preserve?.(db, source, sourceId, stored, image, historical, new Date(committedAt).getTime());
+      const notesChanged = await this.store.preserve?.(db, source, sourceId, stored, image, historical, new Date(committedAt).getTime(), association) ?? false;
       const receiptBytes = Buffer.byteLength(JSON.stringify({
         v: 1, source, sourceEpoch: record.sourceEpoch, windowRef: record.source.windowRef,
         sourceId, sourceSequence: record.sourceSequence, sourceEventId: record.sourceEventId,
@@ -174,7 +174,7 @@ export class AnnotationJournal {
         records: usage.records + 1n, recordsBytes: usage.recordsBytes + BigInt(bytes),
         metadataRows: usage.metadataRows + BigInt(metadataRows), metadataBytes: usage.metadataBytes + BigInt(metadataBytes),
       });
-      return { sourceId, cursor: cursor(head.epoch, next), duplicate: false, committedAt };
+      return { sourceId, cursor: cursor(head.epoch, next), duplicate: false, committedAt, ...(this.store.preserve ? { notesChanged } : {}) };
     });
   }
 

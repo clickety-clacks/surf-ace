@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   canonicalJson, legacyNoteId, type CanonicalJson, type NotesAsset, type NotesFilter, type NotesReceipt,
-  type NotesAcceptance, type NotesReply, type NotesRequest, type NotesRevision, type NotesSummary,
+  type NotesAcceptance, type NotesJournalSource, type NotesRevisionLink, type NotesReply, type NotesRequest, type NotesRevision, type NotesSummary,
 } from '@surf-ace/protocol/outbound';
 import type { FleetStore, PostgresQuery } from './outbound-store.js';
 import type { HistoricalOrigin, StoredRecord } from './annotations/records.js';
@@ -14,6 +14,7 @@ type RequestRow = {
   responder_id: string | null; accepted_at: string | null; answered: boolean;
   acceptance_id: string | null; accepting_conversation_ref: string | null;
 };
+type JournalLinkRow = { note_id: string; revision_id: string; view_id: string | null; legacy_note_id: string; frame_id: string | null; linked: boolean };
 type ReceiptRow = { digest: string; committed_at: string; sequence: string; applied: boolean };
 export type NotesUpload = { asset: NotesAsset; bytes: Buffer };
 export type SendWrite = { requestId: string; noteId: string; revisionId: string; viewId: string | null };
@@ -48,6 +49,95 @@ function matches(value: NotesRequest, filter: NotesFilter): boolean {
 export class NotesStore {
   constructor(private readonly fleet: FleetStore) {}
   private get fleetId() { return this.fleet.fleetId; }
+
+  private async root(db: PostgresQuery, noteId: string): Promise<string> {
+    const row = (await db.query<{ note_id: string }>(`SELECT note_id FROM notes_journal_links
+      WHERE fleet_id=$1 AND legacy_note_id=$2 AND note_id<>$2`, [this.fleetId, noteId])).rows[0];
+    return row?.note_id ?? noteId;
+  }
+  private async family(db: PostgresQuery, noteId: string): Promise<string[]> {
+    const root = await this.root(db, noteId);
+    const rows = (await db.query<{ legacy_note_id: string }>('SELECT legacy_note_id FROM notes_journal_links WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, root])).rows;
+    return [...new Set([root, ...rows.map(row => row.legacy_note_id)])];
+  }
+  private async projected(db: PostgresQuery, rows: NoteRow[]): Promise<NotesSummary[]> {
+    const links = (await db.query<{ note_id: string; legacy_note_id: string }>(
+      'SELECT note_id,legacy_note_id FROM notes_journal_links WHERE fleet_id=$1 AND note_id<>legacy_note_id', [this.fleetId])).rows;
+    const hidden = new Set(links.map(row => row.legacy_note_id));
+    return rows.filter(row => !hidden.has(row.note_id)).map(row => {
+      const aliases = links.filter(link => link.note_id === row.note_id).map(link => link.legacy_note_id).sort();
+      return { ...summary(row), ...(aliases.length ? { canonicalNoteId: row.note_id, aliases } : {}) };
+    });
+  }
+  private async binding(db: PostgresQuery, installationId: string, epoch: string, eventId: string): Promise<JournalLinkRow | undefined> {
+    return (await db.query<JournalLinkRow>(`SELECT * FROM notes_journal_links
+      WHERE fleet_id=$1 AND installation_id=$2 AND source_epoch=$3 AND source_event_id=$4`, [this.fleetId, installationId, epoch, eventId])).rows[0];
+  }
+  private validateCapture(revision: NotesRevision, link: NotesRevisionLink, original?: StoredRecord): void {
+    const view = revision.views.find(view => view.viewId === link.viewId);
+    const asset = view?.cleanImage ?? (link.viewId === null ? revision.legacy?.cleanImage : undefined);
+    if (!asset || (link.viewId === null && revision.views.length)) throw missing();
+    if (original?.kind === 'frame_commit') {
+      if (asset.sha256 !== original.frame.image.sha256 || asset.byteLength !== original.frame.image.byteLength || asset.mediaType !== original.frame.image.mediaType) throw conflict();
+      if (view && typeof view.origin.entryId === 'string' && view.origin.entryId !== original.entryId) throw conflict();
+      if (view && original.frame.formatVersion === 1 && original.frame.coordinateSpace === 'viewport-points' &&
+          (digest(view.viewport) !== digest(original.frame.viewport) || digest(view.strokes) !== digest(original.frame.strokes) ||
+            (original.frame.presentationRevision !== undefined && view.presentationRevision !== original.frame.presentationRevision) ||
+            (original.frame.conversationRef !== undefined && view.conversationRef !== original.frame.conversationRef))) throw conflict();
+    }
+  }
+  private async linkSource(db: PostgresQuery, source: NotesJournalSource, link: NotesRevisionLink,
+    original?: StoredRecord, publishChange = false): Promise<boolean> {
+    const root = await this.root(db, link.noteId);
+    const revision = await this.revision(db, root, link.revisionId);
+    this.validateCapture(revision, link, original);
+    const legacyId = legacyNoteId(source.installationId, source.sourceEpoch, source.sourceEventId);
+    const prior = await this.binding(db, source.installationId, source.sourceEpoch, source.sourceEventId);
+    if (prior?.linked) {
+      if (prior.note_id !== root || prior.revision_id !== link.revisionId || prior.view_id !== link.viewId) throw conflict();
+      if (prior.frame_id === null && original?.kind === 'frame_commit') {
+        await db.query(`UPDATE notes_journal_links SET frame_id=$5 WHERE fleet_id=$1 AND installation_id=$2 AND source_epoch=$3 AND source_event_id=$4`,
+          [this.fleetId, source.installationId, source.sourceEpoch, source.sourceEventId, original.frame.frameId]);
+      }
+      return false;
+    }
+    let captured = original;
+    if (!captured && prior) {
+      const legacy = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2', [this.fleetId, prior.revision_id])).rows[0]?.content;
+      captured = legacy?.legacy?.record as StoredRecord | undefined;
+      if (captured) this.validateCapture(revision, link, captured);
+    }
+    const hadLegacy = legacyId !== root && (await db.query('SELECT 1 FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, legacyId])).rows.length > 0;
+    await db.query(`INSERT INTO notes_journal_links(fleet_id,installation_id,source_epoch,source_event_id,note_id,revision_id,view_id,legacy_note_id,frame_id,linked)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true) ON CONFLICT(fleet_id,installation_id,source_epoch,source_event_id)
+      DO UPDATE SET note_id=EXCLUDED.note_id,revision_id=EXCLUDED.revision_id,view_id=EXCLUDED.view_id,
+        frame_id=COALESCE(EXCLUDED.frame_id,notes_journal_links.frame_id),linked=true`,
+      [this.fleetId, source.installationId, source.sourceEpoch, source.sourceEventId, root, link.revisionId, link.viewId, legacyId,
+        captured?.kind === 'frame_commit' ? captured.frame.frameId : prior?.frame_id ?? null]);
+    if (legacyId !== root) await db.query('UPDATE notes_journal_links SET note_id=$3 WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, legacyId, root]);
+    const ids = await this.family(db, root);
+    await db.query(`UPDATE notes SET closed_at=(SELECT min(closed_at) FROM notes WHERE fleet_id=$1 AND note_id=ANY($2::text[]))
+      WHERE fleet_id=$1 AND note_id=ANY($2::text[])`, [this.fleetId, ids]);
+    await this.head(db);
+    if (publishChange) {
+      const sequence = await this.sequence(db);
+      await db.query('UPDATE notes SET updated_at=floor(extract(epoch FROM clock_timestamp())*1000) WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, root]);
+      await this.changed(db, root, sequence);
+      if (hadLegacy) await db.query('UPDATE notes_heads SET feed_floor=$2 WHERE fleet_id=$1', [this.fleetId, sequence]);
+    } else if (hadLegacy) {
+      // The enclosing save allocates this next sequence. Readers reset to
+      // remove the former standalone alias without losing its history.
+      await db.query('UPDATE notes_heads SET feed_floor=sequence+1 WHERE fleet_id=$1', [this.fleetId]);
+    }
+    return true;
+  }
+  async journalIdentity(installationId: string, epoch: string, eventId: string): Promise<NotesRevisionLink> {
+    return this.fleet.read(async db => {
+      const link = await this.binding(db, installationId, epoch, eventId);
+      const legacy = legacyNoteId(installationId, epoch, eventId);
+      return link ? { noteId: link.note_id, revisionId: link.revision_id, viewId: link.view_id } : { noteId: legacy, revisionId: legacy, viewId: null };
+    });
+  }
 
   private async head(db: PostgresQuery): Promise<void> {
     await db.query('INSERT INTO notes_heads(fleet_id) VALUES($1) ON CONFLICT DO NOTHING', [this.fleetId]);
@@ -98,7 +188,8 @@ export class NotesStore {
       }
       const now = Number((await db.query<{ now: string }>('SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now')).rows[0].now);
       const result = await apply(db, now);
-      const noteId = typeof result === 'string' ? result : result.noteId;
+      const originalNoteId = typeof result === 'string' ? result : result.noteId;
+      const noteId = originalNoteId === undefined ? undefined : await this.root(db, originalNoteId);
       const applied = typeof result === 'string' || result.applied;
       const sequence = applied ? await this.sequence(db) :
         (await db.query<{ sequence: string }>('SELECT sequence FROM notes_heads WHERE fleet_id=$1', [this.fleetId])).rows[0].sequence;
@@ -115,8 +206,16 @@ export class NotesStore {
 
   /** Run inside the journal's own transaction, before it can compact this payload. */
   async preserveLegacy(db: PostgresQuery, installationId: string, sourceId: string,
-    original: StoredRecord, image: Buffer | undefined, origin: HistoricalOrigin, committedAt: number): Promise<void> {
-    if (original.kind !== 'frame_commit' || !image) return;
+    original: StoredRecord, image: Buffer | undefined, origin: HistoricalOrigin, committedAt: number, association?: NotesRevisionLink): Promise<boolean> {
+    if (original.kind !== 'frame_commit' || !image) return false;
+    const source = { installationId, sourceEpoch: original.sourceEpoch, sourceEventId: original.sourceEventId, viewId: association?.viewId ?? null };
+    if (association) return this.linkSource(db, source, association, original, true);
+    const linked = await this.binding(db, installationId, original.sourceEpoch, original.sourceEventId);
+    if (linked?.linked) {
+      const revision = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2', [this.fleetId, linked.revision_id])).rows[0]?.content;
+      if (revision) this.validateCapture(revision, { noteId: linked.note_id, revisionId: linked.revision_id, viewId: linked.view_id }, original);
+      return false;
+    }
     const noteId = legacyNoteId(installationId, original.sourceEpoch, original.sourceEventId);
     // A late journal retry cannot resurrect an explicitly closed, expired note.
     const previous = await db.query<{ digest: string }>('SELECT digest FROM notes_receipts WHERE fleet_id=$1 AND operation=$2 AND entity_id=$3',
@@ -143,8 +242,13 @@ export class NotesStore {
         windowId: origin.windowId, paneId: origin.paneId, committedAt, cleanImage,
         ...(frame.conversationRef === undefined ? {} : { conversationRef: frame.conversationRef }) } };
     if (previous.rows.length) {
-      if (previous.rows[0].digest !== digest(revision)) throw conflict();
-      return;
+      if (previous.rows[0].digest !== digest(revision)) {
+        const saved = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2', [this.fleetId, noteId])).rows[0]?.content;
+        if (!saved?.legacy || digest(saved.legacy.record) !== digest(original) || digest(saved.legacy.cleanImage) !== digest(cleanImage)) throw conflict();
+      }
+      await db.query(`INSERT INTO notes_journal_links(fleet_id,installation_id,source_epoch,source_event_id,note_id,revision_id,view_id,legacy_note_id,frame_id)
+        VALUES($1,$2,$3,$4,$5,$5,$6,$5,$7) ON CONFLICT DO NOTHING`, [this.fleetId, installationId, original.sourceEpoch, original.sourceEventId, noteId, views[0]?.viewId ?? null, frame.frameId]);
+      return false;
     }
     await this.head(db);
     for (const { asset, bytes } of uploads) await db.query('INSERT INTO notes_blobs(fleet_id,sha256,bytes) VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [this.fleetId, asset.sha256, bytes]);
@@ -155,6 +259,9 @@ export class NotesStore {
     await this.changed(db, noteId, sequence);
     await db.query(`INSERT INTO notes_receipts(fleet_id,operation,entity_id,digest,committed_at,sequence) VALUES($1,'save',$2,$3,$4,$5)`,
       [this.fleetId, noteId, digest(revision), committedAt, sequence]);
+    await db.query(`INSERT INTO notes_journal_links(fleet_id,installation_id,source_epoch,source_event_id,note_id,revision_id,view_id,legacy_note_id,frame_id)
+      VALUES($1,$2,$3,$4,$5,$5,$6,$5,$7) ON CONFLICT DO NOTHING`, [this.fleetId, installationId, original.sourceEpoch, original.sourceEventId, noteId, views[0]?.viewId ?? null, frame.frameId]);
+    return true;
   }
 
   /** Preserve every still-retained completed frame before normal journal maintenance. */
@@ -167,9 +274,8 @@ export class NotesStore {
            JOIN annotation_receipts r USING(fleet_id,sequence) WHERE p.fleet_id=$1 AND p.sequence>$2
            AND p.record->>'kind'='frame_commit' ORDER BY p.sequence LIMIT 1`, [this.fleetId, after])).rows[0];
         if (!row) return;
-        const id = legacyNoteId(row.installation_id, row.source_epoch, row.source_event_id);
-        const prior = await db.query("SELECT 1 FROM notes_receipts WHERE fleet_id=$1 AND operation='save' AND entity_id=$2", [this.fleetId, id]);
-        return { sequence: row.sequence, missing: !prior.rows.length };
+        const prior = await this.binding(db, row.installation_id, row.source_epoch, row.source_event_id);
+        return { sequence: row.sequence, missing: prior === undefined };
       });
       if (!candidate) return;
       after = candidate.sequence;
@@ -188,13 +294,15 @@ export class NotesStore {
     }
   }
 
-  save(revision: NotesRevision, uploads: NotesUpload[]): Promise<NotesReceipt> {
-    return this.write('save', revision.revisionId, revision, async (db, now) => {
+  save(revision: NotesRevision, uploads: NotesUpload[], journalSource?: NotesJournalSource): Promise<NotesReceipt> {
+    return this.write('save', revision.revisionId, journalSource === undefined ? revision : { revision, journalSource }, async (db, now) => {
+      const root = await this.root(db, revision.noteId);
+      const family = await this.family(db, root);
       if (revision.parentRevisionId !== null) {
-        const parent = await db.query('SELECT 1 FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2 AND note_id=$3',
-          [this.fleetId, revision.parentRevisionId, revision.noteId]);
+        const parent = await db.query('SELECT 1 FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2 AND note_id=ANY($3::text[])',
+          [this.fleetId, revision.parentRevisionId, family]);
         if (!parent.rows.length) throw missing();
-      } else if ((await db.query('SELECT 1 FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, revision.noteId])).rows.length) {
+      } else if ((await db.query('SELECT 1 FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, root])).rows.length) {
         throw new FleetError('notes_parent_required', 'An edit identifies its saved parent revision');
       }
       const assets = revision.views.flatMap(view => [view.cleanImage, view.markedPreview]);
@@ -214,18 +322,19 @@ export class NotesStore {
       }
       await db.query(`INSERT INTO notes(fleet_id,note_id,latest_revision_id,created_at,updated_at) VALUES($1,$2,$3,$4,$4)
         ON CONFLICT(fleet_id,note_id) DO UPDATE SET latest_revision_id=EXCLUDED.latest_revision_id,updated_at=EXCLUDED.updated_at`,
-        [this.fleetId, revision.noteId, revision.revisionId, now]);
+        [this.fleetId, root, revision.revisionId, now]);
       await db.query(`INSERT INTO notes_revisions(fleet_id,revision_id,note_id,parent_revision_id,content) VALUES($1,$2,$3,$4,$5)`,
-        [this.fleetId, revision.revisionId, revision.noteId, revision.parentRevisionId, revision]);
+        [this.fleetId, revision.revisionId, root, revision.parentRevisionId, revision]);
       for (const asset of assets) await db.query(`INSERT INTO notes_revision_blobs(fleet_id,revision_id,sha256)
         VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, [this.fleetId, revision.revisionId, asset.sha256]);
-      return revision.noteId;
+      if (journalSource) await this.linkSource(db, journalSource, { noteId: root, revisionId: revision.revisionId, viewId: journalSource.viewId });
+      return root;
     });
   }
 
   private async revision(db: PostgresQuery, noteId: string, revisionId: string): Promise<NotesRevision> {
-    const row = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND note_id=$2 AND revision_id=$3',
-      [this.fleetId, noteId, revisionId])).rows[0];
+    const row = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND note_id=ANY($2::text[]) AND revision_id=$3',
+      [this.fleetId, await this.family(db, noteId), revisionId])).rows[0];
     if (!row) throw missing();
     return row.content;
   }
@@ -236,7 +345,7 @@ export class NotesStore {
       if ((value.viewId === null && revision.views.length) || (value.viewId !== null && !view)) throw missing();
       const conversation = view?.conversationRef ?? revision.legacy?.conversationRef ?? null;
       await db.query(`INSERT INTO notes_requests(fleet_id,request_id,note_id,revision_id,view_id,conversation_ref,unassigned,created_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [this.fleetId, value.requestId, value.noteId, value.revisionId, value.viewId, conversation, conversation === null, now]);
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [this.fleetId, value.requestId, await this.root(db, value.noteId), value.revisionId, value.viewId, conversation, conversation === null, now]);
       return value.noteId;
     });
   }
@@ -291,8 +400,9 @@ export class NotesStore {
   }
   close(operationId: string, noteId: string): Promise<NotesReceipt> {
     return this.write('close', operationId, { operationId, noteId }, async (db, now) => {
-      const rows = (await db.query('UPDATE notes SET closed_at=COALESCE(closed_at,$3),updated_at=$3 WHERE fleet_id=$1 AND note_id=$2 RETURNING note_id',
-        [this.fleetId, noteId, now])).rows;
+      const ids = await this.family(db, noteId);
+      const rows = (await db.query(`UPDATE notes SET closed_at=COALESCE((SELECT min(closed_at) FROM notes WHERE fleet_id=$1 AND note_id=ANY($2::text[])),$3),
+        updated_at=$3 WHERE fleet_id=$1 AND note_id=ANY($2::text[]) RETURNING note_id`, [this.fleetId, ids, now])).rows;
       if (!rows.length) throw missing();
       return noteId;
     });
@@ -307,37 +417,48 @@ export class NotesStore {
 
   async list(filter: NotesFilter = {}): Promise<{ notes: NotesSummary[]; requests: NotesRequest[] }> {
     return this.fleet.read(async db => {
-      let notes = (await db.query<NoteRow>('SELECT * FROM notes WHERE fleet_id=$1 ORDER BY created_at,note_id', [this.fleetId])).rows.map(summary);
+      let notes = await this.projected(db, (await db.query<NoteRow>('SELECT * FROM notes WHERE fleet_id=$1 ORDER BY created_at,note_id', [this.fleetId])).rows);
       if (filter.state) notes = notes.filter(note => note.state === filter.state);
+      if (filter.legacyFrameId) {
+        const found = (await db.query<{ note_id: string }>(`SELECT note_id FROM notes_journal_links WHERE fleet_id=$1 AND frame_id=$2
+          UNION SELECT note_id FROM notes_revisions WHERE fleet_id=$1 AND
+            (content #>> '{legacy,record,frame,frameId}'=$2 OR content #>> '{legacy,record,frameId}'=$2)`, [this.fleetId, filter.legacyFrameId])).rows;
+        const ids = new Set(found.map(row => row.note_id));
+        notes = notes.filter(note => ids.has(note.noteId) || note.aliases?.some(alias => ids.has(alias)));
+      }
       let requests = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 ORDER BY created_at,request_id', [this.fleetId])).rows.map(request).filter(value => matches(value, filter));
-      const selected = new Set(notes.map(note => note.noteId));
+      const selected = new Set(notes.flatMap(note => [note.noteId, ...(note.aliases ?? [])]));
       requests = requests.filter(value => selected.has(value.noteId));
       if (filter.status !== undefined || filter.unassigned !== undefined || filter.conversationRef !== undefined || filter.responderId !== undefined) {
         const ids = new Set(requests.map(value => value.noteId));
-        notes = notes.filter(value => ids.has(value.noteId));
+        notes = notes.filter(value => ids.has(value.noteId) || value.aliases?.some(alias => ids.has(alias)));
       }
       return { notes, requests };
     });
   }
   async get(noteId: string, revisionId?: string) {
     return this.fleet.read(async db => {
-      const row = (await db.query<NoteRow>('SELECT * FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, noteId])).rows[0];
+      const root = await this.root(db, noteId);
+      const ids = await this.family(db, root);
+      const row = (await db.query<NoteRow>('SELECT * FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, root])).rows[0];
       if (!row) throw missing();
-      const revisions = revisionId ? [await this.revision(db, noteId, revisionId)] :
-        (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND note_id=$2 ORDER BY revision_id', [this.fleetId, noteId])).rows.map(row => row.content);
-      const requests = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 AND note_id=$2 ORDER BY created_at,request_id', [this.fleetId, noteId])).rows.map(request);
-      const replies = (await db.query<{ reply_id: string; request_id: string; responder_id: string; text: string; created_at: string; revision_id: string; acceptance_id: string | null }>(
-        `SELECT r.*,q.revision_id FROM notes_replies r JOIN notes_requests q USING(fleet_id,request_id)
-          WHERE r.fleet_id=$1 AND q.note_id=$2 ORDER BY r.created_at,r.reply_id`, [this.fleetId, noteId])).rows.map((row): NotesReply =>
-          ({ replyId: row.reply_id, requestId: row.request_id, noteId, revisionId: row.revision_id, responderId: row.responder_id, text: row.text, createdAt: Number(row.created_at), acceptanceId: row.acceptance_id }));
-      const acceptances = (await db.query<{ request_id: string; revision_id: string; acceptance_id: string;
+      const revisions = revisionId ? [await this.revision(db, root, revisionId)] :
+        (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND note_id=ANY($2::text[]) ORDER BY revision_id', [this.fleetId, ids])).rows.map(row => row.content);
+      const requests = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 AND note_id=ANY($2::text[]) ORDER BY created_at,request_id', [this.fleetId, ids])).rows.map(request);
+      const replies = (await db.query<{ reply_id: string; request_id: string; responder_id: string; text: string; created_at: string; revision_id: string; acceptance_id: string | null; note_id: string }>(
+        `SELECT r.*,q.revision_id,q.note_id FROM notes_replies r JOIN notes_requests q USING(fleet_id,request_id)
+          WHERE r.fleet_id=$1 AND q.note_id=ANY($2::text[]) ORDER BY r.created_at,r.reply_id`, [this.fleetId, ids])).rows.map((value): NotesReply =>
+          ({ replyId: value.reply_id, requestId: value.request_id, noteId: value.note_id, revisionId: value.revision_id, responderId: value.responder_id,
+            text: value.text, createdAt: Number(value.created_at), acceptanceId: value.acceptance_id }));
+      const acceptances = (await db.query<{ request_id: string; revision_id: string; acceptance_id: string; note_id: string;
         responder_id: string; accepting_conversation_ref: string | null; accepted_at: string; retired_at: string | null }>(
-        `SELECT a.*,q.revision_id FROM notes_acceptances a JOIN notes_requests q USING(fleet_id,request_id)
-          WHERE a.fleet_id=$1 AND q.note_id=$2 ORDER BY a.accepted_at,a.acceptance_id`, [this.fleetId, noteId])).rows.map((value): NotesAcceptance =>
-        ({ requestId: value.request_id, noteId, revisionId: value.revision_id, acceptanceId: value.acceptance_id || null,
+        `SELECT a.*,q.revision_id,q.note_id FROM notes_acceptances a JOIN notes_requests q USING(fleet_id,request_id)
+          WHERE a.fleet_id=$1 AND q.note_id=ANY($2::text[]) ORDER BY a.accepted_at,a.acceptance_id`, [this.fleetId, ids])).rows.map((value): NotesAcceptance =>
+        ({ requestId: value.request_id, noteId: value.note_id, revisionId: value.revision_id, acceptanceId: value.acceptance_id || null,
           responderId: value.responder_id, acceptingConversationRef: value.accepting_conversation_ref,
           acceptedAt: Number(value.accepted_at), retiredAt: value.retired_at === null ? null : Number(value.retired_at) }));
-      return { note: summary(row), revisions, requests, replies, acceptances };
+      const projected = (await this.projected(db, [row]))[0];
+      return { note: { ...projected, noteId }, revisions, requests, replies, acceptances };
     });
   }
   async asset(asset: NotesAsset): Promise<Buffer> {
@@ -352,8 +473,8 @@ export class NotesStore {
       const head = (await db.query<{ sequence: string; feed_floor: string }>('SELECT sequence,feed_floor FROM notes_heads WHERE fleet_id=$1', [this.fleetId])).rows[0];
       const sequence = head?.sequence ?? '0';
       const reset = (after === '0' && sequence !== '0') || BigInt(after) < BigInt(head?.feed_floor ?? '0') || BigInt(after) > BigInt(sequence);
-      const notes = (await db.query<NoteRow>(`SELECT n.* FROM notes n LEFT JOIN notes_changes c USING(fleet_id,note_id)
-        WHERE n.fleet_id=$1 AND ($3::boolean OR c.sequence>$2::numeric) ORDER BY n.updated_at,n.note_id`, [this.fleetId, after, reset])).rows.map(summary);
+      const notes = await this.projected(db, (await db.query<NoteRow>(`SELECT n.* FROM notes n LEFT JOIN notes_changes c USING(fleet_id,note_id)
+        WHERE n.fleet_id=$1 AND ($3::boolean OR c.sequence>$2::numeric) ORDER BY n.updated_at,n.note_id`, [this.fleetId, after, reset])).rows);
       return { sequence, reset, notes };
     });
   }

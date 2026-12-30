@@ -1,5 +1,5 @@
 import wireSchema from '@surf-ace/protocol/outbound.schema.json' with { type: 'json' };
-import type { NotesAsset, NotesFilter, NotesRevision } from '@surf-ace/protocol/outbound';
+import type { NotesAsset, NotesFilter, NotesJournalSource, NotesRevision } from '@surf-ace/protocol/outbound';
 import { NotesStore, type NotesUpload } from './notes-store.js';
 import type { FleetStore } from './outbound-store.js';
 import type { JournalPeer, JournalTransport } from './outbound-server.js';
@@ -106,7 +106,7 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
             const { transferId: _hop, name: _name, ...asset } = descriptor;
             return { asset, bytes };
           }));
-          receipt = await notes.save(message.revision as NotesRevision, uploads);
+          receipt = await notes.save(message.revision as NotesRevision, uploads, message.journalSource as NotesJournalSource | undefined);
           break;
         }
         case 'notes.send':
