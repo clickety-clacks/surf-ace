@@ -621,7 +621,8 @@ productExercise: try {
       await clickControl("Expand pane");
       await until(() => evaluate("document.querySelectorAll('.divider').length"), (count) => count === 0);
       const hiddenUrl = `${siteUrl}?hidden=1`;
-      const hidden = await call("show", secondLabel, hiddenUrl);
+      const conversationRef = "e2e:portable-drawing-conversation";
+      const hidden = await call("show", secondLabel, hiddenUrl, "--conversation-ref", conversationRef);
       const loaded = await until(() => call("status", hidden.requestId), ({ state }) => ["loaded", "displayed", "failed"].includes(state));
       assert.equal(loaded.state, "loaded");
       await clickControl("Restore pane layout");
@@ -634,14 +635,26 @@ productExercise: try {
       await once(crashed.socket, "close");
       const replacement = await debugTarget(({ id, url }) => id !== crashed.target.id && url === hiddenUrl);
       replacement.socket.close();
-      assert.equal((await screenshot("recovered.png", ["206c9e"], secondLabel)).entryId, loaded.entryId);
+      const capturedBeforeDrawing = await screenshot("recovered.png", ["206c9e"], secondLabel);
+      assert.equal(capturedBeforeDrawing.entryId, loaded.entryId);
 
       await clickControl("Draw or save annotation", secondLabel);
       const stroke = await strokePosition();
+      // Step 1: an agent push must leave the person's frozen drawing usable.
+      await drawStroke(stroke);
+      const frozenCapture = await screenshot("protected-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      const draftBeforePush = await evaluate("[...drawings.values()][0]?.frameId");
+      const pushed = await call("show", secondLabel, `${siteUrl}?replacement=1`);
+      const pushResult = pushed.state === "pending"
+        ? await until(() => call("status", pushed.requestId), ({ state }) => state !== "pending") : pushed;
+      assert.equal(pushResult.state, "failed", "A push cannot replace content while the person draws");
+      assert.equal(pushResult.code, "annotation_mode_active");
+      assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
+      assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush,
+        "Rejected push keeps the same draft, not a replacement canvas");
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
-      await drawStroke(stroke);
       await clickControl("Draw or save annotation", secondLabel);
       const statePath = join(profile, "outbound", "installation.json");
       const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
@@ -682,9 +695,62 @@ productExercise: try {
       assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
+      // Read the portable record through the shipped CLI, not just the local outbox.
+      const portable = records.find(({ record }) => record.kind === "frame_commit").record.frame;
+      function assertPortable(frame, presentationRevision) {
+        assert.equal(frame.formatVersion, 1, "Readers can identify the drawing format");
+        assert.equal(frame.coordinateSpace, "viewport-points");
+        assert.equal(frame.conversationRef, conversationRef, "The drawing identifies the content's conversation");
+        assert.equal(frame.presentationRevision, presentationRevision,
+          "The drawing identifies the captured presentation");
+        const clean = pixelEvidence.decodePng(Buffer.from(frame.image, "base64"));
+        const marked = pixelEvidence.decodePng(Buffer.from(frame.markedPreview, "base64"));
+        assert.deepEqual([marked.width, marked.height], [clean.width, clean.height]);
+        assert.equal(clean.width, Math.round(frame.viewport.width * frame.viewport.scale));
+        assert.equal(clean.height, Math.round(frame.viewport.height * frame.viewport.scale));
+        const point = frame.strokes[0].points[0];
+        assert(point.x > 1 && point.y > 1, "Mouse geometry is logical points, not normalized fractions");
+        const x = Math.round(point.x * frame.viewport.scale);
+        const y = Math.round(point.y * frame.viewport.scale);
+        assert.equal(marked.rgb(x, y), "f2654c", "Declared scale places the orange mark on the preview");
+        assert.notEqual(clean.rgb(x, y), "f2654c", "The clean image has no drawing ink");
+      }
+      assertPortable(portable, frozenCapture.presentationRevision);
       await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
       await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
       console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit. The fleet acknowledged both IDs in order and the public reader observed them.");
+
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      // A second Draw on the same view starts empty; Done emits no empty record.
+      const drawingHistory = state => state.windows.flatMap(window => {
+        const visit = tree => "ref" in tree ? Object.values(tree.savedDrawingFrames ?? {}) : tree.children.flatMap(visit);
+        return visit(window.tree);
+      });
+      const savedBeforeEmpty = drawingHistory(await localState());
+      const recordsBeforeEmpty = journal.filter(({ type }) => type === "annotation.record").length;
+      await clickControl("Draw on pane", secondLabel);
+      await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 0);
+      await clickControl("Done", secondLabel);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+      assert.deepEqual(drawingHistory(await localState()), savedBeforeEmpty,
+        "Empty Done preserves saved drawings and history");
+      await clickControl("Draw on pane", secondLabel);
+      const fresh = await strokePosition();
+      await drawStroke([fresh[0], fresh[1] + 60], true);
+      const freshCapture = await screenshot("fresh-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      await clickControl("Done", secondLabel);
+      const next = await until(() => journal.find(({ record }) => record?.kind === "frame_commit" &&
+        record.frame.frameId !== portable.frameId), Boolean);
+      assert.equal(next.record.frame.strokes.length, 1, "A fresh drawing excludes the previous drawing's ink");
+      assert.notEqual(next.record.frame.strokes[0].strokeId, portable.strokes[0].strokeId);
+      assertPortable(next.record.frame, freshCapture.presentationRevision);
+      assert.equal(journal.filter(({ type }) => type === "annotation.record").length, recordsBeforeEmpty + 2,
+        "Only the new stroke delta and nonempty frame follow empty Done");
+      const retainedFrames = drawingHistory(await localState());
+      assert.deepEqual(retainedFrames.find(frame => frame.frameId === portable.frameId), portable,
+        "A fresh drawing keeps the earlier completed work unchanged");
+      await writeFile(join(out, "portable-drawings.json"), JSON.stringify({ portable, fresh: next.record.frame }, null, 2));
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
       if (primaryControl) {
