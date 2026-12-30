@@ -7,8 +7,8 @@ Depends on: `<spec-root>/clawline/specs/clawline-invariants.md`
 
 On 14 December 2026, after reviewing the outbound demonstration, Mike approved
 building the full product on that design (“Yeah, do it.” via Claude Duet).
-This extends his green-field ruling (i7097) and fleet-wide identity ruling
-(i7100). The [outbound product contract](specs/outbound-display-product.md)
+This extends his green-field ruling and fleet-wide identity ruling. The
+[outbound product contract](specs/outbound-display-product.md)
 is normative and governs the new release. It supersedes the demonstration-only
 boundary and conflicting requirements below for discovery, admission, control,
 identity, naming, durability, annotation transport, compatibility and migration.

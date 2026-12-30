@@ -148,12 +148,3 @@ Verify the asset checksum to identify the installed bytes. Use `--help` and
 command help for a local capability check. To upgrade or roll back, select the versioned
 executable path for the desired verified release; no in-place CLI updater is
 provided.
-
-## Verify release-smoke participants
-
-Before a release smoke starts or uses any server, CLI, or client, check that
-participant against the exact asset name, byte size, SHA-256, product commit,
-and tooling commit in its verified release manifest. Rehash the archive bytes
-and stop before launch or CLI operations on any mismatch. Do not infer a
-participant's version from the host, network, or command output; use its
-versioned manifest and checksum.
