@@ -6836,10 +6836,8 @@ extension SurfAceRuntime {
                 let upload = try await prepareOutboundUpload(request, on: connection)
                 let result: SurfAceFleetFields
                 do {
-                    let replacesContent = ["show", "clear", "history.move", "close"].contains(request.action)
-                    let opening = request.action == "close" && request.arguments["scope"] == .string("window")
-                        ? outboundDrawingStarts.contains(where: { $0.hasPrefix(targetSurface.surfaceId + ":") })
-                        : outboundDrawingStarts.contains(Self.outboundFrameKey(targetSurface.surfaceId, targetPane.paneLineageId))
+                    let replacesContent = ["show", "clear", "history.move"].contains(request.action)
+                    let opening = outboundDrawingStarts.contains(Self.outboundFrameKey(targetSurface.surfaceId, targetPane.paneLineageId))
                     if replacesContent && opening {
                         throw SurfAceFleetError("annotation_mode_active", "Finish annotation (Done) to navigate")
                     }
@@ -6852,8 +6850,8 @@ extension SurfAceRuntime {
                        case .annotationModeActive = operationError {
                         failure = SurfAceFleetError("annotation_mode_active", "Finish annotation (Done) to navigate")
                     }
-                    if ["show", "clear", "history.move", "close"].contains(request.action) {
-                        pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = failure.localizedDescription
+                    if let refusal = failure as? SurfAceFleetError, refusal.code == "annotation_mode_active" {
+                        pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = refusal.localizedDescription
                     }
                     if upload?["kind"] == .string("localFile"), let name = upload?["name"]?.fleetString {
                         try? FileManager.default.removeItem(at: surfAceLocalContentFile(name))
@@ -7429,7 +7427,10 @@ extension SurfAceRuntime {
                       entry.contentId == pane.currentEntry.contentId else { continue }
                 let status = outboundAnnotationStatus(outbound, entryId: entry.historyEntryId)
                 switch status["delivery"]?.fleetString {
-                case "pending": pane.annotationDeliveryStatus = "Saved on device · pending delivery"
+                case "pending":
+                    let reference = outbound.annotationReferences?[entry.historyEntryId]
+                    let deferred = reference.map { outbound.annotationOutbox.deliveryIsDeferred(for: $0.eventId) } ?? false
+                    pane.annotationDeliveryStatus = deferred ? "Saved on device · delivery deferred" : "Saved on device · pending delivery"
                 case "delivered": pane.annotationDeliveryStatus = "Delivered to fleet"
                 case "gap": pane.annotationDeliveryStatus = "Saved on device · delivery gap"
                 default: pane.annotationDeliveryStatus = nil

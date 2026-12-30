@@ -45,10 +45,7 @@ enum SurfAceOutboundCommands {
         }
         let (surface, pane) = try outbound.locate(request.target, in: state.liveSurfaces)
         let args = request.arguments
-        let replacesContent = ["show", "close"].contains(request.action)
-        let locked = request.action == "close" && args["scope"] == .string("window")
-            ? surface.panes.values.contains(where: { $0.annotationMode }) : pane.annotationMode
-        if replacesContent && locked {
+        if request.action == "show" && pane.annotationMode {
             throw SurfAceFleetError("annotation_mode_active", "Finish annotation (Done) to navigate")
         }
         var result: SurfAceFleetFields

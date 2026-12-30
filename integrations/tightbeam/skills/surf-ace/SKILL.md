@@ -112,7 +112,7 @@ revision and optional conversation reference, but remain partial ink, not a
 finished drawing or a request for action. Done with no new strokes emits no
 frame. A second drawing of a view contains only that session's new strokes.
 Content replacement and navigation are refused while drawing; finish Done and repeat the command.
-Save failure leaves the drawing available to retry and shows the failure. If the existing delivery queue is full, Done keeps the drawing open for retry after queued deliveries resume; it does not replace the new completed drawing with a gap.
+Save failure leaves the drawing available to retry and shows the failure. Done exits drawing and saves the completed frame and its delivery intent locally, including offline. If outbound staging is full or has a gap, the existing outbox retains that completed frame as pending delivery with its original ID and sequence. The UI shows saved locally with delivery deferred. It sends in source order after earlier records drain, including after relaunch or final close, and removes the pending payload only after a durable receipt. Earlier and later gap ranges do not swallow the completed frame. A failure to save locally keeps the drawing available for retry and is shown separately.
 
 Older saved and queued records without `formatVersion` remain readable and
 are replayed without relabelling their coordinates: legacy Electron strokes

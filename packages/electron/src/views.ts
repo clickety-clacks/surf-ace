@@ -719,7 +719,8 @@ export class Views {
         if (visible && !draft && this.visible(frame)) this.requestPdfPaint(frame, pane);
         this.observeFrame(frame, pane);
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
-        const delivery = saved && deliveryState(state.annotations, saved.eventId)?.phase;
+        const savedDelivery = saved && deliveryState(state.annotations, saved.eventId);
+        const delivery = savedDelivery?.phase;
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
         const minimized = !!frame.overlays.get(pane.id)?.minimized && !draft && frame.popOut !== ref;
@@ -728,7 +729,7 @@ export class Views {
         const web = entry?.kind === "url";
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
-          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
+          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : savedDelivery?.phase === "saved" && savedDelivery.deferred ? "Saved locally · Delivery deferred" : "Saved locally" : "",
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
           provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
           scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: controlsRoom(frame.overlays.get(pane.id)?.label, rect),

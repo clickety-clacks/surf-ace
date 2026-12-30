@@ -71,6 +71,8 @@ type AnnotationPayload =
   | { kind: "live_delta"; delta: LiveAnnotationDelta };
 
 type PendingPayload = AnnotationPayload & {
+  /** Durable completed delivery intent waiting behind the bounded staging prefix. */
+  deferred?: true;
   sourceEventId: string;
   sourceSequence: string;
   paneRef: string;
@@ -78,6 +80,7 @@ type PendingPayload = AnnotationPayload & {
 };
 
 type PendingGap = {
+  deferred?: true;
   kind: "source_gap";
   sourceEventId: string;
   lostFromSequence: string;
@@ -115,9 +118,6 @@ export function stageDone(
   if (completed.formatVersion !== 1) return stage(state, { kind: "frame_commit", frame: completed }, source);
   const candidate = structuredClone(state);
   const eventId = stage(candidate, { kind: "frame_commit", frame: completed }, source);
-  if (!candidate.windows.some(window => window.pending.some(item => item.kind === "frame_commit" && item.sourceEventId === eventId))) {
-    throw new Error("Drawing delivery queue is full; work retained. Retry Done after queued deliveries resume");
-  }
   state.windows = candidate.windows;
   return eventId;
 }
@@ -148,11 +148,23 @@ function stage(state: AnnotationOutboxState, payload: AnnotationPayload, source:
   const pending: PendingPayload = {
     ...structuredClone(payload), sourceEventId, sourceSequence, paneRef: source.paneRef, paneAssignment,
   };
-  if (!window.trailingGap && !window.pending.some(item => item.kind === "source_gap") &&
+  const completed = payload.kind === "frame_commit" && payload.frame.formatVersion === 1;
+  if (completed && !fitsRecord(pending, window)) throw new Error("Drawing exceeds the transfer record size; work retained for retry");
+  if (!window.trailingGap && !window.pending.some(item => item.kind === "source_gap" || item.deferred) &&
       window.pending.length < PUBLISHER_RECORDS - 1 && fitsRecord(pending, window)) {
     window.pending.push(pending);
     if (reservedPublisherBytes(window) <= PUBLISHER_BYTES) return sourceEventId;
     window.pending.pop();
+  }
+  if (completed) {
+    // A gap before this frame must end before its reserved sequence. Later losses
+    // get a separate range. Never fold completed work into a source gap.
+    if (window.trailingGap) {
+      window.pending.push({ ...window.trailingGap, deferred: true });
+      window.trailingGap = undefined;
+    }
+    window.pending.push({ ...pending, deferred: true });
+    return sourceEventId;
   }
   window.trailingGap ??= {
     kind: "source_gap", sourceEventId, sourceSequence, lostFromSequence: sourceSequence, reason: "source_retention_overflow",
@@ -324,7 +336,7 @@ export function hasSealableGap(state: AnnotationOutboxState, fleetId: string): b
 export function sealGaps(state: AnnotationOutboxState, fleetId: string): void {
   for (const window of state.windows) {
     if (!canSeal(window, fleetId)) continue;
-    window.pending.push(window.trailingGap!);
+    window.pending.push({ ...window.trailingGap!, ...(window.pending.some(item => item.deferred) ? { deferred: true as const } : {}) });
     window.trailingGap = undefined;
   }
 }
@@ -342,6 +354,8 @@ export function nextPending(state: AnnotationOutboxState, fleetId: string) {
       }, bytes: undefined };
     }
     if (next && next.paneAssignment !== undefined) {
+      // Reaching the head returns staging space: all predecessors were durably
+      // acknowledged, and this prepared record fits inside the existing limits.
       return payloadRecord(window, next, randomUUID());
     }
   }
@@ -383,6 +397,6 @@ export function deliveryState(state: AnnotationOutboxState, sourceEventId: strin
       const gap = pending?.kind === "source_gap" ? pending : window.trailingGap!;
       return { phase: "unavailable" as const, reason: gap.reason, errorCode: gap.errorCode };
     }
-    if (pending) return { phase: "saved" as const };
+    if (pending) return { phase: "saved" as const, deferred: pending.deferred === true };
   }
 }

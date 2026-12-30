@@ -201,6 +201,7 @@ struct AnnotationOutboxState: Codable, Sendable {
         var frame: CompletedAnnotationFrame?
         var delta: OutboundAnnotationLiveDelta?
         var gap: Gap?
+        var deferred: Bool?
     }
 
     private struct Receipt: Codable, Sendable {
@@ -263,12 +264,6 @@ struct AnnotationOutboxState: Codable, Sendable {
         if frame.formatVersion != 1 { return try stage(frame: frame, delta: nil, source: source) }
         var candidate = self
         let eventId = try candidate.stage(frame: frame, delta: nil, source: source)
-        guard candidate.windows.contains(where: { window in
-            window.pending.contains(where: { $0.sourceEventId == eventId && $0.frame != nil })
-        }) else {
-            throw NSError(domain: "Drawing", code: 3, userInfo: [NSLocalizedDescriptionKey:
-                "Drawing delivery queue is full; work retained. Retry Done after queued deliveries resume"])
-        }
         self = candidate
         return eventId
     }
@@ -301,12 +296,28 @@ struct AnnotationOutboxState: Codable, Sendable {
         let sourceSequence = String(sequence)
         let pending = Pending(sourceEventId: sourceEventId, sequence: sourceSequence, paneRef: source.paneRef,
                               paneAttribution: source.paneAssignment.map(Attribution.assigned), frame: frame, delta: delta)
-        if windows[index].trailingGap == nil && !windows[index].pending.contains(where: { $0.gap != nil }),
+        let completed = frame?.formatVersion == 1
+        if completed, try Self.fitsRecord(pending, window: windows[index]) == false {
+            throw NSError(domain: "Drawing", code: 3, userInfo: [NSLocalizedDescriptionKey:
+                "Drawing exceeds the transfer record size; work retained for retry"])
+        }
+        if windows[index].trailingGap == nil && !windows[index].pending.contains(where: { $0.gap != nil || $0.deferred == true }),
            windows[index].pending.count < Self.publisherRecords - 1,
            try Self.fitsRecord(pending, window: windows[index]) {
             windows[index].pending.append(pending)
             if try Self.reservedPublisherBytes(windows[index]) <= Self.publisherBytes { return sourceEventId }
             windows[index].pending.removeLast()
+        }
+        if completed {
+            if let gap = windows[index].trailingGap {
+                windows[index].pending.append(Pending(sourceEventId: gap.sourceEventId, sequence: gap.through,
+                                                      gap: gap, deferred: true))
+                windows[index].trailingGap = nil
+            }
+            var retained = pending
+            retained.deferred = true
+            windows[index].pending.append(retained)
+            return sourceEventId
         }
         if windows[index].trailingGap == nil {
             windows[index].trailingGap = Gap(sourceEventId: sourceEventId, from: sourceSequence, through: sourceSequence,
@@ -439,7 +450,9 @@ struct AnnotationOutboxState: Codable, Sendable {
     mutating func sealGaps(fleetId: String) {
         for index in windows.indices where Self.canSeal(windows[index], fleetId: fleetId) {
             let gap = windows[index].trailingGap!
-            windows[index].pending.append(Pending(sourceEventId: gap.sourceEventId, sequence: gap.through, gap: gap))
+            let deferred = windows[index].pending.contains(where: { $0.deferred == true })
+            windows[index].pending.append(Pending(sourceEventId: gap.sourceEventId, sequence: gap.through,
+                                                  gap: gap, deferred: deferred ? true : nil))
             windows[index].trailingGap = nil
         }
     }
@@ -485,6 +498,12 @@ struct AnnotationOutboxState: Codable, Sendable {
         windows[index].receipts.append(Receipt(sourceEventId: sourceEventId, cursor: cursor, gap: done.gap))
         if windows[index].receipts.count > Self.receiptHistory { windows[index].receipts.removeFirst() }
         removeDrainedWindows()
+    }
+
+    func deliveryIsDeferred(for sourceEventId: String) -> Bool {
+        windows.contains { window in
+            window.pending.contains { $0.sourceEventId == sourceEventId && $0.deferred == true }
+        }
     }
 
     func deliveryState(for sourceEventId: String) -> DeliveryState? {

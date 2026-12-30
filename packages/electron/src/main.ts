@@ -778,15 +778,14 @@ async function command(message: Command, media: MediaLane) {
 
 const contentReplacementActions = new Set(["show", "clear", "history.move", "native.launch", "target.apply"]);
 
-function drawingBlocksCommand(message: Command, pane: Pane, window: LocalWindow): boolean {
-  const affected = message.action === "close" && message.args.scope === "window" ? panes(window.tree) : [pane];
-  return (contentReplacementActions.has(message.action) || message.action === "close") && affected.some(item => views.drawing(item.ref));
+function drawingBlocksCommand(message: Command, pane: Pane): boolean {
+  return contentReplacementActions.has(message.action) && views.drawing(pane.ref);
 }
 
 async function executeCommand(message: Command, key: string, signature: string, staged?: string) {
   let detachFailure: EditError | undefined;
   const selected = resolve(store.state, message.target);
-  if (selected && drawingBlocksCommand(message, selected.pane, selected.window)) {
+  if (selected && drawingBlocksCommand(message, selected.pane)) {
     return store.order(() => commitCommand(message, key, signature, staged));
   }
   if (appliance.bridge) {
@@ -1483,7 +1482,7 @@ async function commitCommand(message: Command, key: string, signature: string, s
     receipt.paneRef = pane.ref;
     try {
       if (detachFailure) throw detachFailure;
-      if (drawingBlocksCommand(message, pane, window)) {
+      if (drawingBlocksCommand(message, pane)) {
         views.paneNotice(pane.ref, "Finish annotation (Done) to navigate");
         throw new EditError("annotation_mode_active", "Finish annotation (Done) to navigate");
       }
