@@ -74,7 +74,19 @@ export async function exerciseNotes({ service, display, agent, expect, db, resta
   // A later save cannot replace the view of the revision that was sent.
   const edited = { ...revision, revisionId: randomUUID(), parentRevisionId: revision.revisionId,
     savedAt: Date.now(), text: 'Later edit, not the sent text' };
-  await write(reconnected.peer, 'notes.save', { revision: edited });
+  // A new revision for an existing note must name its saved parent. Rejection
+  // leaves the original intact; the identical operation can then use its parent.
+  assert.equal(expect(await reconnected.peer.ask('notes.save', {
+    revision: { ...edited, parentRevisionId: null },
+  }), 'error').code, 'notes_parent_required');
+  assert.deepEqual((await get()).revisions, [revision]);
+  const editReceipt = await write(reconnected.peer, 'notes.save', { revision: edited });
+  const editRetry = await write(reconnected.peer, 'notes.save', { revision: edited });
+  assert.equal(editRetry.duplicate, true);
+  for (const key of ['operation', 'entityId', 'committedAt', 'sequence']) {
+    assert.deepEqual(editRetry[key], editReceipt[key]);
+  }
+  assert.equal((await get()).revisions.filter(r => r.revisionId === edited.revisionId).length, 1);
   const exact = await call(reader, 'notes.get', {
     noteId: revision.noteId, revisionId: revision.revisionId,
   }, 'notes.got');
