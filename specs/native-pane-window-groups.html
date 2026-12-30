@@ -38,7 +38,7 @@
   <section>
     <h1>Surf Ace Native Pane Window Groups Requirements</h1>
     <p><span class="pill">Amended 2026-09-01</span></p>
-    <p>Authority: T368 decision <code>dr_eddcae41-3f78-4d3a-aa19-7be09abe6d47</code>, plus Mike's 2026-09-01 clarification that focus-gated hiding is not surface disappearance.</p>
+    <p>Authority: the native pane window group decision, plus Mike's 2026-09-01 clarification that focus-gated hiding is not surface disappearance.</p>
     <p>A launched native GUI app may create dialogs, palettes, popups, and tool windows. Surf Ace keeps those accessory windows in the app's pane-owned window group, but it does not confine them to the pane rectangle.</p>
     <p>Focus-gated visibility is the containment mechanism. Exactly one pane has keyboard focus. Surf Ace identifies that pane visually. Only the accessory windows of the focused pane are visible.</p>
   </section>
@@ -74,7 +74,7 @@
         <tr><td>Owning pane loses focus</td><td>Hide every accessory window in that pane group. Preserve each surface, group identity, position, size, z-order, focus history, application state, and restoration state.</td><td>Do not close, destroy, cancel, or treat the hidden surface as missing.</td></tr>
         <tr><td>Owning pane regains focus</td><td>Restore every still-existing accessory at its prior position, size, z-order, and application state. Reapply group-local focus according to the preserved state.</td><td>Do not relaunch or reconstruct the windows as new surfaces.</td></tr>
         <tr><td>App destroys an accessory while it is hidden</td><td>Record the genuine lifecycle change and remove that member from restoration state.</td><td>Do not synthesize a replacement or claim that refocus restored it. Do not invoke interaction cancellation unless an active interaction actually existed.</td></tr>
-        <tr><td>Native content genuinely disappears during an active interaction</td><td>Apply <code>dr_595d4764-a089-4345-8167-6b3df807f5f2</code>: cancel the interaction, record a durable diagnostic, and return subsequent focus and input to Surf Ace.</td><td>Do not redirect the interaction to another pane or app.</td></tr>
+        <tr><td>Native content genuinely disappears during an active interaction</td><td>Cancel the interaction, record a durable diagnostic, and return subsequent focus and input to Surf Ace.</td><td>Do not redirect the interaction to another pane or app.</td></tr>
       </tbody>
     </table>
     <p>The disappearance fallback never runs solely because focus-gated policy hid a still-existing window.</p>

@@ -1,6 +1,6 @@
 # Isolated native host-zoom comparison
 
-`SurfAceHostZoomViewportTests` records actual WKWebView snapshots and native/DOM geometry. The minimal fixed/percentage iframe test needs no external assets. The frozen taskboard test requires the three hash-bound inputs identified by delivery artifact `art_f847d763`; absence explicitly skips that fixture and cannot count as its verification.
+`SurfAceHostZoomViewportTests` records actual WKWebView snapshots and native/DOM geometry. The minimal fixed/percentage iframe test needs no external assets. The frozen taskboard test requires three hash-bound frozen input files; absence explicitly skips that fixture and cannot count as its verification.
 
 Before running that test in a granted exclusive simulator window, build the exact clean revision, install its test host only on the explicitly owned disposable simulator, and stage the frozen files in that app's **data** container (not the signed application bundle):
 

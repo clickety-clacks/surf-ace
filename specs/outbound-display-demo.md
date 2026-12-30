@@ -1,8 +1,8 @@
 # Outbound display demonstration
 
-Mike approved building the demonstration in i7100 on 14 December 2026.
+Mike approved building the demonstration on 14 December 2026.
 His fleet-wide requirement applies to both permanent window and pane IDs
-and to the short names people use. The green-field decision in i7097
+and to the short names people use. The green-field decision
 removes any need for migration or old protocol support.
 
 Implementation stays isolated under `demo/` on `demo/outbound` for test use
