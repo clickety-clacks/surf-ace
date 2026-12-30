@@ -29,7 +29,8 @@ export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, s
   })).digest("hex");
   const previous = outbox.records.findLast(record => record.sourceKey === sourceKey ||
     record.revision.views.some(view => view.origin.frameId === frame.frameId));
-  let note = previous?.fingerprint === fingerprint ? previous : undefined;
+  let note = outbox.records.find(record => record.fingerprint === fingerprint &&
+    (record.sourceKey === sourceKey || record.revision.views.some(view => view.origin.frameId === frame.frameId)));
   if (!note) {
     if (!frame.markedPreview) throw new Error("The saved drawing needs its marked preview before Notes migration");
     const assets: Record<string, string> = {};

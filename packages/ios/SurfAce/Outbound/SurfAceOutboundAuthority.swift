@@ -709,7 +709,8 @@ extension SurfAceOutboundState {
             note.sourceKey == key || note.revision["views"]?.fleetArray?.first?.fleetObject?["origin"]?.fleetObject?["frameId"]?.fleetString == frame.frameId
         }
         let previous = previousIndex.map { notes[$0] }
-        if let index = previousIndex, notes[index].fingerprint == fingerprint {
+        if let index = notes.firstIndex(where: { $0.fingerprint == fingerprint &&
+            ($0.sourceKey == key || $0.revision["views"]?.fleetArray?.first?.fleetObject?["origin"]?.fleetObject?["frameId"]?.fleetString == frame.frameId) }) {
             if send { notes[index].requestId = notes[index].requestId ?? UUID().uuidString.lowercased() }
             localNotes = notes
             return
