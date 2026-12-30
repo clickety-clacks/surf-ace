@@ -130,6 +130,10 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                     operation = kind.split(".")[1]
                     entity = m.get("replyId", m.get("acceptanceId", m["requestId"]))
                     identity = (operation, entity)
+                    if (operation == "accept" and identity not in receipts
+                            and request["status"] == "accepted"):
+                        await reply("error", code="notes_conflict", message="Request already owned")
+                        continue
                     if (operation == "reply" and identity not in receipts
                             and m.get("acceptanceId") != request.get("acceptanceId")):
                         await reply("error", code="notes_not_accepted", message="Stale accepting claim")
@@ -227,35 +231,56 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         await call("retry", accepted["operationId"])
         assert {k: v for k, v in writes[-1].items() if k != "id"} == {
             k: v for k, v in accept_message.items() if k != "id"}
+        # Model the service releasing the unanswered claim after exact-owner retirement.
+        # The same request and captured sent revision survive; only ownership is cleared.
+        captured = copy.deepcopy(revision)
+        request.update(status="pending", unassigned=True)
+        for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
+            request.pop(field, None)
+        assert request["requestId"] == "request" and request["revisionId"] == "sent"
+        assert revision == captured and replies == []
         await call("accept", "request", "--responder-id", "example-responder",
-                         "--accepting-conversation-ref", "agent:accepting-example")
+                   "--accepting-conversation-ref", "agent:accepting-example")
         assert writes[-1]["acceptanceId"] != claim
         claim = writes[-1]["acceptanceId"]
         assert request["status"] == "accepted" and replies == []
-        lost = await call("reply", "request", "original answer", "--responder-id", "example-responder", code=1)
-        assert lost["state"] == "unknown"
-        pending = await call("pending")
-        assert any(o["operationId"] == lost["operationId"] for o in pending["operations"])
-        # A replacement current claim cannot rewrite the saved uncertain reply.
-        request["acceptanceId"] = "replacement-after-lost-reply"
-        await call("retry", lost["operationId"])
-        request["acceptanceId"] = claim
-        reply_writes = [m for m in writes if m["type"] == "notes.reply"]
-        assert len(reply_writes) == 2 and len(replies) == 1
-        assert all(m["acceptanceId"] == claim for m in reply_writes)
-        assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
-        assert (await call("get", "note"))["note"]["state"] == "open"
-
         # Another state root may accept with the same responder UUID after retirement.
         # A new default reply must use this root's own saved claim, never adopt theirs.
-        request.update(status="accepted", acceptanceId="another-roots-claim")
+        request.update(status="pending", unassigned=True)
+        for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
+            request.pop(field, None)
+        request.update(status="accepted", acceptanceId="another-roots-claim",
+                       responderId="example-responder",
+                       acceptingConversationRef="agent:other-accepting-example")
         replies_before = copy.deepcopy(replies)
         stale = await call("reply", "request", "old owner must not answer",
                            "--responder-id", "example-responder", code=1)
         assert stale["code"] == "notes_not_accepted"
         assert writes[-1]["acceptanceId"] == claim
         assert replies == replies_before and request["status"] == "accepted"
-        request.update(status="answered", acceptanceId=claim)
+        # Release that unanswered foreign claim, then let this root accept again.
+        request.update(status="pending", unassigned=True)
+        for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
+            request.pop(field, None)
+        await call("accept", "request", "--responder-id", "example-responder",
+                   "--accepting-conversation-ref", "agent:accepting-example")
+        assert writes[-1]["acceptanceId"] != claim
+        claim = writes[-1]["acceptanceId"]
+
+        lost = await call("reply", "request", "original answer", "--responder-id", "example-responder", code=1)
+        assert lost["state"] == "unknown"
+        pending = await call("pending")
+        assert any(o["operationId"] == lost["operationId"] for o in pending["operations"])
+        # Retry uses the saved claim without consulting a newer list response.
+        prior_reads = len(reads)
+        await call("retry", lost["operationId"])
+        assert len(reads) == prior_reads
+        reply_writes = [m for m in writes if m["type"] == "notes.reply"
+                        and m["text"] == "original answer"]
+        assert len(reply_writes) == 2 and len(replies) == 1
+        assert all(m["acceptanceId"] == claim for m in reply_writes)
+        assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
+        assert (await call("get", "note"))["note"]["state"] == "open"
 
         # A permanent reply-ID collision is final, but never rewrites saved text.
         def saved_operation(operation_id):
