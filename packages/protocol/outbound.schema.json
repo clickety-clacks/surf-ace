@@ -4217,6 +4217,9 @@
         },
         "record": {
           "$ref": "#/$defs/ProducerRecord"
+        },
+        "notesRevision": {
+          "$ref": "#/$defs/NotesRevisionLink"
         }
       },
       "required": [
@@ -5461,6 +5464,17 @@
               "type": "null"
             }
           ]
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "canonicalNoteId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -5660,6 +5674,10 @@
         "responderId": {
           "type": "string",
           "minLength": 1
+        },
+        "legacyFrameId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [],
@@ -5719,6 +5737,9 @@
           "items": {
             "$ref": "#/$defs/Blob"
           }
+        },
+        "journalSource": {
+          "$ref": "#/$defs/NotesJournalSource"
         }
       },
       "required": [
@@ -6261,10 +6282,26 @@
           "type": "object"
         },
         "installationId": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sourceId": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "windowId": {
           "oneOf": [
@@ -6287,7 +6324,14 @@
           ]
         },
         "committedAt": {
-          "type": "integer"
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "cleanImage": {
           "$ref": "#/$defs/NotesAsset"
@@ -6298,11 +6342,8 @@
       },
       "required": [
         "record",
-        "installationId",
-        "sourceId",
         "windowId",
         "paneId",
-        "committedAt",
         "cleanImage"
       ],
       "additionalProperties": false
@@ -6421,6 +6462,71 @@
         "responderId",
         "acceptingConversationRef",
         "retired"
+      ],
+      "additionalProperties": false
+    },
+    "NotesJournalSource": {
+      "type": "object",
+      "properties": {
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceEpoch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceEventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "installationId",
+        "sourceEpoch",
+        "sourceEventId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesRevisionLink": {
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "noteId",
+        "revisionId",
+        "viewId"
       ],
       "additionalProperties": false
     }

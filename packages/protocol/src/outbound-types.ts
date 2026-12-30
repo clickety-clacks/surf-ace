@@ -899,6 +899,7 @@ export type AnnotationAppend = {
   type: "annotation.append";
   id: string;
   record: ProducerRecord;
+  notesRevision?: NotesRevisionLink;
 };
 
 export type AnnotationAppended = {
@@ -1182,6 +1183,8 @@ export type NotesSummary = {
   createdAt: number;
   updatedAt: number;
   closedAt: number | null;
+  aliases?: Array<string>;
+  canonicalNoteId?: string;
 };
 
 export type NotesRequest = {
@@ -1216,6 +1219,7 @@ export type NotesFilter = {
   unassigned?: boolean;
   conversationRef?: string;
   responderId?: string;
+  legacyFrameId?: string;
 };
 
 export type NotesReceipt = {
@@ -1233,6 +1237,7 @@ export type NotesSave = {
   id: string;
   revision: NotesRevision;
   uploads?: Array<Blob>;
+  journalSource?: NotesJournalSource;
 };
 
 export type NotesSend = {
@@ -1369,11 +1374,11 @@ export type NotesChanged = {
 
 export type NotesLegacy = {
   record: Record<string, unknown>;
-  installationId: string;
-  sourceId: string;
+  installationId?: string | null;
+  sourceId?: string | null;
   windowId: string | null;
   paneId: string | null;
-  committedAt: number;
+  committedAt?: number | null;
   cleanImage: NotesAsset;
   conversationRef?: string;
 };
@@ -1399,6 +1404,19 @@ export type NotesRequeue = {
   responderId: string;
   acceptingConversationRef: string;
   retired: true;
+};
+
+export type NotesJournalSource = {
+  installationId: string;
+  sourceEpoch: string;
+  sourceEventId: string;
+  viewId: string | null;
+};
+
+export type NotesRevisionLink = {
+  noteId: string;
+  revisionId: string;
+  viewId: string | null;
 };
 
 export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged | NotesRequeue;

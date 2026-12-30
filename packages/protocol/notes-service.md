@@ -203,3 +203,52 @@ Lifecycle observation belongs to the optional bridge: observe the accepting
 conversation even when the Notes feed is quiet, distinguish lookup failure from
 confirmed retirement, and call requeue only for the latter. Retiring a captured
 route alone still uses notes.unassign and does not revoke another acceptor.
+
+## Explicit journal association and migration aliases
+
+New dual-delivered captures save the Notes revision first, using optional
+`notes.save.journalSource {installationId,sourceEpoch,sourceEventId,viewId}`.
+The immutable revision still contains the display-minted permanent UUIDs. The
+source tuple is the original completed frame event, and viewId identifies that
+revision's captured view (null only for an original legacy representation).
+The save and source binding commit atomically. Reuse the exact save payload on
+retry, including its optional association; do not retrofit fields onto an
+already queued original save operation.
+
+The subsequent `annotation.append` may carry optional
+`notesRevision {noteId,revisionId,viewId}` alongside `record`. This explicit link
+is outside the original canonical record and source sequence. The service
+requires the revision already to be durable, verifies the original capture,
+and remembers one revision link per original source event. The journal retains
+its canonical fields, dedupe and receipt identity. A retry may omit the new
+link and still receives the remembered note/revision IDs. The service imports
+an independent legacy note only when no explicit binding exists.
+
+If an older peer has already receipted the journal event, retain the original
+source event and local captured bytes until the Notes association is durable.
+After upgrade, save the UUID revision and replay that same original journal
+event with its link. An original Notes save queued without journalSource must
+first be retried unchanged; its linked journal retry then establishes the
+association. An already-backfilled legacy ID remains a readable alias, with
+its original immutable revisions, sent request identities and replies intact.
+It is not a second item in list/feed projections. `NotesSummary.canonicalNoteId`
+and `aliases` expose this equivalence; get accepts every retained ID, keeps the
+requested noteId in the summary, and returns the family's original revisions
+and histories without rewriting their IDs. A link never substitutes current
+pane pixels or context for original saved data.
+
+`notes.list {filter:{legacyFrameId}}` supports saved-local reconciliation when
+an old frame's original service/source-event metadata is unavailable. It finds
+candidates by original frame identity; retrieve and compare their original
+capture/context before importing. An ID or URL alone does not prove pixel
+identity. Unknown `NotesLegacy.installationId`, `sourceId` and `committedAt` may
+be omitted or null. Never invent a service identity, receipt time or geometry.
+Keep raw original bytes and fields, and retain an ambiguous or failed local
+record for retry instead of silently discarding or merging it.
+
+Links and alias identity metadata survive history expiry so old delivery retries
+cannot create another legacy copy. Closing a linked note closes its retained
+aliases together under the existing first-closure retention; no open note is
+automatically deleted. Alias projection changes produce a feed reset when
+needed. Existing journal reader/retention policy remains unchanged until the
+separate preservation transition is established.
