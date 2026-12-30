@@ -9,6 +9,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { Client } from 'pg';
 import WebSocket from 'ws';
+import { legacyNoteId } from '@surf-ace/protocol/outbound';
+import { exerciseNotes } from './exercise-notes.mjs';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const WITNESS_DATABASE_URL = process.env.WITNESS_DATABASE_URL;
@@ -396,7 +398,7 @@ const build = {
 };
 const capabilities = {
   actions: ['show', 'open', 'split', 'close', 'inspect', 'capture'],
-  contentKinds: ['url', 'pdf'], annotations: ['append', 'consume'], binaryParts: true,
+  contentKinds: ['url', 'pdf'], notes: ['store-v1'], annotations: ['append', 'consume'], binaryParts: true,
 };
 const db = new Client({ connectionString: DATABASE_URL, application_name: 'demo-exercise' });
 try {
@@ -1175,6 +1177,15 @@ try {
 
   verifyTrace(first.fleetId);
   verifyTrace(other.fleetId);
+  // specs/notes.md: durable Notes alongside the unchanged journal journey.
+  await exerciseNotes({ service: fifth, display, agent, expect, db,
+    legacy: { noteId: legacyNoteId(drawing.welcome.installationId, frame.sourceEpoch, frame.sourceEventId), frame, png },
+    restart: async () => {
+      fifth.child.kill('SIGTERM');
+      await fifth.exited;
+      return await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
+    },
+  });
   console.log('Surf Ace service exercise passed');
 } finally {
   for (const peer of peers) peer.socket.terminate();
