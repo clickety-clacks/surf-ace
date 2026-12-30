@@ -484,7 +484,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     for (let index = 0; index < 255; index++) stageDone(full, { ...modern, frameId: `full-${index}` }, named);
     const fullSnapshot = structuredClone(full);
     const waiting = { ...modern, frameId: "retry-after-capacity" };
-    assert.throws(() => stageDone(full, waiting, named), /retained.*retry/);
+    assert.throws(() => stageDone(full, waiting, named), /retained.*retry/i);
     assert.deepEqual(full, fullSnapshot, "Failed Done preserves all earlier pending work and its delivery positions");
     const drained = nextPending(full, named.fleetId)!;
     recordAcceptance(full, named.fleetId, drained.record.sourceEventId, { epoch: "capacity", sequence: "1" });

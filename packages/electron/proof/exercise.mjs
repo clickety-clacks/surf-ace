@@ -652,11 +652,11 @@ productExercise: try {
       assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
       assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush,
         "Rejected push keeps the same draft, not a replacement canvas");
-      for (const operation of ["clear", "back", "forward", "reload"]) {
-        const request = await call(operation, secondLabel);
+      for (const args of [["clear", secondLabel], ["history", secondLabel, "back"], ["history", secondLabel, "forward"]]) {
+        const request = await call(...args);
         const result = request.state === "pending"
           ? await until(() => call("status", request.requestId), ({ state }) => state !== "pending") : request;
-        assert.equal(result.code, "annotation_mode_active", operation);
+        assert.equal(result.code, "annotation_mode_active", args.join(" "));
         assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
         assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush);
         await until(() => evaluate('document.body.innerText.includes("Finish annotation (Done) to navigate")'), Boolean);

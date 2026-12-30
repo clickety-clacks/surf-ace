@@ -71,7 +71,7 @@ routine journey receipts, following the [product qualification contract](../../s
 The desktop journey's portable drawing section covers Step 1 of the approved
 Notes redesign through pointer input, `show`, `capture`, and CLI annotation watch:
 point geometry and image scale, marked versus clean pixels, captured presentation
-and conversation, show/clear/history/reload refusal with visible feedback while drawing,
+and conversation, show/clear/history refusal with visible feedback while drawing,
 independent subsequent drawings, empty
 Done, and preservation of earlier frames. It extends the existing offline Done,
 relaunch/retry and rejected-delivery capture journey. `portable-drawings.json`

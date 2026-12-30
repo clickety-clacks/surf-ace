@@ -1300,8 +1300,7 @@ final class SurfAceRenderAndAnnotationDiagnosticsTests: XCTestCase {
         let append = try XCTUnwrap(queued.nextPending(fleetId: fleet.fleetId))
         let frame = try XCTUnwrap(append.record.frame)
         let origin = append.record.source
-        var original = try draft.completed()
-        try original.prepareImages()
+        let original = try draft.completed()
         XCTAssertEqual(append.record.kind, "frame_commit")
         XCTAssertEqual(append.record.sourceEventId, receipt.eventId)
         XCTAssertEqual(append.record.entryId, entryId)
