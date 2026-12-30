@@ -5475,6 +5475,10 @@
         "canonicalNoteId": {
           "type": "string",
           "minLength": 1
+        },
+        "summaryMemberId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -6076,6 +6080,15 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/NotesJournalMaterial"
+          }
+        },
+        "family": {
+          "$ref": "#/$defs/NotesSummary"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesSummary"
           }
         }
       },
