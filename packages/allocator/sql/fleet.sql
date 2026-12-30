@@ -165,6 +165,11 @@ CREATE TABLE IF NOT EXISTS notes_journal_links (
   PRIMARY KEY (fleet_id, installation_id, source_epoch, source_event_id),
   UNIQUE (fleet_id, legacy_note_id)
 );
+-- Keep the immutable source binding separate from the coalesced feed family.
+ALTER TABLE notes_journal_links ADD COLUMN IF NOT EXISTS canonical_note_id text;
+UPDATE notes_journal_links SET canonical_note_id=note_id WHERE canonical_note_id IS NULL;
+ALTER TABLE notes_journal_links ALTER COLUMN canonical_note_id SET NOT NULL;
+CREATE INDEX IF NOT EXISTS notes_journal_family ON notes_journal_links(fleet_id,canonical_note_id);
 CREATE INDEX IF NOT EXISTS notes_journal_note ON notes_journal_links(fleet_id,note_id);
 CREATE INDEX IF NOT EXISTS notes_journal_frame ON notes_journal_links(fleet_id,frame_id);
 CREATE INDEX IF NOT EXISTS notes_legacy_frame ON notes_revisions
@@ -189,8 +194,8 @@ CREATE TABLE IF NOT EXISTS notes_journal_material (
   PRIMARY KEY(fleet_id,installation_id,source_epoch,source_event_id),
   FOREIGN KEY(fleet_id,note_id) REFERENCES notes ON DELETE CASCADE
 );
--- Retain first-closure identity metadata when history expires. Alias recovery
--- must not reset a closed note's retention clock or reopen an expired identity.
+-- Retain each original identity's closure metadata after family history expires.
+-- It prevents resurrecting that same identity, never closes another member.
 ALTER TABLE notes_receipts ADD COLUMN IF NOT EXISTS archived_note_id text;
 ALTER TABLE notes_receipts ADD COLUMN IF NOT EXISTS archived_closed_at bigint;
 CREATE INDEX IF NOT EXISTS notes_archived_identity ON notes_receipts(fleet_id,archived_note_id)

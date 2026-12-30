@@ -1185,6 +1185,7 @@ export type NotesSummary = {
   closedAt: number | null;
   aliases?: Array<string>;
   canonicalNoteId?: string;
+  summaryMemberId?: string;
 };
 
 export type NotesRequest = {
@@ -1319,6 +1320,8 @@ export type NotesGot = {
   replies: Array<NotesReply>;
   acceptances?: Array<NotesAcceptance>;
   journalRecords?: Array<NotesJournalMaterial>;
+  family?: NotesSummary;
+  members?: Array<NotesSummary>;
 };
 
 export type NotesAssetGet = {

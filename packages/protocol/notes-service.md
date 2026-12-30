@@ -50,7 +50,7 @@ Other writes:
 | `notes.send {requestId,noteId,revisionId,viewId}` | Creates a request tied to that exact saved revision and captured view; `viewId: null` is for a revision with no captured view. Identity: requestId. |
 | `notes.accept {requestId,responderId}` | Records one responder. Same responder retries return the same receipt; a different responder receives a conflict. |
 | `notes.reply {replyId,requestId,responderId,text}` | Adds an immutable reply, attributed to the request's exact revision and accepted responder. Identity: replyId. The request becomes answered; the note stays open. |
-| `notes.close {operationId,noteId}` | Explicitly closes a note; retention starts at the first closure. Identity: operationId. |
+| `notes.close {operationId,noteId}` | Explicitly closes the addressed member; linked-family retention starts after the last member closes. Identity: operationId. |
 | `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
 
 Every write returns `notes.committed {receipt}`. The receipt identifies the
@@ -233,8 +233,11 @@ association. An already-backfilled legacy ID remains a readable alias, with
 its original immutable revisions, sent request identities and replies intact.
 It is not a second item in list/feed projections. `NotesSummary.canonicalNoteId`
 and `aliases` expose this equivalence; get accepts every retained ID, keeps the
-requested noteId in the summary, and returns the family's original revisions
-and histories without rewriting their IDs. A link never substitutes current
+requested noteId and that original member's own state in `note`, and returns the
+family's original revisions and histories without rewriting their IDs. `members`
+exposes each retained original's own summary; `family` is the coalesced list/feed
+summary. A legacy alias that never had its own stored history resolves to the
+member named by its original source binding. A link never substitutes current
 pane pixels or context for original saved data.
 
 `notes.list {filter:{legacyFrameId}}` supports saved-local reconciliation when
@@ -246,12 +249,42 @@ be omitted or null. Never invent a service identity, receipt time or geometry.
 Keep raw original bytes and fields, and retain an ambiguous or failed local
 record for retry instead of silently discarding or merging it.
 
+Aliasing coalesces note-level list/feed rows only. Requests remain in every
+applicable list/wait/get projection under their original noteId, revisionId and
+requestId, including pending and accepted alias work. Acceptances and replies
+keep those original identities. Editing or sending against a retained original
+ID uses that member's own revision history. Closing one original ID closes only
+that member at its explicit close time and leaves ordinary requests answerable;
+it neither closes another member nor adds a close eligibility gate.
+
+A family list/feed summary is open while any retained member is open. It uses
+the canonical member's latest revision; `summaryMemberId` names that member.
+If only another member remains, choose the most recently updated retained
+member, breaking ties by noteId. The summary's createdAt is the earliest member
+creation and updatedAt is the latest member update. closedAt is null while any
+member is open, otherwise the latest member closure. All retained member data,
+including original assets and request/reply history, remains until 30 days after
+the last member closes. Linking preserves each member's own closure state; an
+already-closed or expired historical alias never closes a distinct open note.
+Open notes are never automatically deleted.
+
 Links and alias identity metadata survive history expiry so old delivery retries
-cannot create another legacy copy. Closing a linked note closes its retained
-aliases together under the existing first-closure retention; no open note is
-automatically deleted. Alias projection changes produce a feed reset when
-needed. Existing journal reader/retention policy remains unchanged until the
-separate preservation transition is established.
+cannot create another legacy copy. An explicit linked retry matching that
+remembered tuple returns the original journal receipt even after the revision
+expires; omitting the link also returns the remembered IDs. The first durable
+binding wins. A different note/revision/view tuple returns `notes_conflict`
+without mutation or another journal record. Retain the original work and surface
+this permanent association conflict for reconciliation, rather than replacing it
+with a source gap.
+
+An append whose target revision is not durable returns `notes_link_pending`.
+This is retryable: retain the unchanged original append ID, record, source event
+and sequence, then retry after Notes save succeeds. It is never a record-specific
+rejection or a reason to emit a source gap. New dual-delivered captures therefore
+save Notes before the linked append; pre-upgrade pending journal deliveries keep
+their original append-first migration path. Alias projection changes produce a
+feed reset when needed. Existing journal reader/retention policy remains
+unchanged until the separate preservation transition is established.
 
 `notes.get.journalRecords` returns original source projections and provenance for
 linked captures as well as legacy revisions. Records are readable independently
@@ -260,3 +293,9 @@ clean assets. They are attached to authoritative Notes and expire with those
 notes; they are not a permanent per-frame archive. Material already present in
 an immutable legacy revision is reused rather than copied again. Source receipt
 identity metadata alone remains after expiry for safe old-source retries.
+
+Startup backfill reuses original retained journal records. If an older Notes
+projection has a different derived shape, a still-retained body must match its
+original record and clean asset. If the body has already expired, retain the
+original save receipt and add only missing source identity metadata; never
+reconstruct or reopen that expired original merely to compare a derived digest.
