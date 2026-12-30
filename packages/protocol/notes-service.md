@@ -252,3 +252,11 @@ aliases together under the existing first-closure retention; no open note is
 automatically deleted. Alias projection changes produce a feed reset when
 needed. Existing journal reader/retention policy remains unchanged until the
 separate preservation transition is established.
+
+`notes.get.journalRecords` returns original source projections and provenance for
+linked captures as well as legacy revisions. Records are readable independently
+of the journal feed, keep their original fields/geometry and point to verified
+clean assets. They are attached to authoritative Notes and expire with those
+notes; they are not a permanent per-frame archive. Material already present in
+an immutable legacy revision is reused rather than copied again. Source receipt
+identity metadata alone remains after expiry for safe old-source retries.

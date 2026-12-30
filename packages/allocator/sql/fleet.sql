@@ -171,3 +171,21 @@ CREATE INDEX IF NOT EXISTS notes_legacy_frame ON notes_revisions
   (fleet_id,(content #>> '{legacy,record,frame,frameId}')) WHERE content ? 'legacy';
 CREATE INDEX IF NOT EXISTS notes_local_frame ON notes_revisions
   (fleet_id,(content #>> '{legacy,record,frameId}')) WHERE content ? 'legacy';
+-- Original legacy projections attached to linked Notes remain readable without
+-- their feed entry. Their lifetime follows the authoritative note, not readers.
+CREATE TABLE IF NOT EXISTS notes_journal_material (
+  fleet_id text NOT NULL,
+  installation_id text NOT NULL,
+  source_epoch text NOT NULL,
+  source_event_id text NOT NULL,
+  note_id text NOT NULL,
+  revision_id text NOT NULL,
+  view_id text,
+  source_id text NOT NULL,
+  window_id text,
+  pane_id text,
+  committed_at bigint NOT NULL,
+  record jsonb NOT NULL,
+  PRIMARY KEY(fleet_id,installation_id,source_epoch,source_event_id),
+  FOREIGN KEY(fleet_id,note_id) REFERENCES notes ON DELETE CASCADE
+);

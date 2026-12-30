@@ -1318,6 +1318,7 @@ export type NotesGot = {
   requests: Array<NotesRequest>;
   replies: Array<NotesReply>;
   acceptances?: Array<NotesAcceptance>;
+  journalRecords?: Array<NotesJournalMaterial>;
 };
 
 export type NotesAssetGet = {
@@ -1414,6 +1415,20 @@ export type NotesJournalSource = {
 };
 
 export type NotesRevisionLink = {
+  noteId: string;
+  revisionId: string;
+  viewId: string | null;
+};
+
+export type NotesJournalMaterial = {
+  record: Record<string, unknown>;
+  installationId?: string | null;
+  sourceId?: string | null;
+  windowId: string | null;
+  paneId: string | null;
+  committedAt?: number | null;
+  cleanImage: NotesAsset;
+  conversationRef?: string;
   noteId: string;
   revisionId: string;
   viewId: string | null;

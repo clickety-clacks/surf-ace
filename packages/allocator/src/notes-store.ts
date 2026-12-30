@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   canonicalJson, legacyNoteId, type CanonicalJson, type NotesAsset, type NotesFilter, type NotesReceipt,
-  type NotesAcceptance, type NotesJournalSource, type NotesRevisionLink, type NotesReply, type NotesRequest, type NotesRevision, type NotesSummary,
+  type NotesAcceptance, type NotesJournalMaterial, type NotesJournalSource, type NotesRevisionLink, type NotesReply, type NotesRequest, type NotesRevision, type NotesSummary,
 } from '@surf-ace/protocol/outbound';
 import type { FleetStore, PostgresQuery } from './outbound-store.js';
 import type { HistoricalOrigin, StoredRecord } from './annotations/records.js';
@@ -204,17 +204,49 @@ export class NotesStore {
     });
   }
 
+  private async preserveMaterial(db: PostgresQuery, installationId: string, sourceId: string,
+    original: StoredRecord, origin: HistoricalOrigin, committedAt: number): Promise<boolean> {
+    if (original.kind !== 'frame_commit') return false;
+    const link = await this.binding(db, installationId, original.sourceEpoch, original.sourceEventId);
+    if (!link?.linked) return false;
+    const existing = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2', [this.fleetId, link.legacy_note_id])).rows[0]?.content;
+    if (existing?.legacy && digest(existing.legacy.record) === digest(original)) return false;
+    if (!(await db.query('SELECT 1 FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, link.note_id])).rows.length) return false;
+    const saved = await db.query(`INSERT INTO notes_journal_material(fleet_id,installation_id,source_epoch,source_event_id,note_id,revision_id,view_id,source_id,window_id,pane_id,committed_at,record)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING source_event_id`,
+      [this.fleetId, installationId, original.sourceEpoch, original.sourceEventId, link.note_id, link.revision_id, link.view_id,
+        sourceId, origin.windowId, origin.paneId, committedAt, original]);
+    return saved.rows.length > 0;
+  }
+
+  private async sourceMaterialChanged(db: PostgresQuery, installationId: string, epoch: string, eventId: string): Promise<void> {
+    const link = await this.binding(db, installationId, epoch, eventId);
+    if (!link) return;
+    const root = await this.root(db, link.note_id);
+    await this.head(db);
+    const sequence = await this.sequence(db);
+    await db.query('UPDATE notes SET updated_at=floor(extract(epoch FROM clock_timestamp())*1000) WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, root]);
+    await this.changed(db, root, sequence);
+  }
+
   /** Run inside the journal's own transaction, before it can compact this payload. */
   async preserveLegacy(db: PostgresQuery, installationId: string, sourceId: string,
     original: StoredRecord, image: Buffer | undefined, origin: HistoricalOrigin, committedAt: number, association?: NotesRevisionLink): Promise<boolean> {
     if (original.kind !== 'frame_commit' || !image) return false;
     const source = { installationId, sourceEpoch: original.sourceEpoch, sourceEventId: original.sourceEventId, viewId: association?.viewId ?? null };
-    if (association) return this.linkSource(db, source, association, original, true);
+    if (association) {
+      const changed = await this.linkSource(db, source, association, original, true);
+      const materialChanged = await this.preserveMaterial(db, installationId, sourceId, original, origin, committedAt);
+      if (materialChanged && !changed) await this.sourceMaterialChanged(db, installationId, original.sourceEpoch, original.sourceEventId);
+      return changed || materialChanged;
+    }
     const linked = await this.binding(db, installationId, original.sourceEpoch, original.sourceEventId);
     if (linked?.linked) {
       const revision = (await db.query<{ content: NotesRevision }>('SELECT content FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2', [this.fleetId, linked.revision_id])).rows[0]?.content;
       if (revision) this.validateCapture(revision, { noteId: linked.note_id, revisionId: linked.revision_id, viewId: linked.view_id }, original);
-      return false;
+      const materialChanged = await this.preserveMaterial(db, installationId, sourceId, original, origin, committedAt);
+      if (materialChanged) await this.sourceMaterialChanged(db, installationId, original.sourceEpoch, original.sourceEventId);
+      return materialChanged;
     }
     const noteId = legacyNoteId(installationId, original.sourceEpoch, original.sourceEventId);
     // A late journal retry cannot resurrect an explicitly closed, expired note.
@@ -457,8 +489,24 @@ export class NotesStore {
         ({ requestId: value.request_id, noteId: value.note_id, revisionId: value.revision_id, acceptanceId: value.acceptance_id || null,
           responderId: value.responder_id, acceptingConversationRef: value.accepting_conversation_ref,
           acceptedAt: Number(value.accepted_at), retiredAt: value.retired_at === null ? null : Number(value.retired_at) }));
+      const journalRecords: NotesJournalMaterial[] = (await db.query<{ note_id: string; revision_id: string; view_id: string | null;
+        installation_id: string; source_id: string; window_id: string | null; pane_id: string | null; committed_at: string; record: StoredRecord }>(
+        'SELECT * FROM notes_journal_material WHERE fleet_id=$1 AND note_id=ANY($2::text[]) ORDER BY committed_at,source_event_id', [this.fleetId, ids])).rows.map(value => {
+          if (value.record.kind !== 'frame_commit') throw new Error('Stored Notes source must be a completed frame');
+          const { image } = value.record.frame;
+          return { noteId: value.note_id, revisionId: value.revision_id, viewId: value.view_id,
+            installationId: value.installation_id, sourceId: value.source_id, windowId: value.window_id, paneId: value.pane_id,
+            committedAt: Number(value.committed_at), record: value.record as unknown as Record<string, unknown>,
+            cleanImage: { sha256: image.sha256, byteLength: image.byteLength, mediaType: image.mediaType } };
+        });
+      for (const value of (await db.query<{ content: NotesRevision }>(
+        "SELECT content FROM notes_revisions WHERE fleet_id=$1 AND note_id=ANY($2::text[]) AND content ? 'legacy' ORDER BY revision_id", [this.fleetId, ids])).rows) {
+        const revision = value.content;
+        if (revision.legacy) journalRecords.push({ ...revision.legacy, noteId: revision.noteId,
+          revisionId: revision.revisionId, viewId: revision.views[0]?.viewId ?? null });
+      }
       const projected = (await this.projected(db, [row]))[0];
-      return { note: { ...projected, noteId }, revisions, requests, replies, acceptances };
+      return { note: { ...projected, noteId }, revisions, requests, replies, acceptances, journalRecords };
     });
   }
   async asset(asset: NotesAsset): Promise<Buffer> {
