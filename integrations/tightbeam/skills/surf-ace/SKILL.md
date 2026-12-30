@@ -182,7 +182,8 @@ cancellation readback, and unassigns the request regardless. It never counts a
 redirect as delivery to the original conversation. Its structured disposition
 reports when a redirected hint could not be recalled and may already have
 arrived. The hint contains only a durable request lookup and expected exact
-destination, never note contents. The bridge saves successful dispositions,
+destination, never note contents, and tells a different receiving session to
+leave the request queued. The bridge saves successful dispositions,
 recovers pending work after reconnect, and blocks on store changes between passes. A repeated wake
 uses the same fleet/request key. It never accepts a request, and quiet saves,
 Done, pause, transfer receipts and journal acknowledgements never wake anyone.

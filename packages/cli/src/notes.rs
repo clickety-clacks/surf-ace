@@ -432,7 +432,7 @@ fn bridge(
                     .iter()
                     .any(|s| s["sessionKey"] == destination && s["state"] == "active")
                 {
-                    let prompt = format!("Surf Ace durable request {id}. Expected exact destination: {destination}. Retrieve with surf-ace notes request {id}; accept before replying.");
+                    let prompt = format!("Surf Ace durable request {id}. Expected exact destination: {destination}. If your current session differs from that destination, leave the request in the queue. Otherwise retrieve with surf-ace notes request {id}; accept before replying.");
                     match tightbeam(&[
                         "wake",
                         "--session",
