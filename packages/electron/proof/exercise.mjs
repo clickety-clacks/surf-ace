@@ -950,6 +950,15 @@ productExercise: try {
         assert.equal(savedHistory.revisions.filter(revision =>
           revision.revisionId === migratedIdentity).length, 1);
         assert.deepEqual(savedHistory.requests, [], "Quiet Done never creates a request");
+        const originalMaterial = savedHistory.journalRecords?.find(material =>
+          material.record.sourceEventId === queued.sourceEventId && material.revisionId === migratedIdentity);
+        assert(originalMaterial, "Store readback retains the display's linked original journal material");
+        assert.deepEqual(canonicalWireRecord(originalMaterial.record), canonicalWireRecord(portableEvent.record),
+          "Store recovery returns original source epoch/event/sequence, frame geometry, ink and context");
+        assert.deepEqual(originalMaterial.cleanImage, migratedNote.revision.views[0].cleanImage,
+          "Store recovery retains the original clean image identity");
+        assert.equal(originalMaterial.viewId, migratedNote.revision.views[0].viewId);
+
         const frameListing = await exchange("notes.list", { filter: { legacyFrameId: queued.frame.frameId } });
         const canonicalIds = new Set(frameListing.notes.map(note => note.canonicalNoteId ?? note.noteId));
         assert.equal(canonicalIds.size, 1, "Display journal and Notes saves resolve to one canonical note");

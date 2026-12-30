@@ -147,3 +147,11 @@ view after relaunch and requires visible pending/error state and retry controls.
 Static syntax/whitespace checks establish neither Apple compilation nor a
 product journey pass. Full journeys run only for release qualification using
 the isolated Ops allocation and cleanup procedure above.
+
+The association readback assertions also consume `notes.get.journalRecords` on
+source revision `8daed44f075278a9dc1bab4c77cc0aad6d5f6e74`: the display's original
+linked frame must remain queryable with the same epoch/event/sequence, geometry,
+ink, context and clean-image identity. This covers material produced through the
+display journey; it does not substitute for historical raw-import or old-peer
+upgrade coverage. The compatible service/display pair remains pending until
+the service's distinct linked-revision-not-durable response matches the consumer.
