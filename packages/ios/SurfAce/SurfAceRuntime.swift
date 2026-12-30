@@ -363,6 +363,7 @@ final class SurfAceRuntime {
     @ObservationIgnored private let annotationCommitStagePreparation: (@Sendable () async -> Void)?
     @ObservationIgnored private let annotationFrameCommitPreparation: (@Sendable () async throws -> Void)?
     @ObservationIgnored private let annotationDirectEventResultOverride: (@Sendable (String, Bool) async -> Bool)?
+    @ObservationIgnored private var outboundDrawingStarts: Set<String> = []
     @ObservationIgnored private let annotationModeMutationPreparation: (@Sendable (Bool) async throws -> Void)?
     @ObservationIgnored private let annotationModeProjectionObserver: (@Sendable (Bool) async -> Void)?
     @ObservationIgnored private let foregroundCompletion: (@MainActor () -> Void)?
@@ -6829,6 +6830,11 @@ extension SurfAceRuntime {
                     return
                 }
                 let upload = try await prepareOutboundUpload(request, on: connection)
+                if request.action == "show",
+                   outboundDrawingStarts.contains(Self.outboundFrameKey(targetSurface.surfaceId, targetPane.paneLineageId)) {
+                    pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = "Finish drawing (Done) before replacing this pane"
+                    throw SurfAceFleetError("annotation_mode_active", "Finish drawing (Done) before replacing this pane")
+                }
                 let result: SurfAceFleetFields
                 do {
                     result = try await adapter.outboundEdit { state in
@@ -7294,6 +7300,9 @@ extension SurfAceRuntime {
         let lineage = pane.paneLineageId
         let entryId = pane.currentEntry.contentId
         let revision = pane.currentEntry.revision
+        let drawingKey = Self.outboundFrameKey(surfaceId, lineage)
+        if enabled { outboundDrawingStarts.insert(drawingKey) }
+        defer { if enabled { outboundDrawingStarts.remove(drawingKey) } }
         do {
             if !enabled, let bridge = pane.bridge {
                 let savedIds = Set(pane.currentEntry.strokesById.keys)

@@ -242,6 +242,7 @@ export class Views {
   private presenting?: PresentingSession;
   private badgesConfirmed = false;
   private drawings = new Map<string, DrawingDraft>();
+  private drawingStarts = new Set<string>();
   private browserHooks?: BrowserLifecycleHooks;
   quitting = false;
 
@@ -277,7 +278,11 @@ export class Views {
       // The pane drawn on last has the window's keyboard.
       if (input.action === "begin" || input.action === "stroke") frame.keyboard = input.paneRef;
       try {
-        if (input.action === "begin") return await this.beginDrawing(frame, input.paneRef);
+        if (input.action === "begin") {
+          this.drawingStarts.add(input.paneRef);
+          try { return await this.beginDrawing(frame, input.paneRef); }
+          finally { this.drawingStarts.delete(input.paneRef); }
+        }
         const draft = this.drawings.get(input.paneRef);
         if (!draft || draft.windowId !== frame.id || draft.closing) return false;
         if (input.action === "stroke") {
@@ -299,7 +304,8 @@ export class Views {
               const prepared = await frame.window.webContents.executeJavaScript(
                 `prepareDrawingImages(${JSON.stringify({ ...draft.frame, strokes })})`);
               await this.commitDrawing(frame.id, input.paneRef, {
-                ...draft.frame, ...prepared, viewport: { ...draft.frame.viewport, scale: prepared.scale },
+                ...draft.frame, image: prepared.image, markedPreview: prepared.markedPreview,
+                viewport: { ...draft.frame.viewport, scale: prepared.scale },
                 strokes, updatedAt: Date.now(),
               }, true, draft.pending);
             }
@@ -412,7 +418,7 @@ export class Views {
   drawing(paneRef: string) {
     for (const frame of this.frames.values()) {
       const pane = frame.panes.get(paneRef);
-      if (pane && this.drawings.has(pane.id)) return true;
+      if (pane && (this.drawings.has(pane.id) || this.drawingStarts.has(pane.id))) return true;
     }
     return false;
   }
