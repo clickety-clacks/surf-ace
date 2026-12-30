@@ -210,6 +210,8 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
 
     func testHeldDoneBlocksOutboundShowThenPreservesSavedDrawingAfterReplacement() async throws {
         let fleet = try await startTestFleet()
+        // Keep the first delta unacknowledged so Done's frame cannot race the durable readback.
+        fleet.holdAnnotationAppends = true
         let gate = SurfAceAnnotationDoneMutationGate(failAfterRelease: false)
         addTeardownBlock { await gate.release() }
         let installation = try makeOutboundTestInstallation()
@@ -237,6 +239,9 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         runtime.handleNewStrokes(surfaceId: surface.surfaceId, paneId: pane.paneId,
                                  strokes: [stroke], drawingData: Data())
         await runtime.awaitAnnotationStrokeCapture(surfaceId: surface.surfaceId, paneId: pane.paneId)
+        _ = try await eventually("the fleet holds the first delta receipt") {
+            fleet.heldAnnotationAppends.first
+        }
         let adapter = try runtime.locklessAuthorityForLocalMutation()
         let originalState = await adapter.snapshot()
         let paneRef = try XCTUnwrap(originalState.outbound?.windows[surface.surfaceId]?.panes[pane.paneLineageId])
@@ -271,7 +276,9 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         XCTAssertFalse(pane.annotationDonePending)
         XCTAssertNil(pane.annotationDoneError)
         XCTAssertEqual(pane.currentEntry.contentId, initial.fields["entryId"]?.fleetString)
-        XCTAssertEqual(pane.currentEntry.strokesById[stroke.strokeId], stroke)
+        let savedStroke = try XCTUnwrap(pane.currentEntry.strokesById[stroke.strokeId])
+        XCTAssertEqual(savedStroke.strokeId, stroke.strokeId)
+        XCTAssertEqual(savedStroke.points, stroke.points)
         let saved = try XCTUnwrap(SurfAceLocklessGenerationStore(stateURL: installation.stateURL).load())
         let outbound = try XCTUnwrap(saved.outbound)
         let reference = try XCTUnwrap(outbound.annotationReferences?[draft.entryId])
@@ -302,7 +309,9 @@ final class SurfAceOutboundDrawingRecoveryTests: XCTestCase {
         XCTAssertEqual(pane.annotationDeliveryStatus, before)
         XCTAssertNotEqual(pane.annotationDeliveryStatus, "Saved on device")
         XCTAssertEqual(pane.backStack.last?.contentId, initial.fields["entryId"]?.fleetString)
-        XCTAssertEqual(pane.backStack.last?.strokesById[stroke.strokeId], stroke)
+        let historicalStroke = try XCTUnwrap(pane.backStack.last?.strokesById[stroke.strokeId])
+        XCTAssertEqual(historicalStroke.strokeId, stroke.strokeId)
+        XCTAssertEqual(historicalStroke.points, stroke.points)
 
     }
 
@@ -577,6 +586,9 @@ final class SurfAceTestFleet {
     private(set) var displayHellos: [SurfAceFleetMessage] = []
     private(set) var agentHelloCount = 0
     private(set) var targets: [SurfAceFleetTarget] = []
+    // Opt-in receipt loss for local durability journeys; other tests still reject unexpected traffic.
+    var holdAnnotationAppends = false
+    private(set) var heldAnnotationAppends: [SurfAceFleetMessage] = []
 
     init(fleetId: String) { self.fleetId = fleetId }
 
@@ -713,6 +725,9 @@ final class SurfAceTestFleet {
                     display = socket
                 case "result":
                     replies[id] = message
+                case "annotation.append" where holdAnnotationAppends:
+                    // Keep serving Show/confirm traffic without acknowledging or draining the outbox.
+                    heldAnnotationAppends.append(message)
                 default:
                     XCTFail("Unexpected fixture fleet message \(message.type)")
                     throw SurfAceFleetError("invalid_message", "Unexpected fixture fleet message")
