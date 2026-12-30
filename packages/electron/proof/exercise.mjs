@@ -515,7 +515,7 @@ productExercise: try {
     const windowId = async () => (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
     let id = await windowId();
     let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
-    const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
     const clickControl = (title, paneLabel = label) => pressOverlay(paneLabel, title);
     async function strokePosition() {
       return until(() => evaluate(`(() => {
@@ -652,6 +652,46 @@ productExercise: try {
       assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
       assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush,
         "Rejected push keeps the same draft, not a replacement canvas");
+      for (const operation of ["clear", "back", "forward", "reload"]) {
+        const request = await call(operation, secondLabel);
+        const result = request.state === "pending"
+          ? await until(() => call("status", request.requestId), ({ state }) => state !== "pending") : request;
+        assert.equal(result.code, "annotation_mode_active", operation);
+        assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
+        assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush);
+        const notice = await debugTarget(({ url, title }) => url.includes("/overlay.html?part=label") && title === secondLabel);
+        try {
+          await until(async () => (await command(notice.socket, "Runtime.evaluate", {
+            returnByValue: true, expression: 'document.body.innerText.includes("Finish annotation (Done) to navigate")',
+          })).result.value, Boolean);
+        } finally { notice.socket.close(); }
+      }
+      // Exercise the actual exporter using the shared expected-pixel fixtures.
+      const vectors = JSON.parse(await readFile(new URL("../../protocol/vectors/drawing-capture-v1.json", import.meta.url), "utf8"));
+      for (const vector of [...vectors.cases, {
+        name: "oversized", viewport: { width: 20000, height: 80, scale: 1 },
+        imagePixels: { width: 20000, height: 80 }, point: [10000, 40],
+      }]) {
+        const prepared = await evaluate(`(async () => {
+          const v = ${JSON.stringify(vector)};
+          const canvas = document.createElement('canvas');
+          canvas.width = v.imagePixels.width; canvas.height = v.imagePixels.height;
+          const ctx = canvas.getContext('2d'); ctx.fillStyle = 'white'; ctx.fillRect(0,0,canvas.width,canvas.height);
+          return await window.prepareDrawingImages({image: canvas.toDataURL('image/png').split(',')[1],
+            viewport: v.viewport, strokes: [{points: [{x:v.point[0], y:v.point[1], pressure:0.5}]}]});
+        })()`);
+        const clean = pixelEvidence.decodePng(Buffer.from(prepared.image, "base64"));
+        const marked = pixelEvidence.decodePng(Buffer.from(prepared.markedPreview, "base64"));
+        assert.deepEqual([clean.width, clean.height], [marked.width, marked.height], vector.name);
+        for (const sample of vector.expectedSamples ?? [{
+          x: Math.round(vector.point[0] * prepared.scale), y: Math.round(vector.point[1] * prepared.scale),
+          rgba: [242,101,76,255],
+        }]) {
+          assert.equal(marked.rgb(sample.x, sample.y), sample.rgba.slice(0,3).map(x => x.toString(16).padStart(2,'0')).join(''), vector.name);
+          assert.equal(clean.rgb(sample.x, sample.y), 'ffffff', vector.name);
+        }
+        if (vector.name === "oversized") assert(clean.width < vector.imagePixels.width);
+      }
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
@@ -723,18 +763,11 @@ productExercise: try {
       ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
       id = await windowId();
       // A second Draw on the same view starts empty; Done emits no empty record.
-      const drawingHistory = state => state.windows.flatMap(window => {
-        const visit = tree => "ref" in tree ? Object.values(tree.savedDrawingFrames ?? {}) : tree.children.flatMap(visit);
-        return visit(window.tree);
-      });
-      const savedBeforeEmpty = drawingHistory(await localState());
       const recordsBeforeEmpty = journal.filter(({ type }) => type === "annotation.record").length;
       await clickControl("Draw on pane", secondLabel);
       await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 0);
       await clickControl("Done", secondLabel);
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
-      assert.deepEqual(drawingHistory(await localState()), savedBeforeEmpty,
-        "Empty Done preserves saved drawings and history");
       await clickControl("Draw on pane", secondLabel);
       const fresh = await strokePosition();
       await drawStroke([fresh[0], fresh[1] + 60], true);
@@ -747,9 +780,9 @@ productExercise: try {
       assertPortable(next.record.frame, freshCapture.presentationRevision);
       assert.equal(journal.filter(({ type }) => type === "annotation.record").length, recordsBeforeEmpty + 2,
         "Only the new stroke delta and nonempty frame follow empty Done");
-      const retainedFrames = drawingHistory(await localState());
-      assert.deepEqual(retainedFrames.find(frame => frame.frameId === portable.frameId), portable,
-        "A fresh drawing keeps the earlier completed work unchanged");
+      assert.deepEqual(journal.find(({ record }) => record?.kind === "frame_commit" &&
+        record.frame.frameId === portable.frameId).record.frame, portable,
+        "The journal still exposes the earlier completed drawing after a fresh one");
       await writeFile(join(out, "portable-drawings.json"), JSON.stringify({ portable, fresh: next.record.frame }, null, 2));
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;

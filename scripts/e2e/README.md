@@ -71,16 +71,23 @@ routine journey receipts, following the [product qualification contract](../../s
 The desktop journey's portable drawing section covers Step 1 of the approved
 Notes redesign through pointer input, `show`, `capture`, and CLI annotation watch:
 point geometry and image scale, marked versus clean pixels, captured presentation
-and conversation, a push while drawing, independent subsequent drawings, empty
+and conversation, show/clear/history/reload refusal with visible feedback while drawing,
+independent subsequent drawings, empty
 Done, and preservation of earlier frames. It extends the existing offline Done,
 relaunch/retry and rejected-delivery capture journey. `portable-drawings.json`
 contains the two records read through the CLI. The optional local save-failure
 branch separately exercises a failed stroke flush followed by Done.
 
+The desktop exporter also consumes the shared center, origin, crop, resize and
+rotation expected-pixel vectors and checks oversized clean/marked alignment. The
+fleet journal journey commits an independently constructed legacy payload, loses
+its receipt, restores the queue, retries, and delivers the following drawing; it
+also checks queue-full rollback and subsequent retry for versioned frames.
+
 These assertions do not establish Apple export equivalence or visible save-error
 and retry controls on a device. Those still need the Apple device journey,
-including the versioned `drawing-capture-v1.json` expected-pixel cases (edges,
-scale, scroll, crop, rotation and downscale), oversized-image capture, and an
+including the versioned `drawing-capture-v1.json` expected-pixel cases (center,
+origin, crop, resize and rotation), oversized-image capture, resize/restore, and an
 upgrade with pre-versioned saved and pending drawings. A same-revision restart
 in the desktop journey establishes retry preservation, not legacy migration.
 Full isolated journey execution is a release check; writing coverage does not

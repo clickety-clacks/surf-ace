@@ -454,6 +454,44 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     }
 
     // Existing publisher record bound reserves a slot for a sticky, independently sealed gap.
+    // Upgrade after the legacy server committed but its receipt was lost.
+    // Construct the old wire representation independently of the current exporter.
+    const legacyProducer = { fleetId: "legacy-upgrade", installationId: "display" };
+    await pool.query("INSERT INTO historical_origins VALUES ('legacy-upgrade','display','9','10',NULL,NULL)");
+    const legacySource = { ...unnamedSource, fleetId: legacyProducer.fleetId };
+    let legacyQueue = emptyAnnotationOutbox();
+    const legacyId = stageDone(legacyQueue, original, legacySource);
+    const beforeUpgrade = nextPending(legacyQueue, legacyProducer.fleetId)!;
+    if (beforeUpgrade.record.kind !== "frame_commit") throw new Error("Expected legacy frame");
+    const { presentationRevision: ignoredRevision, ...oldFrame } = beforeUpgrade.record.frame;
+    const legacyRecord = { ...beforeUpgrade.record, frame: oldFrame };
+    const lost = await journal.append(legacyProducer, legacyRecord, beforeUpgrade.bytes);
+    legacyQueue = JSON.parse(JSON.stringify(legacyQueue));
+    const followingId = stageDone(legacyQueue, { ...original, frameId: "following-upgrade" }, legacySource);
+    const upgradedRetry = nextPending(legacyQueue, legacyProducer.fleetId)!;
+    const recovered = await journal.append(legacyProducer, upgradedRetry.record, upgradedRetry.bytes);
+    assert.equal(recovered.duplicate, true);
+    assert.deepEqual(recovered.cursor, lost.cursor);
+    recordAcceptance(legacyQueue, legacyProducer.fleetId, legacyId, recovered.cursor);
+    const following = nextPending(legacyQueue, legacyProducer.fleetId)!;
+    assert.equal(following.record.sourceEventId, followingId, "Upgrade retry unblocks the following drawing");
+    await journal.append(legacyProducer, following.record, following.bytes);
+
+    // New-format completed work must remain retryable when the window is full.
+    const full = emptyAnnotationOutbox();
+    const modern = { ...original, formatVersion: 1 as const, coordinateSpace: "viewport-points" as const,
+      markedPreview: png.toString("base64") };
+    for (let index = 0; index < 255; index++) stageDone(full, { ...modern, frameId: `full-${index}` }, named);
+    const fullSnapshot = structuredClone(full);
+    const waiting = { ...modern, frameId: "retry-after-capacity" };
+    assert.throws(() => stageDone(full, waiting, named), /retained.*retry/);
+    assert.deepEqual(full, fullSnapshot, "Failed Done preserves all earlier pending work and its delivery positions");
+    const drained = nextPending(full, named.fleetId)!;
+    recordAcceptance(full, named.fleetId, drained.record.sourceEventId, { epoch: "capacity", sequence: "1" });
+    const retriedId = stageDone(full, waiting, named);
+    assert(full.windows.some(window => window.pending.some(item => item.sourceEventId === retriedId)),
+      "The retained completed drawing can be staged after capacity is available");
+
     const overflow = emptyAnnotationOutbox();
     const firstOverflow = Array.from({ length: 256 }, () => stageDone(overflow, original, named)).at(-1)!;
     assert.equal(stageDone(overflow, original, named), firstOverflow);
