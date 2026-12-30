@@ -181,6 +181,10 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     assert.equal((await current()).conversationRef, 'conversation-original');
     assert.equal((await current()).acceptanceId, claim.acceptanceId);
     const release = { retirementId: randomUUID(), ...claim, retired: true };
+    const beforeNullRelease = await routedGet();
+    expect(await reader.ask('notes.requeue', { ...release,
+      retirementId: randomUUID(), acceptanceId: null }), 'error');
+    assert.deepEqual(await routedGet(), beforeNullRelease);
     // Every component of the tuple matters; a capture route or stable responder
     // identifier alone is never evidence that this acceptance has retired.
     for (const mismatch of [
@@ -280,9 +284,9 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     const legacyGet = () => call(reader, 'notes.get', { noteId: legacyRevision.noteId }, 'notes.got');
     const legacyBefore = await legacyGet();
     assert.equal(legacyBefore.requests[0].acceptingConversationRef, null);
-    assert.equal((await write(reader, 'notes.requeue', { ...legacyClaim,
+    expect(await reader.ask('notes.requeue', { ...legacyClaim,
       retirementId: randomUUID(), acceptanceId: null,
-      acceptingConversationRef: legacyClaim.responderId, retired: true })).applied, false);
+      acceptingConversationRef: legacyClaim.responderId, retired: true }), 'error');
     assert.deepEqual(await legacyGet(), legacyBefore);
     await write(reader, 'notes.reply', { ...legacyClaim, replyId: randomUUID(), text: 'Legacy answer' });
 
