@@ -183,6 +183,8 @@ export class NotesStore {
         const parent = await db.query('SELECT 1 FROM notes_revisions WHERE fleet_id=$1 AND revision_id=$2 AND note_id=$3',
           [this.fleetId, revision.parentRevisionId, revision.noteId]);
         if (!parent.rows.length) throw missing();
+      } else if ((await db.query('SELECT 1 FROM notes WHERE fleet_id=$1 AND note_id=$2', [this.fleetId, revision.noteId])).rows.length) {
+        throw new FleetError('notes_parent_required', 'An edit identifies its saved parent revision');
       }
       const assets = revision.views.flatMap(view => [view.cleanImage, view.markedPreview]);
       if (revision.legacy) assets.push(revision.legacy.cleanImage);
