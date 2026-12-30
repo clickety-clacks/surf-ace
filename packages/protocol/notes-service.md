@@ -124,7 +124,10 @@ before changing legacy feed retention. Step 3 composer work is separate.
 ### Legacy frame representation
 
 The service backfills retained completed journal frames before compaction and
-preserves new completed frames in the journal's own transaction. Their stable
+preserves new completed frames in the journal's own transaction. Once the
+witnessed append returns, a shared change hook refreshes `notes.changes`
+waiters, including retry-created imports. This feed refresh creates no Send
+request or agent wake. Their stable
 note/revision ID is `legacyNoteId(installationId, sourceEpoch, sourceEventId)`,
 exported from the shared protocol. Completed-frame `annotation.appended` replies
 include optional `noteId` and `revisionId` so consumers can reconcile without
@@ -146,3 +149,55 @@ revision. Preserve locally held material that is absent from the store through
 relax the legacy journal's consumer/retention rules in this service chunk;
 local preservation evidence and the consumer transition still belong to the
 coordinated migration before those rules can change.
+
+## Accepted-responder retirement
+
+Capture routing and acceptance ownership are separate. New acceptors mint a
+permanent `acceptanceId` for each ownership claim and retain it across retries:
+
+```
+notes.accept {requestId, responderId, acceptanceId?, acceptingConversationRef?}
+notes.reply {replyId, requestId, responderId, acceptanceId?, text}
+```
+
+`acceptingConversationRef` is the exact optional harness-independent conversation
+that accepted the work. It is never inferred from the captured view's reference
+or the CLI's stable responder UUID. Legacy acceptors may omit the new fields;
+an unknown accepting conversation cannot be treated as confirmed retired.
+Requests expose the current `acceptanceId` and `acceptingConversationRef` (null
+when absent). `notes.get` also returns acceptance history, including retirement
+timestamps. Replies identify their acceptance when it has an explicit ID.
+
+A bridge that has positively confirmed retirement of that exact accepting
+conversation submits:
+
+```
+notes.requeue {retirementId, requestId, acceptanceId, responderId,
+               acceptingConversationRef, retired: true}
+```
+
+`retirementId` is a permanent operation ID minted by the detecting consumer and
+retained across retries. `acceptanceId` is the current ID from the request, or
+null for a legacy acceptance. The service atomically compares the full current
+acceptance tuple and requires the request still to be unanswered. A matching
+retirement clears only current ownership, retains the captured route and exact
+sent revision, marks the request pending/unassigned, and preserves acceptance,
+receipt and reply history. One responder can then acquire it with a fresh
+acceptanceId. New explicit acceptances require that same ID on reply, so a stale
+reply cannot attach to a later claim by the same responder.
+
+The durable receipt has `operation: "requeue"`, `entityId: retirementId` and
+`applied: true` if it released the matching acceptance. A mismatched acceptance,
+an already answered request, or an expired request returns `applied: false`
+without changing request state or advancing the derived feed. Repeating the
+same operation returns its original outcome and cannot release a replacement
+responder. A stale accept retry returns its original acceptance receipt and
+never reinstalls that ownership. Existing accept receipts are never deleted.
+
+A reply that commits first prevents retirement release; a release that commits
+first prevents the old claim from adding a reply. Both use the ordinary
+serialized witnessed writer. Active acceptors and existing replies are untouched.
+Lifecycle observation belongs to the optional bridge: observe the accepting
+conversation even when the Notes feed is quiet, distinguish lookup failure from
+confirmed retirement, and call requeue only for the latter. Retiring a captured
+route alone still uses notes.unassign and does not revoke another acceptor.

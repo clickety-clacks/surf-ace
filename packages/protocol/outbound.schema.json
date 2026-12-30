@@ -139,6 +139,9 @@
     },
     {
       "$ref": "#/$defs/NotesChanged"
+    },
+    {
+      "$ref": "#/$defs/NotesRequeue"
     }
   ],
   "$defs": {
@@ -5540,6 +5543,28 @@
               "type": "null"
             }
           ]
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptingConversationRef": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -5584,6 +5609,17 @@
         },
         "createdAt": {
           "type": "integer"
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -5647,6 +5683,9 @@
           "type": "string"
         },
         "duplicate": {
+          "type": "boolean"
+        },
+        "applied": {
           "type": "boolean"
         }
       },
@@ -5758,6 +5797,14 @@
         "responderId": {
           "type": "string",
           "minLength": 1
+        },
+        "acceptanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptingConversationRef": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -5796,6 +5843,10 @@
         },
         "text": {
           "type": "string"
+        },
+        "acceptanceId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -5987,6 +6038,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/NotesReply"
+          }
+        },
+        "acceptances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesAcceptance"
           }
         }
       },
@@ -6242,6 +6299,130 @@
         "paneId",
         "committedAt",
         "cleanImage"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAcceptance": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptingConversationRef": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptedAt": {
+          "type": "integer"
+        },
+        "retiredAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "noteId",
+        "revisionId",
+        "acceptanceId",
+        "responderId",
+        "acceptingConversationRef",
+        "acceptedAt",
+        "retiredAt"
+      ],
+      "additionalProperties": false
+    },
+    "NotesRequeue": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.requeue"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retirementId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptingConversationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retired": {
+          "const": true
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "retirementId",
+        "requestId",
+        "acceptanceId",
+        "responderId",
+        "acceptingConversationRef",
+        "retired"
       ],
       "additionalProperties": false
     }

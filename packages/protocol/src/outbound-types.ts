@@ -1195,6 +1195,8 @@ export type NotesRequest = {
   createdAt: number;
   responderId: string | null;
   acceptedAt: number | null;
+  acceptanceId?: string | null;
+  acceptingConversationRef?: string | null;
 };
 
 export type NotesReply = {
@@ -1205,6 +1207,7 @@ export type NotesReply = {
   responderId: string;
   text: string;
   createdAt: number;
+  acceptanceId?: string | null;
 };
 
 export type NotesFilter = {
@@ -1221,6 +1224,7 @@ export type NotesReceipt = {
   committedAt: number;
   sequence: string;
   duplicate: boolean;
+  applied?: boolean;
 };
 
 export type NotesSave = {
@@ -1247,6 +1251,8 @@ export type NotesAccept = {
   id: string;
   requestId: string;
   responderId: string;
+  acceptanceId?: string;
+  acceptingConversationRef?: string;
 };
 
 export type NotesReplyWrite = {
@@ -1257,6 +1263,7 @@ export type NotesReplyWrite = {
   requestId: string;
   responderId: string;
   text: string;
+  acceptanceId?: string;
 };
 
 export type NotesClose = {
@@ -1305,6 +1312,7 @@ export type NotesGot = {
   revisions: Array<NotesRevision>;
   requests: Array<NotesRequest>;
   replies: Array<NotesReply>;
+  acceptances?: Array<NotesAcceptance>;
 };
 
 export type NotesAssetGet = {
@@ -1370,4 +1378,27 @@ export type NotesLegacy = {
   conversationRef?: string;
 };
 
-export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged;
+export type NotesAcceptance = {
+  requestId: string;
+  noteId: string;
+  revisionId: string;
+  acceptanceId: string | null;
+  responderId: string;
+  acceptingConversationRef: string | null;
+  acceptedAt: number;
+  retiredAt: number | null;
+};
+
+export type NotesRequeue = {
+  v: 1;
+  type: "notes.requeue";
+  id: string;
+  retirementId: string;
+  requestId: string;
+  acceptanceId: string | null;
+  responderId: string;
+  acceptingConversationRef: string;
+  retired: true;
+};
+
+export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged | NotesRequeue;

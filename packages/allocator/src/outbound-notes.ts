@@ -87,13 +87,14 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
     for (const waiter of waiters) void poll(waiter);
   }
   await notes.prune();
+  fleet.onNotesChanged(changed);
 
   return {
     async receive(socket, message) {
       const contract = commands.get(message.type);
       if (!contract || !conforms(message, contract, schema.$defs)) throw new FleetError('invalid_message', 'Expected the Notes store-v1 message shape');
       if (!fleet.available) throw new FleetError('service_unavailable', 'Fleet storage is temporarily unavailable');
-      if (await notes.prune()) changed();
+      if (await notes.prune()) fleet.notifyNotesChanged();
       const send = (type: string, fields: Fields) => socket.send({ type, id: message.id, ...fields });
       let receipt;
       switch (message.type) {
@@ -139,7 +140,7 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
       // The witnessed write has returned before any receipt or consumer hint.
       // Reply failure cannot erase a committed write or suppress other readers.
       try { await send('notes.committed', { receipt }); }
-      finally { changed(); }
+      finally { fleet.notifyNotesChanged(); }
     },
     closed(socket) {
       for (const waiter of waiters) if (waiter.socket === socket) {
