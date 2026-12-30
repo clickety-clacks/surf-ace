@@ -14,6 +14,10 @@ import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/proto
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
 import { AnnotationRecordRejected, type AnnotationSession, type PendingAnnotation } from "./annotations/delivery.js";
 
+import type { NotesSession } from "./notes/delivery.js";
+import type { LocalNote } from "./notes/outbox.js";
+import type { NotesGot, NotesReceipt } from "@surf-ace/protocol/outbound";
+
 type Envelope = { v: 1; type: string; id: string };
 type Reply = Envelope & {
   fleetId: string;
@@ -75,6 +79,7 @@ class Connection {
   binding?: PresentingSession;
   joined = false;
   annotationsStarted = false;
+  notesSupported = false;
 
   constructor(url: string, staging: string, onCommand: (message: Command, media: MediaLane) => Promise<object>) {
     this.socket = new WebSocket(url, { maxPayload: 0, perMessageDeflate: false });
@@ -186,6 +191,8 @@ type FleetHooks = {
   status: (status: string) => void;
   command: (command: Command, media: MediaLane) => Promise<object>;
   annotations: (session?: AnnotationSession) => void;
+  notes: (session?: NotesSession) => void;
+  notesChanged: () => void;
   trustBadges: (presenting?: NonNullable<Connection["binding"]>) => void;
   onAssignment: () => void;
 };
@@ -305,7 +312,7 @@ export class Fleet {
     connection.socket.once("close", () => {
       if (this.connection !== connection) return;
       this.connection = undefined;
-      if (connection.joined) this.hooks.annotations();
+      if (connection.joined) { this.hooks.annotations(); this.hooks.notes(); }
       if (this.stopped) return;
       if (expectedFleet) this.dial(url, false);
       else this.schedule();
@@ -384,6 +391,7 @@ export class Fleet {
     if (welcome.type !== "welcome") throw new Error("Expected fleet welcome");
     if (wantedFleet && wantedFleet !== welcome.fleetId) throw new Error("Fleet changed after discovery");
     if (prior && prior.installationId !== welcome.installationId) throw new Error("Fleet returned a different installation ID");
+    connection.notesSupported = (welcome as unknown as { capabilities?: Capabilities }).capabilities?.notes?.includes("store-v1") ?? false;
     connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
     await this.store.order(async () => {
       if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
@@ -500,6 +508,20 @@ export class Fleet {
         fleetId: connection.binding!.fleetId,
         appendAnnotation: (pending) => this.appendAnnotation(connection, pending),
       });
+      if (connection.notesSupported) {
+        this.hooks.notes({ fleetId: connection.binding!.fleetId,
+          save: note => this.saveNote(connection, note),
+          send: note => this.notesWrite(connection, "notes.send", {
+            requestId: note.requestId, noteId: note.revision.noteId, revisionId: note.revision.revisionId,
+            viewId: note.revision.views[0]?.viewId ?? null }),
+          get: async note => {
+            const reply = await connection.ask("notes.get", { noteId: note.revision.noteId });
+            if (reply.type !== "notes.got") throw new Error("Expected Notes history");
+            return reply as unknown as NotesGot;
+          },
+        });
+        void this.watchNotes(connection);
+      }
     }
     this.hooks.onAssignment();
   }
@@ -531,6 +553,40 @@ export class Fleet {
       await this.store.save(state);
       return true;
     });
+  }
+
+  private async notesWrite(connection: Connection, type: string, fields: object): Promise<NotesReceipt> {
+    const reply = await connection.ask(type, fields);
+    const receipt = (reply as unknown as { receipt?: NotesReceipt }).receipt;
+    if (reply.type !== "notes.committed" || !receipt) throw new Error("Expected durable Notes receipt");
+    return receipt;
+  }
+
+  private async saveNote(connection: Connection, note: LocalNote) {
+    const uploads = Object.entries(note.assets).map(([sha256, encoded]) => {
+      const bytes = Buffer.from(encoded, "base64");
+      return connection.transfers.offer(bytes, { sha256, byteLength: String(bytes.length), mediaType: "image/png" });
+    });
+    try { return await this.notesWrite(connection, "notes.save", { revision: note.revision, uploads }); }
+    finally { for (const upload of uploads) connection.transfers.forgetOffer(upload.transferId); }
+  }
+
+  private async watchNotes(connection: Connection) {
+    let after = "0";
+    let failures = 0;
+    while (this.connection === connection && !connection.lifetime.signal.aborted) {
+      try {
+        const reply = await connection.ask("notes.changes", { after, wait: true });
+        if (reply.type !== "notes.changed") throw new Error("Expected Notes changes");
+        after = (reply as unknown as { sequence: string }).sequence;
+        this.hooks.notesChanged();
+        failures = 0;
+      } catch {
+        if (connection.lifetime.signal.aborted) return;
+        await pause(Math.random() * Math.min(30_000, 250 * 2 ** failures++), undefined,
+          { signal: connection.lifetime.signal }).catch(() => {});
+      }
+    }
   }
 
   private async appendAnnotation(connection: Connection, pending: PendingAnnotation) {

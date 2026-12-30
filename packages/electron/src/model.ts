@@ -104,6 +104,7 @@ type FleetOwnership = {
   offeredWindows: string[];
 };
 export type State = {
+  notes?: import("./notes/outbox.js").NotesOutbox;
   annotations: AnnotationOutboxState;
   nextRef: string;
   unsubmittedRefs?: string[];

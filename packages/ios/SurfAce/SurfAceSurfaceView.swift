@@ -1967,7 +1967,18 @@ private struct SurfAcePaneControls: View {
                 .accessibilityIdentifier("hand.draw")
                 .disabled(pane.annotationDonePending)
 
+                if pane.annotationDeliveryStatus != nil {
+                    Button("Retry sync") { runtime.retryNotesSync() }
+                        .buttonStyle(SurfAceGlassButtonStyle())
+                }
                 if pane.annotationMode {
+                    Button("Send") {
+                        runtime.setAnnotationMode(surfaceId: surface.surfaceId, paneId: pane.paneId,
+                            enabled: false, fingerDrawEnabled: false, source: "notes-send")
+                    }
+                    .disabled(pane.annotationDonePending)
+                    .buttonStyle(SurfAceGlassButtonStyle())
+                    .accessibilityIdentifier("Send")
                     Button {
                         runtime.setAnnotationMode(
                             surfaceId: surface.surfaceId,

@@ -124,6 +124,10 @@ parts.annotate = element("div", "pill annotation-pill", root);
 parts.draw = button(parts.annotate, "draw");
 parts.done = button(parts.annotate, "draw");
 parts.done.textContent = "Done";
+parts.send = button(parts.annotate, "send");
+parts.send.textContent = "Send";
+parts.noteStatus = button(parts.annotate, "retryNotes");
+parts.noteStatus.setAttribute("aria-live", "polite");
 parts.pop = element("div", "pill pop", root);
 parts.toggle = button(parts.pop, "popOut");
 
@@ -165,6 +169,10 @@ function renderControls(state) {
   parts.draw.title = state.annotation || "Draw on pane";
   parts.draw.setAttribute("aria-pressed", String(state.drawing));
   parts.done.hidden = !state.drawing;
+  parts.send.hidden = !state.drawing;
+  parts.noteStatus.hidden = !state.annotation;
+  parts.noteStatus.textContent = state.annotation || "";
+  parts.noteStatus.title = "Retry Notes sync";
   parts.pop.hidden = state.minimized || !state.canPop;
   icon(parts.toggle, state.popped ? "restore" : "expand", state.popped ? "Restore pane layout" : "Expand pane");
   parts.toggle.setAttribute("aria-pressed", String(state.popped));

@@ -43,6 +43,8 @@ final class SurfAceFleetSession {
     private var binding: SurfAceFleetBinding?
     private var sessionId: String?
     private var confirmed: Int64?
+    private var notesSupported = false
+    private var notesWatcher: Task<Void, Never>?
 
     init(runtime: SurfAceRuntime, fixture: SurfAceFleetDiscoveryFixture?) {
         self.runtime = runtime
@@ -126,6 +128,59 @@ final class SurfAceFleetSession {
         guard publisher == nil, let connection, binding != nil,
               runtime?.outboundInventoryRevision != confirmed else { return }
         publisher = Task { await publish(on: connection) }
+    }
+
+    private func exchangeNote(_ operation: String, note: SurfAceLocalNote,
+                              on socket: SurfAceFleetConnection) async throws -> SurfAceFleetFields {
+        var fields: SurfAceFleetFields
+        var files: [URL] = []
+        defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+        switch operation {
+        case "notes.save":
+            guard let runtime else { throw CancellationError() }
+            var uploads: [SurfAceLocklessJSON] = []
+            for bytes in note.assets.values {
+                let file = runtime.outboundAnnotationTransferFile()
+                files.append(file)
+                try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
+                let blob = try await socket.offerFile(file, mediaType: "image/png")
+                uploads.append(try .fleetEncode(blob))
+            }
+            fields = ["revision": .object(note.revision), "uploads": .array(uploads)]
+        case "notes.send":
+            guard let request = note.requestId else { throw CancellationError() }
+            fields = ["requestId": .string(request), "noteId": .string(note.noteId),
+                "revisionId": .string(note.revisionId), "viewId": note.viewId.map(SurfAceLocklessJSON.string) ?? .null]
+        default: fields = ["noteId": .string(note.noteId)]
+        }
+        let reply = try await socket.exchange(operation, fields: fields)
+        try reply.require(operation == "notes.get" ? "notes.got" : "notes.committed")
+        if operation == "notes.get" { return reply.fields }
+        guard let receipt = reply.fields["receipt"]?.fleetObject else {
+            throw SurfAceFleetError("invalid_message", "Notes write returned no durable receipt")
+        }
+        return receipt
+    }
+
+    private func watchNotes(on socket: SurfAceFleetConnection) async {
+        var after = "0"
+        var ceiling = 0.25
+        while !Task.isCancelled, socket === connection {
+            do {
+                let reply = try await socket.exchange("notes.changes", fields: ["after": .string(after), "wait": .bool(true)])
+                try reply.require("notes.changed")
+                guard let sequence = reply.fields["sequence"]?.fleetString else {
+                    throw SurfAceFleetError("invalid_message", "Notes changes returned no sequence")
+                }
+                after = sequence
+                runtime?.retryNotesSync()
+                ceiling = 0.25
+            } catch {
+                if Task.isCancelled || socket !== connection { return }
+                try? await Task.sleep(for: .seconds(Double.random(in: 0...ceiling)))
+                ceiling = min(30, ceiling * 2)
+            }
+        }
     }
 
     private func appendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
@@ -232,6 +287,7 @@ final class SurfAceFleetSession {
         try await socket.start()
         let reply = try await socket.exchange("hello", fields: identity(role: "display", saved: saved))
         try reply.require("welcome")
+        notesSupported = reply.fields["capabilities"]?.fleetObject?["notes"]?.fleetArray?.contains(.string("store-v1")) == true
         try Task.checkCancellation()
         guard reply.fields["fleetId"]?.fleetString == fleet,
               let id = reply.fields["installationId"]?.fleetString,
@@ -295,6 +351,13 @@ final class SurfAceFleetSession {
                             return try await self.appendAnnotation(record, on: socket)
                         }))
                 }
+                if notesSupported, notesWatcher == nil, let binding {
+                    runtime.setNotesSession(fleetId: binding.fleetId) { [weak self] operation, note in
+                        guard let self, self.connection === socket else { throw CancellationError() }
+                        return try await self.exchangeNote(operation, note: note, on: socket)
+                    }
+                    notesWatcher = Task { [weak self] in await self?.watchNotes(on: socket) }
+                }
                 if runtime.outboundInventoryRevision == confirmed { return }
                 ceiling = 1
             } catch let refusal as SurfAceFleetError where ["stale_inventory", "retired_ref", "invalid_inventory", "stale_assignment"].contains(refusal.code) {
@@ -357,6 +420,10 @@ final class SurfAceFleetSession {
     }
 
     private func endSession() {
+        notesWatcher?.cancel()
+        notesWatcher = nil
+        notesSupported = false
+        runtime?.setNotesSession(fleetId: nil)
         publisher?.cancel()
         publisher = nil
         if binding != nil { runtime?.setOutboundAnnotationSession(nil) }
