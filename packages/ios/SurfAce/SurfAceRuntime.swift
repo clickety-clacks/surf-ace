@@ -7403,7 +7403,8 @@ extension SurfAceRuntime {
                 }
                 if !enabled, send, let reference = outbound.annotationReferences?[pane.history.visible.historyEntryId],
                    let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) {
-                    outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                    let requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                    outbound.localNotes?[index].requestId = requestId
                 }
                 pane.annotationMode = enabled
                 surface.panes[String(paneId)] = pane
@@ -7613,7 +7614,8 @@ extension SurfAceRuntime {
                           let reference = outbound.annotationReferences?[entry.historyEntryId] else { return }
                     try outbound.materializePendingNotes()
                     if let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) {
-                        outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                        let requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                        outbound.localNotes?[index].requestId = requestId
                     } else {
                         let id = UUID().uuidString.lowercased()
                         var notes = outbound.localNotes ?? []
