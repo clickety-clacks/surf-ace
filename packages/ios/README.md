@@ -59,3 +59,14 @@ xcodebuild -project packages/ios/SurfAce.xcodeproj -scheme SurfAce \
 Xcode Cloud embeds its source commit in the app. Builds from an exported source tree can set `SURF_ACE_SOURCE_COMMIT` to the exact checkout commit. The fleet hello reports that commit, release version, and Apple platform.
 
 For attended iPad acceptance, record the Cloud commit and build numbers for both builds. Check finger and Pencil drawing, offline Done and retry, orientation changes with the same frozen frame geometry, and disconnect and rejoin across Wi-Fi changes. Install the second Cloud build over the first and verify that private enrollment, panes, history and queued drawing frames survive. Attribute these observations separately from Simulator evidence.
+
+## Notes on the drawing surface
+
+Done keeps a note quietly; Send saves and queues a request for that captured
+revision. Send is also available on the saved view after Done. Local save,
+fleet receipt, acceptance and answer are separate statuses, with replies shown
+on the note. Retry sync keeps the same IDs and original image bytes. When the
+fleet does not advertise Notes support, work stays on the device and the
+existing drawing journal continues. Local migration archives original frames
+and ordered delivery identities before removing anything from that queue;
+legacy feed retention remains unchanged during this transition.

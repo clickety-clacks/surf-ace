@@ -4,6 +4,7 @@ import type { AnnotationSource, CompletedAnnotationFrame } from "../annotations/
 
 export type LocalNote = {
   sourceKey: string;
+  fingerprint?: string;
   fleetId: string | null;
   revision: NotesRevision;
   assets: Record<string, string>;
@@ -13,6 +14,7 @@ export type LocalNote = {
   history?: Pick<NotesGot, "requests" | "replies">;
   failure?: string;
 };
+export type NoteMigration = { frame: CompletedAnnotationFrame; source: AnnotationSource; origin: Record<string, unknown> };
 export type NotesOutbox = { records: LocalNote[] };
 export const emptyNotes = (): NotesOutbox => ({ records: [] });
 
@@ -20,7 +22,14 @@ export const emptyNotes = (): NotesOutbox => ({ records: [] });
 export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, source: AnnotationSource,
   origin: Record<string, unknown>, send = false): LocalNote {
   const sourceKey = `${source.windowRef}/${source.paneRef}/${frame.frameId}`;
-  let note = outbox.records.find(record => record.sourceKey === sourceKey);
+  const fingerprint = createHash("sha256").update(JSON.stringify({
+    entryId: frame.entryId, presentationRevision: frame.presentationRevision, viewport: frame.viewport,
+    strokes: frame.strokes, image: frame.image, markedPreview: frame.markedPreview,
+    notesContext: frame.notesContext, contextKey: frame.contextKey, url: frame.url, conversationRef: frame.conversationRef,
+  })).digest("hex");
+  const previous = outbox.records.findLast(record => record.sourceKey === sourceKey ||
+    record.revision.views.some(view => view.origin.frameId === frame.frameId));
+  let note = previous?.fingerprint === fingerprint ? previous : undefined;
   if (!note) {
     if (!frame.markedPreview) throw new Error("The saved drawing needs its marked preview before Notes migration");
     const assets: Record<string, string> = {};
@@ -30,14 +39,14 @@ export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, s
       assets[sha256] = base64;
       return { sha256, byteLength: String(bytes.length), mediaType: "image/png" };
     };
-    note = { sourceKey, fleetId: source.fleetId, assets, revision: {
-      noteId: randomUUID(), revisionId: randomUUID(), parentRevisionId: null, savedAt: frame.updatedAt,
+    note = { sourceKey, fingerprint, fleetId: previous?.fleetId ?? source.fleetId, assets, revision: {
+      noteId: previous?.revision.noteId ?? randomUUID(), revisionId: randomUUID(), parentRevisionId: previous?.revision.revisionId ?? null, savedAt: frame.updatedAt,
       views: [{ viewId: randomUUID(), formatVersion: 1, coordinateSpace: "viewport-points",
         viewport: frame.viewport, presentationRevision: frame.presentationRevision,
         cleanImage: asset(frame.image), markedPreview: asset(frame.markedPreview), strokes: frame.strokes,
         origin: { ...origin, windowRef: source.windowRef, paneRef: source.paneRef, entryId: frame.entryId,
           frameId: frame.frameId, windowAssignment: source.windowAssignment, paneAssignment: source.paneAssignment },
-        context: { contextKey: frame.contextKey, url: frame.url, openedAt: frame.openedAt },
+        context: { ...frame.notesContext, contextKey: frame.contextKey, url: frame.url, openedAt: frame.openedAt },
         conversationRef: frame.conversationRef }],
     } };
     outbox.records.push(note);

@@ -24,7 +24,7 @@ export type LocalEdit =
   { action: "split"; windowRef: string; paneRef: string; direction?: "horizontal" | "vertical" } |
   { action: "resize"; windowRef: string; paneRef: string; splitId: string; weights: number[] } |
   { action: "scale"; windowRef: string; paneRef: string; scale: number } |
-  { action: "retryNotes" | "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
+  { action: "sendNote" | "retryNotes" | "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
   { action: "url"; windowRef: string; paneRef: string; url: string };
 
 const origin = "surf-view://app";
@@ -232,6 +232,8 @@ export type BrowserLifecycleHooks = {
 };
 
 export class Views {
+  private notesConnected = false;
+  setNotesConnected(connected: boolean) { this.notesConnected = connected; this.redraw(); }
   readonly browserEpoch = randomUUID();
   private documentCounter = 0;
   private frames = new Map<string, Frame>();
@@ -356,7 +358,11 @@ export class Views {
         frame.popOut = frame.popOut === pane.ref ? undefined : pane.ref;
         this.redraw();
       } else if (action === "send") {
-        void frame.window.webContents.executeJavaScript(`toggleDrawing(${JSON.stringify(id)}, true)`).catch(error => this.setError(String(error)));
+        if (this.drawings.has(id)) {
+          void frame.window.webContents.executeJavaScript(`toggleDrawing(${JSON.stringify(id)}, true)`).catch(error => this.setError(String(error)));
+        } else {
+          void this.local({ action: "sendNote", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
+        }
       } else if (action === "retryNotes") {
         void this.local({ action: "retryNotes", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       } else if (action === "draw") {
@@ -726,8 +732,9 @@ export class Views {
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
         const savedDelivery = saved && deliveryState(state.annotations, saved.eventId);
         const delivery = savedDelivery?.phase;
-        const note = saved && state.notes?.records.find(note => note.sourceKey.endsWith(`/${saved.frame.frameId}`));
-        const noteText = note && [noteStatus(note), ...(note.history?.replies.map(reply => reply.text) ?? [])].join(" · ");
+        const note = saved && state.notes?.records.findLast(note => note.sourceKey.endsWith(`/${saved.frame.frameId}`));
+        const noteText = note && noteStatus(note) + (!this.notesConnected &&
+          (!note.saveReceipt || (note.requestId && !note.sendReceipt)) ? " · Notes sync unavailable" : "");
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
         const minimized = !!frame.overlays.get(pane.id)?.minimized && !draft && frame.popOut !== ref;
@@ -736,6 +743,7 @@ export class Views {
         const web = entry?.kind === "url";
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
+          noteReplies: note?.history?.replies.map(reply => reply.text) ?? [],
           annotation: noteText ?? (saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : savedDelivery?.phase === "saved" && savedDelivery.deferred ? "Saved locally · Delivery deferred" : "Saved locally" : ""),
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
           provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
@@ -1319,6 +1327,8 @@ export class Views {
       `prepareDrawingImages(${JSON.stringify({ image: (image.page?.toPNG() ?? image.bytes).toString("base64"), strokes: [], viewport: image.viewport })})`);
     const draft: CompletedAnnotationFrame = {
       formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: entry?.provenance?.conversationRef,
+      notesContext: { selection: this.read(pane.ref, entry?.entryId ?? null).selection, provenance: entry?.provenance,
+        contentRevision: pane.contentRevision, scrollOffset: image.viewport.scrollOffset },
       frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
       presentationRevision: image.presentationRevision, viewport: { ...image.viewport, scale: prepared.scale },
       openedAt: at, updatedAt: at, strokes: [],

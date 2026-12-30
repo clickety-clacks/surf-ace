@@ -422,7 +422,10 @@ final class SurfAceRuntime {
             withDurableEdit: { [weak self] edit in
                 guard let self else { throw CancellationError() }
                 let adapter = try self.ensureLocklessAdapter()
-                try await adapter.outboundEdit { state in try state.outbound?.editAnnotations(edit) }
+                try await adapter.outboundEdit { state in
+                    try state.outbound?.archivePendingNotes()
+                    try state.outbound?.editAnnotations(edit)
+                }
                 self.projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
             },
             reportFailure: { error in
@@ -7191,8 +7194,12 @@ extension SurfAceRuntime {
               !image.isEmpty else {
             throw SurfAceFleetError("capture_unavailable", "The drawing source changed while its frame was being captured")
         }
+        var context: SurfAceFleetFields = ["contentId": entry.contentId.map(SurfAceLocklessJSON.string) ?? .null,
+            "contentRevision": .integer(entry.revision), "provenance": try .fleetEncode(entry.provenance)]
+        if let selection = snapshot.selection { context["selection"] = try .fleetEncode(selection) }
+        if let page = pane.lastPage { context["page"] = .object(["page": .integer(Int64(page.page)), "totalPages": .integer(Int64(page.totalPages))]) }
         return SurfAceOutboundDrawingDraft(
-            conversationRef: entry.provenance.conversationRef,
+            notesContext: context, conversationRef: entry.provenance.conversationRef,
             entryId: entry.historyEntryId, frameId: UUID().uuidString.lowercased(),
             windowRef: windowRef, paneRef: paneRef, fleetId: fleet, url: sourceURL,
             presentationRevision: presentationRevision, openedAt: openedAt, updatedAt: timestampNow(),
@@ -7372,7 +7379,7 @@ extension SurfAceRuntime {
                     var eventId = ""
                     let completed = try draft.completed()
                     try outbound.editAnnotations { eventId = try $0.stageDone(completed, source: origin) }
-                    try outbound.saveNote(completed, source: origin, send: send)
+                    try outbound.saveNote(completed, source: origin, origin: ["sourceEventId": .string(eventId)], send: send)
                     var references = outbound.annotationReferences ?? [:]
                     references[draft.entryId] = SurfAceOutboundAnnotationReference(eventId: eventId, frameId: draft.frameId)
                     outbound.annotationReferences = references
@@ -7431,10 +7438,13 @@ extension SurfAceRuntime {
             for pane in surface.panes {
                 guard let entry = state.liveSurfaces[surface.surfaceId]?.panes[String(pane.paneId)]?.history.visible,
                       entry.contentId == pane.currentEntry.contentId else { continue }
+                pane.noteReplies = []
                 let status = outboundAnnotationStatus(outbound, entryId: entry.historyEntryId)
                 if let reference = outbound.annotationReferences?[entry.historyEntryId],
-                   let note = outbound.localNotes?.first(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) {
-                    pane.annotationDeliveryStatus = ([note.status] + note.replies).joined(separator: " · ")
+                   let note = outbound.localNotes?.last(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) {
+                    pane.annotationDeliveryStatus = note.status + (notesSession == nil &&
+                        (note.saveReceipt == nil || (note.requestId != nil && note.sendReceipt == nil)) ? " · Notes sync unavailable" : "")
+                    pane.noteReplies = note.replies
                     continue
                 }
                 switch status["delivery"]?.fleetString {
@@ -7472,13 +7482,7 @@ extension SurfAceRuntime {
                     let adapter = try ensureLocklessAdapter()
                     try await adapter.outboundEdit { state in
                         guard var outbound = state.outbound else { return }
-                        for (original, source, identity) in outbound.annotationOutbox.notesMigrationFrames() {
-                            let key = "\(source.windowRef)/\(source.paneRef)/\(original.frameId)"
-                            if outbound.localNotes?.contains(where: { $0.sourceKey == key }) == true { continue }
-                            var frame = original
-                            if frame.markedPreview == nil { try frame.prepareImages() }
-                            try outbound.saveNote(frame, source: source, origin: identity.mapValues(SurfAceLocklessJSON.string))
-                        }
+                        try outbound.materializePendingNotes()
                         state.outbound = outbound
                     }
                     for original in adapter.committedRegistrationSnapshot().outbound?.localNotes ?? [] {
@@ -7527,6 +7531,33 @@ extension SurfAceRuntime {
                 }
             }
             if notesSession?.id == session.id { notesDeliveryTask = nil }
+        }
+    }
+}
+
+extension SurfAceRuntime {
+    func sendNote(surfaceId: String, paneId: Int) {
+        guard let pane = pane(surfaceId: surfaceId, paneId: paneId) else { return }
+        if pane.annotationMode {
+            setAnnotationMode(surfaceId: surfaceId, paneId: paneId, enabled: false,
+                              fingerDrawEnabled: false, source: "notes-send")
+            return
+        }
+        Task { @MainActor in
+            do {
+                let adapter = try ensureLocklessAdapter()
+                try await adapter.outboundEdit { state in
+                    guard var outbound = state.outbound,
+                          let entry = state.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible,
+                          let reference = outbound.annotationReferences?[entry.historyEntryId] else { return }
+                    try outbound.materializePendingNotes()
+                    guard let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) else { return }
+                    outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                    state.outbound = outbound
+                }
+                projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+                retryNotesSync()
+            } catch { pane.toast = error.localizedDescription }
         }
     }
 }

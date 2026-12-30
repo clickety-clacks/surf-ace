@@ -22,6 +22,8 @@ export type LiveAnnotationDelta = {
 };
 
 export type CompletedAnnotationFrame = {
+  /** Captured local context for Notes; excluded from the transitional journal wire frame. */
+  notesContext?: Record<string, unknown>;
   /** Version 1: points from the captured viewport's top-left; scale is PNG pixels per point. */
   formatVersion?: 1;
   coordinateSpace?: "viewport-points";
@@ -303,7 +305,7 @@ function payloadRecord(window: SourceWindow, pending: PendingPayload, transferId
   if (pending.kind === "live_delta") {
     return { bytes: undefined, record: { ...base, kind: pending.kind, ...pending.delta } };
   }
-  const { entryId, presentationRevision, image, ...frame } = pending.frame;
+  const { entryId, presentationRevision, image, notesContext: _notesContext, ...frame } = pending.frame;
   const bytes = Buffer.from(image, "base64");
   return {
     bytes,

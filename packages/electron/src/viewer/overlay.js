@@ -128,6 +128,9 @@ parts.send = button(parts.annotate, "send");
 parts.send.textContent = "Send";
 parts.noteStatus = button(parts.annotate, "retryNotes");
 parts.noteStatus.setAttribute("aria-live", "polite");
+parts.noteStatus.classList.add("note-status");
+parts.noteReplies = element("div", "note-replies pill", root);
+parts.noteReplies.setAttribute("aria-live", "polite");
 parts.pop = element("div", "pill pop", root);
 parts.toggle = button(parts.pop, "popOut");
 
@@ -169,10 +172,14 @@ function renderControls(state) {
   parts.draw.title = state.annotation || "Draw on pane";
   parts.draw.setAttribute("aria-pressed", String(state.drawing));
   parts.done.hidden = !state.drawing;
-  parts.send.hidden = !state.drawing;
+  parts.send.hidden = !state.drawing && !state.annotation;
+  parts.annotate.style.maxWidth = `${Math.max(44, state.room)}px`;
+  parts.noteReplies.style.maxWidth = `${Math.max(44, state.room)}px`;
   parts.noteStatus.hidden = !state.annotation;
   parts.noteStatus.textContent = state.annotation || "";
   parts.noteStatus.title = "Retry Notes sync";
+  parts.noteReplies.hidden = !state.noteReplies?.length || state.minimized;
+  parts.noteReplies.textContent = (state.noteReplies || []).join("\n\n");
   parts.pop.hidden = state.minimized || !state.canPop;
   icon(parts.toggle, state.popped ? "restore" : "expand", state.popped ? "Restore pane layout" : "Expand pane");
   parts.toggle.setAttribute("aria-pressed", String(state.popped));

@@ -334,7 +334,7 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       const eventId = stageDone(state.annotations, frame, source);
       livePane.drawings ??= {};
       livePane.drawings[frame.entryId] = { eventId, frame };
-      saveNote(state.notes ??= emptyNotes(), frame, source, { installationId: state.binding?.installationId }, send);
+      saveNote(state.notes ??= emptyNotes(), frame, source, { installationId: state.binding?.installationId, sourceEventId: eventId }, send);
     }
     await store.save(state);
     if (done) {
@@ -349,7 +349,7 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
 async function migrateLocalNotes() {
   // Copy the original ordered journal prefix before its independent delivery driver can drain it.
   const snapshot = structuredClone(store.state);
-  const candidates: { frame: CompletedAnnotationFrame; source: import("./annotations/outbox.js").AnnotationSource; origin: Record<string, unknown> }[] = [];
+  const candidates: import("./notes/outbox.js").NoteMigration[] = [];
   for (const window of snapshot.annotations.windows) {
     for (const pending of window.pending) {
       if (pending.kind !== "frame_commit") continue;
@@ -363,7 +363,16 @@ async function migrateLocalNotes() {
       source: { fleetId: snapshot.binding?.fleetId ?? snapshot.selectedFleet ?? null, windowRef: window.ref, paneRef: pane.ref },
       origin: { sourceEventId: saved.eventId } });
   }
-  for (const candidate of candidates) {
+  await store.order(async () => {
+    const state = structuredClone(store.state);
+    const archive = state.notesMigration ??= [];
+    for (const candidate of candidates) {
+      const identity = candidate.origin.sourceEventId ?? candidate.frame.frameId;
+      if (!archive.some(saved => (saved.origin.sourceEventId ?? saved.frame.frameId) === identity)) archive.push(candidate);
+    }
+    await store.save(state);
+  });
+  for (const candidate of store.state.notesMigration ?? []) {
     const frame = await views.prepareSavedNote(candidate.frame);
     await store.order(async () => {
       const state = structuredClone(store.state);
@@ -525,7 +534,23 @@ async function reloadFromSource(windowRef: string, paneRef: string) {
 }
 
 async function localEdit(edit: LocalEdit) {
-  if (edit.action === "retryNotes") { notes.wake(); return; }
+  if (edit.action === "sendNote") {
+    const { windowRef, paneRef } = edit;
+    const location = locate(store.state, edit.windowRef, edit.paneRef);
+    const saved = location && savedDrawing(location.pane);
+    if (!saved) return;
+    const frame = await views.prepareSavedNote(saved.frame);
+    await store.order(async () => {
+      const state = structuredClone(store.state);
+      saveNote(state.notes ??= emptyNotes(), frame, { fleetId: state.binding?.fleetId ?? state.selectedFleet ?? null,
+        windowRef, paneRef }, { sourceEventId: saved.eventId }, true);
+      await store.save(state);
+    });
+    views.redraw();
+    notes.wake();
+    return;
+  }
+  if (edit.action === "retryNotes") { await migrateLocalNotes(); notes.wake(); views.redraw(); return; }
   if (edit.action === "reload") return reloadFromSource(edit.windowRef, edit.paneRef);
   const requested = edit;
   let resumeBeforeRequested = false;
@@ -1893,7 +1918,7 @@ async function start() {
     command, status: (status) => views.setStatus(status), present: () => views.present(),
     trustBadges: (presenting) => views.trustBadges(presenting),
     annotations: (session) => annotations.setSession(session),
-    notes: session => notes.setSession(session), notesChanged: () => notes.wake(), onAssignment: () => {
+    notes: session => { notes.setSession(session); views.setNotesConnected(!!session); }, notesChanged: () => notes.wake(), onAssignment: () => {
       pruneBrowserState(store.state);
       annotations.wake();
     },

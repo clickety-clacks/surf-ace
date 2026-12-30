@@ -1207,6 +1207,7 @@ final class SurfAcePaneModel {
     var annotationDoneSpinning = false
     var annotationDoneError: String?
     var annotationDeliveryStatus: String?
+    var noteReplies: [String] = []
     var drawingRestoreWarningVisible = false
     var toast: String?
     var lastViewport = SurfAceViewport(

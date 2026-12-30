@@ -110,6 +110,8 @@ struct SurfAceOutboundWindow: Codable, Equatable, Sendable {
 
 struct SurfAceOutboundState: Codable, Equatable, Sendable {
     var localNotes: [SurfAceLocalNote]?
+    var noteMigrationArchive: [String: SurfAceLocklessJSON]?
+    var noteMigrationOrder: [String]?
     var nextRef: UInt64 = 1
     // Refs created since the last persisted announce can belong to different objects in a restored fleet.
     var unsubmittedRefs: Set<String>?
@@ -563,6 +565,7 @@ struct SurfAceOutboundOwnershipStore: Sendable {
 }
 
 struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
+    var notesContext: SurfAceFleetFields?
     var conversationRef: String?
     let entryId: String
     let frameId: String
@@ -613,7 +616,7 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
 
     func completed() throws -> CompletedAnnotationFrame {
         var frame = CompletedAnnotationFrame(
-            formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: conversationRef,
+            notesContext: notesContext, formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: conversationRef,
             entryId: entryId, presentationRevision: presentationRevision, frameId: frameId,
             contextKey: url ?? entryId, url: url, openedAt: openedAt, updatedAt: updatedAt,
             viewport: try wireViewport(), strokes: wireStrokes(strokes), image: image
@@ -661,6 +664,7 @@ struct SurfAceOutboundJournalOrigin: Codable, Equatable, Sendable {
 // Kept in installation custody, independently of pane history and journal staging.
 struct SurfAceLocalNote: Codable, Equatable, Sendable {
     var sourceKey: String
+    var fingerprint: String?
     var fleetId: String?
     var revision: SurfAceFleetFields
     var assets: [String: Data]
@@ -696,7 +700,16 @@ extension SurfAceOutboundState {
                            origin: SurfAceFleetFields = [:], send: Bool = false) throws {
         let key = "\(source.windowRef)/\(source.paneRef)/\(frame.frameId)"
         var notes = localNotes ?? []
-        if let index = notes.firstIndex(where: { $0.sourceKey == key }) {
+        var frozen = try SurfAceLocklessJSON.fleetEncode(frame).fleetObject ?? [:]
+        frozen.removeValue(forKey: "updatedAt")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let fingerprint = SHA256.hash(data: try encoder.encode(frozen)).map { String(format: "%02x", $0) }.joined()
+        let previousIndex = notes.lastIndex { note in
+            note.sourceKey == key || note.revision["views"]?.fleetArray?.first?.fleetObject?["origin"]?.fleetObject?["frameId"]?.fleetString == frame.frameId
+        }
+        let previous = previousIndex.map { notes[$0] }
+        if let index = previousIndex, notes[index].fingerprint == fingerprint {
             if send { notes[index].requestId = notes[index].requestId ?? UUID().uuidString.lowercased() }
             localNotes = notes
             return
@@ -717,17 +730,69 @@ extension SurfAceOutboundState {
         original["frameId"] = .string(frame.frameId)
         if let assignment = source.windowAssignment { original["windowAssignment"] = try .fleetEncode(assignment) }
         if let assignment = source.paneAssignment { original["paneAssignment"] = try .fleetEncode(assignment) }
-        var context: SurfAceFleetFields = ["contextKey": .string(frame.contextKey), "openedAt": .integer(frame.openedAt)]
+        var context = frame.notesContext ?? [:]
+        context["contextKey"] = .string(frame.contextKey)
+        context["openedAt"] = .integer(frame.openedAt)
         if let url = frame.url { context["url"] = .string(url) }
         var view: SurfAceFleetFields = ["viewId": .string(UUID().uuidString.lowercased()), "formatVersion": .integer(1),
             "coordinateSpace": .string("viewport-points"), "viewport": try .fleetEncode(frame.viewport),
             "presentationRevision": .integer(Int64(frame.presentationRevision)), "strokes": try .fleetEncode(frame.strokes),
             "cleanImage": asset(frame.image), "markedPreview": asset(preview), "origin": .object(original), "context": .object(context)]
         if let conversation = frame.conversationRef { view["conversationRef"] = .string(conversation) }
-        notes.append(SurfAceLocalNote(sourceKey: key, fleetId: source.fleetId,
-            revision: ["noteId": .string(UUID().uuidString.lowercased()), "revisionId": .string(UUID().uuidString.lowercased()),
-                "parentRevisionId": .null, "savedAt": .integer(frame.updatedAt), "views": .array([.object(view)])],
+        notes.append(SurfAceLocalNote(sourceKey: key, fingerprint: fingerprint, fleetId: previous?.fleetId ?? source.fleetId,
+            revision: ["noteId": .string(previous?.noteId ?? UUID().uuidString.lowercased()), "revisionId": .string(UUID().uuidString.lowercased()),
+                "parentRevisionId": previous.map { .string($0.revisionId) } ?? .null, "savedAt": .integer(frame.updatedAt), "views": .array([.object(view)])],
             assets: assets, requestId: send ? UUID().uuidString.lowercased() : nil))
         localNotes = notes
+    }
+}
+
+struct SurfAceNoteMigration: Codable, Sendable {
+    var frame: CompletedAnnotationFrame
+    var fleetId: String?
+    var windowRef: String
+    var paneRef: String
+    var windowAssignment: OutboundAnnotationAssignment?
+    var paneAssignment: OutboundAnnotationAssignment?
+    var identity: [String: String]
+
+    var source: OutboundAnnotationSource {
+        .init(fleetId: fleetId, windowRef: windowRef, paneRef: paneRef,
+              windowAssignment: windowAssignment, paneAssignment: paneAssignment)
+    }
+}
+
+extension SurfAceOutboundState {
+    mutating func archivePendingNotes() throws {
+        var archived = noteMigrationArchive ?? [:]
+        var order = noteMigrationOrder ?? []
+        for (frame, source, identity) in annotationOutbox.notesMigrationFrames() {
+            guard let event = identity["sourceEventId"], archived[event] == nil else { continue }
+            order.append(event)
+            archived[event] = try .fleetEncode(SurfAceNoteMigration(frame: frame, fleetId: source.fleetId,
+                windowRef: source.windowRef, paneRef: source.paneRef, windowAssignment: source.windowAssignment,
+                paneAssignment: source.paneAssignment, identity: identity))
+        }
+        noteMigrationArchive = archived
+        noteMigrationOrder = order
+    }
+}
+
+
+extension SurfAceOutboundState {
+    mutating func materializePendingNotes() throws {
+        try self.archivePendingNotes()
+        for event in self.noteMigrationOrder ?? [] {
+            guard let raw = self.noteMigrationArchive?[event] else { continue }
+            let migration = try raw.fleetDecode(SurfAceNoteMigration.self)
+            let original = migration.frame
+            let source = migration.source
+            let identity = migration.identity
+            let key = "\(source.windowRef)/\(source.paneRef)/\(original.frameId)"
+            if self.localNotes?.contains(where: { $0.sourceKey == key }) == true { continue }
+            var frame = original
+            if frame.markedPreview == nil { try frame.prepareImages() }
+            try self.saveNote(frame, source: source, origin: identity.mapValues(SurfAceLocklessJSON.string))
+        }
     }
 }

@@ -521,7 +521,7 @@ export class Fleet {
           },
         });
         void this.watchNotes(connection);
-      }
+      } else { this.hooks.notes(); }
     }
     this.hooks.onAssignment();
   }

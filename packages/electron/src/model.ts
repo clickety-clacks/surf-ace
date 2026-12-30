@@ -105,6 +105,7 @@ type FleetOwnership = {
 };
 export type State = {
   notes?: import("./notes/outbox.js").NotesOutbox;
+  notesMigration?: import("./notes/outbox.js").NoteMigration[];
   annotations: AnnotationOutboxState;
   nextRef: string;
   unsubmittedRefs?: string[];

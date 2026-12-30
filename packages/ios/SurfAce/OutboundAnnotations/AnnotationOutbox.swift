@@ -54,6 +54,7 @@ struct OutboundAnnotationLiveDelta: Codable, Sendable {
 }
 
 struct CompletedAnnotationFrame: Codable, Sendable {
+    var notesContext: SurfAceFleetFields?
     var formatVersion: Int?
     var coordinateSpace: String?
     var conversationRef: String?

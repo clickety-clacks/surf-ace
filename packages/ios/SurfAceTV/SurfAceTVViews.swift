@@ -188,12 +188,6 @@ struct SurfAceTVPane: View {
                             } else { finishStroke() }
                         }, done: doneDrawing, back: leaveDrawing)
                         .frame(height: 80)
-                        Button("Send") {
-                            finishStroke()
-                            runtime.setAnnotationMode(surfaceId: surface.surfaceId, paneId: pane.paneId,
-                                enabled: false, fingerDrawEnabled: false, source: "notes-send")
-                            drawingControls = false
-                        }.disabled(pane.annotationDonePending)
                         Button("Done") { doneDrawing() }.disabled(pane.annotationDonePending)
                         Button("Back") { leaveDrawing() }
                     }
@@ -232,8 +226,6 @@ struct SurfAceTVPane: View {
             if pane.currentEntry.contentType == .pdf, let page = pane.lastPage {
                 Text("Page \(page.page) of \(page.totalPages)").font(.caption)
             }
-            if let status = pane.annotationDeliveryStatus { Text(status).font(.caption) }
-            Button("Retry sync") { runtime.retryNotesSync() }
             if let warning = pane.toast { Text(warning).font(.caption) }
         }.border(drawingControls ? .yellow : .gray)
     }

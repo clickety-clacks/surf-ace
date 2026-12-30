@@ -19,3 +19,11 @@ order, preserving source event, epoch and sequence where available. It never
 acknowledges or retires legacy delivery. Original records remain available
 until service and display migration evidence have been joined. Neither these
 local copies nor an individual receipt authorizes changing legacy retention.
+
+Send remains available after Done and queues a request for that saved view.
+A retried local save reuses its revision when the captured content is unchanged;
+changed ink creates a child revision and cannot mutate an earlier request.
+Captured selection, scroll, provenance and available page context belong to
+that original revision. Replies are displayed separately from transport status.
+Raw local migration input is archived durably before conversion or legacy
+queue removal, so a failed preview conversion can be retried after relaunch.
