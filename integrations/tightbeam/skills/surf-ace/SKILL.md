@@ -174,9 +174,16 @@ Other harness references remain available through Notes list/wait.
 The bridge reads durable pending routed requests, resolves the captured key
 with `tightbeam list`, and sends a direct `wake --key` naming the request,
 note and revision. Tightbeam delivers an idle session's prompt or queues it
-until a running session's turn boundary. A missing destination becomes
-unassigned. The bridge saves successful dispositions, recovers pending work
-after reconnect, and blocks on store changes between passes. A repeated wake
+until a running session's turn boundary. A successfully resolved missing or
+retired destination becomes unassigned. Lookup and transport failures leave
+requests pending and retry with capped backoff. If a retirement races the wake,
+Tightbeam may redirect the hint: the bridge tries `cancel-wake`, records its
+cancellation readback, and unassigns the request regardless. It never counts a
+redirect as delivery to the original conversation. Its structured disposition
+reports when a redirected hint could not be recalled and may already have
+arrived. The hint contains only a durable request lookup and expected exact
+destination, never note contents. The bridge saves successful dispositions,
+recovers pending work after reconnect, and blocks on store changes between passes. A repeated wake
 uses the same fleet/request key. It never accepts a request, and quiet saves,
 Done, pause, transfer receipts and journal acknowledgements never wake anyone.
 Stop the bridge process to opt out; requests remain queryable in the store.

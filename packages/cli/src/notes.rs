@@ -354,7 +354,19 @@ fn tightbeam(args: &[&str]) -> Result<Value> {
         .output()
         .map_err(local)?;
     if !output.status.success() {
-        // Do not copy diagnostics (which may contain environment details) into public Notes.
+        // Keep diagnostics local; only the supported terminal retirement code changes routing.
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        if diagnostic
+            .lines()
+            .rev()
+            .find_map(|line| serde_json::from_str::<Value>(line).ok())
+            .is_some_and(|value| value["error"]["code"] == "session_retired")
+        {
+            return Err(failure(
+                "session_retired",
+                "The exact captured destination has retired",
+            ));
+        }
         return Err(failure(
             "bridge_failed",
             "Tightbeam command failed; pending work remains in the Notes store",
@@ -370,6 +382,7 @@ fn bridge(
 ) -> Result<Option<Value>> {
     // Snapshot before listing, so a Send racing with list cannot be lost.
     let mut sequence = "0".to_owned();
+    let mut bridge_delay = 250u64;
     loop {
         let round = (|| -> Result<()> {
             let changed = expect_type(
@@ -413,12 +426,14 @@ fn bridge(
                 {
                     continue;
                 }
+                let mut disposition = json!({"requestId":id,"destination":destination});
+                let mut unassigned = true;
                 if sessions
                     .iter()
                     .any(|s| s["sessionKey"] == destination && s["state"] == "active")
                 {
-                    let prompt = format!("Surf Ace request {id} for note {} revision {} is available. Read it with surf-ace notes request {id}; accept before replying.", request["noteId"].as_str().unwrap_or(""), request["revisionId"].as_str().unwrap_or(""));
-                    let response = tightbeam(&[
+                    let prompt = format!("Surf Ace durable request {id}. Expected exact destination: {destination}. Retrieve with surf-ace notes request {id}; accept before replying.");
+                    match tightbeam(&[
                         "wake",
                         "--session",
                         destination,
@@ -426,30 +441,60 @@ fn bridge(
                         &key,
                         "--prompt",
                         &prompt,
-                    ])?;
-                    if response.get("redirectedFrom").is_some() {
-                        committed(
-                            &mut connection,
-                            json!({"type":"notes.unassign", "requestId":id}),
-                        )?;
+                    ]) {
+                        Ok(response)
+                            if response.get("redirectedFrom").is_some_and(|v| !v.is_null())
+                                || response.get("redirectedTo").is_some_and(|v| !v.is_null()) =>
+                        {
+                            let cancellation = match response["wakeId"].as_str() {
+                                Some(wake) => match tightbeam(&["cancel-wake", wake]) {
+                                    Ok(readback) => readback,
+                                    Err(_) => {
+                                        json!({"canceled":false,"reason":"cancellation-failed"})
+                                    }
+                                },
+                                None => json!({"canceled":false,"reason":"no-wake-id"}),
+                            };
+                            let canceled = cancellation["canceled"] == true;
+                            disposition["cancellation"] = cancellation;
+                            disposition["redirected"] = json!(true);
+                            if !canceled {
+                                disposition["limitation"] = json!("The redirected hint could not be recalled and may already have been delivered. It is not delivery to the captured conversation.");
+                            }
+                        }
+                        Ok(_) => unassigned = false,
+                        Err(error) if error["code"] == "session_retired" => (),
+                        Err(error) => return Err(error),
                     }
-                } else {
+                }
+                if unassigned {
                     committed(
                         &mut connection,
                         json!({"type":"notes.unassign", "requestId":id}),
                     )?;
                 }
-                state::save_json(
-                    &path,
-                    &json!({"requestId":id,"result":"notified-or-unassigned"}),
-                )
-                .map_err(local)?;
+                disposition["result"] = json!(if unassigned { "unassigned" } else { "notified" });
+                state::save_json(&path, &disposition).map_err(local)?;
+                if disposition.get("redirected").is_some() {
+                    // Preserve cancellation readback and the delivery limitation in structured output.
+                    println!(
+                        "{}",
+                        json!({"v":1,"type":"notes.bridge.disposition","disposition":disposition})
+                    );
+                }
             }
             sequence = next;
             Ok(())
         })();
         match round {
-            Ok(()) => (),
+            Ok(()) => bridge_delay = 250,
+            Err(error) if error["code"] == "bridge_failed" => {
+                thread::sleep(Duration::from_millis(
+                    (Uuid::new_v4().as_u128() % u128::from(bridge_delay + 1)) as u64,
+                ));
+                bridge_delay = (bridge_delay * 2).min(30_000);
+                sequence = "0".into();
+            }
             Err(error) if interrupted(&error) => {
                 connection = reconnect(state, &connection, controller, hint)?;
                 sequence = "0".into();
