@@ -1,3 +1,5 @@
+import { legacyNoteId } from '@surf-ace/protocol/outbound';
+import { NotesStore } from './notes-store.js';
 import { randomUUID } from 'node:crypto';
 import {
   AnnotationJournal, AnnotationSubscription, JournalError,
@@ -25,7 +27,10 @@ function cursor(value: unknown): Cursor {
 export async function journalTransport(
   store: FleetStore, transfers: Transfers, log: (event: Fields) => void,
 ): Promise<JournalTransport> {
+  const notes = new NotesStore(store);
+  await notes.backfillLegacy();
   const journal = new AnnotationJournal({
+    preserve: (db, producer, sourceId, record, image, origin, committedAt) => notes.preserveLegacy(db, producer.installationId, sourceId, record, image, origin, committedAt),
     read: work => store.read(work),
     write: work => store.write(work),
     resolveOrigin: (db, producer, source) => store.resolveAnnotationSource(db, producer.installationId, source),
@@ -84,7 +89,9 @@ export async function journalTransport(
     const image = content.kind === 'frame_commit' ? await transfers.receive(socket, blob(content.frame.image)) : undefined;
     const accepted = await journal.append({ fleetId: store.fleetId, installationId: socket.installation }, content, image);
     wakeReaders();
-    await socket.send({ type: 'annotation.appended', id: message.id, ...accepted });
+    const noteId = content.kind === 'frame_commit' ? legacyNoteId(socket.installation, content.sourceEpoch, content.sourceEventId) : undefined;
+    await socket.send({ type: 'annotation.appended', id: message.id, ...accepted,
+      ...(noteId === undefined ? {} : { noteId, revisionId: noteId }) });
   }
 
   async function watch(socket: JournalPeer, message: Envelope, key: Consumer): Promise<void> {

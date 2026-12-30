@@ -38,3 +38,90 @@ CREATE TABLE IF NOT EXISTS outbound_pane_parents (
   window_id bigint NOT NULL REFERENCES outbound_objects (object_id),
   PRIMARY KEY (pane_id, window_id)
 );
+
+-- Authoritative Notes state. No reader, journal budget or feed cursor owns it.
+CREATE TABLE IF NOT EXISTS notes_heads (
+  fleet_id text PRIMARY KEY,
+  sequence bigint NOT NULL DEFAULT 0,
+  feed_floor bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS notes (
+  fleet_id text NOT NULL,
+  note_id text NOT NULL,
+  latest_revision_id text NOT NULL,
+  created_at bigint NOT NULL,
+  updated_at bigint NOT NULL,
+  closed_at bigint,
+  PRIMARY KEY (fleet_id, note_id)
+);
+CREATE TABLE IF NOT EXISTS notes_revisions (
+  fleet_id text NOT NULL,
+  revision_id text NOT NULL,
+  note_id text NOT NULL,
+  parent_revision_id text,
+  content jsonb NOT NULL,
+  PRIMARY KEY (fleet_id, revision_id),
+  FOREIGN KEY (fleet_id, note_id) REFERENCES notes ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS notes_blobs (
+  fleet_id text NOT NULL,
+  sha256 text NOT NULL,
+  bytes bytea NOT NULL,
+  PRIMARY KEY (fleet_id, sha256)
+);
+CREATE TABLE IF NOT EXISTS notes_revision_blobs (
+  fleet_id text NOT NULL,
+  revision_id text NOT NULL,
+  sha256 text NOT NULL,
+  PRIMARY KEY (fleet_id, revision_id, sha256),
+  FOREIGN KEY (fleet_id, revision_id) REFERENCES notes_revisions ON DELETE CASCADE,
+  FOREIGN KEY (fleet_id, sha256) REFERENCES notes_blobs
+);
+CREATE TABLE IF NOT EXISTS notes_requests (
+  fleet_id text NOT NULL,
+  request_id text NOT NULL,
+  note_id text NOT NULL,
+  revision_id text NOT NULL,
+  view_id text,
+  conversation_ref text,
+  unassigned boolean NOT NULL,
+  created_at bigint NOT NULL,
+  responder_id text,
+  accepted_at bigint,
+  answered boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (fleet_id, request_id),
+  FOREIGN KEY (fleet_id, note_id) REFERENCES notes ON DELETE CASCADE,
+  FOREIGN KEY (fleet_id, revision_id) REFERENCES notes_revisions
+);
+CREATE TABLE IF NOT EXISTS notes_replies (
+  fleet_id text NOT NULL,
+  reply_id text NOT NULL,
+  request_id text NOT NULL,
+  responder_id text NOT NULL,
+  text text NOT NULL,
+  created_at bigint NOT NULL,
+  PRIMARY KEY (fleet_id, reply_id),
+  FOREIGN KEY (fleet_id, request_id) REFERENCES notes_requests ON DELETE CASCADE
+);
+-- Minimal write tombstones survive history expiry: a late retry must not
+-- recreate a request/reply or resurrect a closed note after its retention.
+CREATE TABLE IF NOT EXISTS notes_receipts (
+  fleet_id text NOT NULL,
+  operation text NOT NULL,
+  entity_id text NOT NULL,
+  digest text NOT NULL,
+  committed_at bigint NOT NULL,
+  sequence bigint NOT NULL,
+  PRIMARY KEY (fleet_id, operation, entity_id)
+);
+-- Coalesced derived feed. Replacing an entry advances feed_floor so readers
+-- can recover by snapshot. No acknowledgement or consumer can retain a row.
+CREATE TABLE IF NOT EXISTS notes_changes (
+  fleet_id text NOT NULL,
+  note_id text NOT NULL,
+  sequence bigint NOT NULL,
+  PRIMARY KEY (fleet_id, note_id),
+  FOREIGN KEY (fleet_id, note_id) REFERENCES notes ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS notes_closed ON notes (fleet_id, closed_at) WHERE closed_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notes_outstanding ON notes_requests (fleet_id, created_at) WHERE NOT answered;

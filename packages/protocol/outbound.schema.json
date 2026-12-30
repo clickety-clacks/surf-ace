@@ -4249,6 +4249,14 @@
         },
         "committedAt": {
           "type": "string"
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -5404,6 +5412,9 @@
           "items": {
             "$ref": "#/$defs/NotesView"
           }
+        },
+        "legacy": {
+          "$ref": "#/$defs/NotesLegacy"
         }
       },
       "required": [
@@ -6178,6 +6189,59 @@
         "sequence",
         "reset",
         "notes"
+      ],
+      "additionalProperties": false
+    },
+    "NotesLegacy": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "type": "object"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committedAt": {
+          "type": "integer"
+        },
+        "cleanImage": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "conversationRef": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "record",
+        "installationId",
+        "sourceId",
+        "windowId",
+        "paneId",
+        "committedAt",
+        "cleanImage"
       ],
       "additionalProperties": false
     }

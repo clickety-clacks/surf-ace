@@ -2,8 +2,38 @@
 
 The fleet service runs one outbound WebSocket endpoint for displays and
 agents. It owns enrollment, confirmed addresses, routing and the annotation
-journal. The display supplies command receipts and continues local work if
+journal and authoritative Notes store. The display supplies command receipts and continues local work if
 the service is unavailable.
+
+## Notes store
+
+The approved [Notes specification](../../specs/notes.md) governs this store.
+The [shared service contract](../protocol/notes-service.md) describes every
+record, message, binary asset and optional bridge consumer. Notes writes use
+this service's existing outbound session and primary/witness transaction path.
+Separate permanent IDs deduplicate revisions, Send requests, acceptances and
+replies across reconnects. A durable Notes receipt follows witness acceptance;
+it is distinct from transfer completion and responder acceptance.
+
+Save/Done creates no request or wake. Only Send creates work for `notes.wait`
+consumers. The optional harness bridge consumes routed pending requests,
+resolves the captured conversation reference and records retired destinations
+with `notes.unassign`; bridge and CLI implementation are separate components.
+
+`fleet.sql` initializes the Notes tables alongside fleet state. Revisions,
+original image blobs and request/reply history are authoritative; the coalesced
+Notes change feed has no reader acknowledgements or unread retention barrier.
+Closed notes expire after 30 days on store maintenance/access, while open notes
+are never automatically deleted. Minimal receipt tombstones prevent a late
+retry from resurrecting an expired note or duplicating a request/reply.
+
+Retained completed annotation frames are copied before startup compaction,
+one image at a time. New completed frames are preserved in the same witnessed
+transaction as their original journal receipt, including original-source
+retries. The legacy record keeps its original context and units. This service
+chunk preserves the journal's current budgets, gaps, acknowledgements and
+retention rules; independently trimming that legacy feed still requires the
+coordinated display/local-work migration and consumer transition.
 
 ## Build and run
 
