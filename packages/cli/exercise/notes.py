@@ -245,7 +245,7 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         claim = writes[-1]["acceptanceId"]
         assert request["status"] == "accepted" and replies == []
         # Another state root may accept with the same responder UUID after retirement.
-        # A new default reply must use this root's own saved claim, never adopt theirs.
+        # A new default reply cannot adopt a claim unconfirmed in this state root.
         request.update(status="pending", unassigned=True)
         for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
             request.pop(field, None)
@@ -253,10 +253,14 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                        responderId="example-responder",
                        acceptingConversationRef="agent:other-accepting-example")
         replies_before = copy.deepcopy(replies)
+        writes_before = copy.deepcopy(writes)
+        files_before = {p.name: p.read_bytes() for p in (root / "reader" / "notes").glob("*.json")}
         stale = await call("reply", "request", "old owner must not answer",
                            "--responder-id", "example-responder", code=1)
         assert stale["code"] == "notes_not_accepted"
-        assert writes[-1]["acceptanceId"] == claim
+        assert writes == writes_before
+        assert {p.name: p.read_bytes() for p in (root / "reader" / "notes").glob("*.json")} == files_before
+        assert request["acceptanceId"] == "another-roots-claim"
         assert replies == replies_before and request["status"] == "accepted"
         # Release that unanswered foreign claim, then let this root accept again.
         request.update(status="pending", unassigned=True)
@@ -288,7 +292,8 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
             return next(r for r in records if r.get("operation", {}).get("operationId") == operation_id)
 
         rejection = "notes_conflict"
-        conflict = await call("reply", "request", "preserve this answer", "--reply-id", "collision", code=1)
+        conflict = await call("reply", "request", "preserve this answer", "--reply-id", "collision",
+                              "--acceptance-id", claim, code=1)
         original = saved_operation(conflict["operationId"])["operation"]
         assert original["message"]["text"] == "preserve this answer"
         assert original["message"]["replyId"] == "collision"
@@ -299,8 +304,8 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
 
         # Accept conflicts and reply-before-accept remain retryable, unlike reply-ID conflicts.
         for command, code in ((("accept", "request"), "notes_conflict"),
-                              (("reply", "request", "waiting for acceptance"), "notes_not_accepted"),
-                              (("reply", "request", "wrong responder"), "notes_not_accepted"),
+                              (("reply", "request", "waiting for acceptance", "--acceptance-id", claim), "notes_not_accepted"),
+                              (("reply", "request", "wrong responder", "--acceptance-id", claim), "notes_not_accepted"),
                               (("reply", "request", "uncertain receipt", "--acceptance-id", "explicit-claim"), "bad_receipt")):
             rejection = code
             failed = await call(*command, code=1)
