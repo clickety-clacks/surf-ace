@@ -321,6 +321,8 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
     };
     if (delta.length) {
       stageLiveDelta(state.annotations, {
+        formatVersion: frame.formatVersion, coordinateSpace: frame.coordinateSpace,
+        presentationRevision: frame.presentationRevision, conversationRef: frame.conversationRef,
         entryId: frame.entryId, frameId: frame.frameId, viewport: frame.viewport, strokes: delta,
         sourceTimestamp: new Date(frame.updatedAt).toISOString(),
       }, source);
@@ -774,8 +776,18 @@ async function command(message: Command, media: MediaLane) {
   }
 }
 
+const contentReplacementActions = new Set(["show", "clear", "history.move", "native.launch", "target.apply"]);
+
+function drawingBlocksCommand(message: Command, pane: Pane): boolean {
+  return contentReplacementActions.has(message.action) && views.drawing(pane.ref);
+}
+
 async function executeCommand(message: Command, key: string, signature: string, staged?: string) {
   let detachFailure: EditError | undefined;
+  const selected = resolve(store.state, message.target);
+  if (selected && drawingBlocksCommand(message, selected.pane)) {
+    return store.order(() => commitCommand(message, key, signature, staged));
+  }
   if (appliance.bridge) {
     try {
       const resuming = !!store.state.receipts[key]?.nativeClose;
@@ -1174,6 +1186,7 @@ async function invokeBrowserCommand(message: Command, key: string, signature: st
           }));
         }
         if (liveView.drawingMode) {
+          views.paneNotice(paneRef, "Finish annotation (Done) to navigate");
           return finish(resultFor(message, "failed", {
             code: "drawing_mode",
             message: "Browser acts are refused while the pane is in drawing mode",
@@ -1469,6 +1482,10 @@ async function commitCommand(message: Command, key: string, signature: string, s
     receipt.paneRef = pane.ref;
     try {
       if (detachFailure) throw detachFailure;
+      if (drawingBlocksCommand(message, pane)) {
+        views.paneNotice(pane.ref, "Finish annotation (Done) to navigate");
+        throw new EditError("annotation_mode_active", "Finish annotation (Done) to navigate");
+      }
       switch (action) {
         case "target.register": {
           if (args.expectedTargetEpoch !== (pane.targetEpoch ?? null)) {
@@ -1506,7 +1523,8 @@ async function commitCommand(message: Command, key: string, signature: string, s
           const name = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
           const friendlyChatName = name(args.friendlyChatName);
           const providerName = name(args.providerName);
-          entry.provenance = { controllerId, requestId, ...(friendlyChatName !== undefined ? { friendlyChatName } : {}),
+          const conversationRef = typeof args.conversationRef === "string" ? args.conversationRef : undefined;
+          entry.provenance = { controllerId, requestId, ...(conversationRef !== undefined ? { conversationRef } : {}), ...(friendlyChatName !== undefined ? { friendlyChatName } : {}),
             ...(providerName !== undefined ? { providerName } : {}) };
           editHistory(state, pane, entry);
           Object.assign(receipt, contentFields(pane));

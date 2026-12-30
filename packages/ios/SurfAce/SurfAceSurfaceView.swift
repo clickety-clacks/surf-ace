@@ -2538,6 +2538,10 @@ private struct SurfAcePaneRepresentable: UIViewRepresentable {
             hostView?.restoreDrawingStrokes(strokes) ?? strokes.isEmpty
         }
 
+        func setAnnotationBackground(_ image: Data?) {
+            hostView?.setAnnotationBackground(image)
+        }
+
         func captureDrawingData() -> Data {
             hostView?.captureDrawingData() ?? Data()
         }
@@ -2836,6 +2840,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
         """
     private let pdfView = PDFView()
     private let canvasView = SurfAceAnnotationCanvasView()
+    private let annotationBackground = UIImageView()
     private let pencilContactRecognizer = SurfAcePencilContactGestureRecognizer()
     private var currentEntry: SurfAcePaneEntry?
     private var pdfPresentationFailed = false
@@ -3603,6 +3608,11 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
 
         addSubview(webView)
         addSubview(pdfView)
+        annotationBackground.translatesAutoresizingMaskIntoConstraints = false
+        annotationBackground.contentMode = .scaleToFill
+        annotationBackground.isUserInteractionEnabled = false
+        annotationBackground.isHidden = true
+        addSubview(annotationBackground)
         addSubview(canvasView)
         browserResponseUnavailable.translatesAutoresizingMaskIntoConstraints = false
         browserResponseUnavailable.text = "Form response unavailable"
@@ -3620,6 +3630,10 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             pdfView.trailingAnchor.constraint(equalTo: trailingAnchor),
             pdfView.topAnchor.constraint(equalTo: topAnchor),
             pdfView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            annotationBackground.leadingAnchor.constraint(equalTo: leadingAnchor),
+            annotationBackground.trailingAnchor.constraint(equalTo: trailingAnchor),
+            annotationBackground.topAnchor.constraint(equalTo: topAnchor),
+            annotationBackground.bottomAnchor.constraint(equalTo: bottomAnchor),
             canvasView.leadingAnchor.constraint(equalTo: leadingAnchor),
             canvasView.trailingAnchor.constraint(equalTo: trailingAnchor),
             canvasView.topAnchor.constraint(equalTo: topAnchor),
@@ -3697,6 +3711,11 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             name: Notification.Name.PDFViewPageChanged,
             object: pdfView
         )
+    }
+
+    func setAnnotationBackground(_ image: Data?) {
+        annotationBackground.image = image.flatMap { UIImage(data: $0) }
+        annotationBackground.isHidden = annotationBackground.image == nil
     }
 
     private func applyCurrentInteractionState() {

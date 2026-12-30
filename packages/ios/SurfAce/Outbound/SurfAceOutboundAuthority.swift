@@ -561,6 +561,7 @@ struct SurfAceOutboundOwnershipStore: Sendable {
 }
 
 struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
+    var conversationRef: String?
     let entryId: String
     let frameId: String
     var windowRef: String
@@ -602,16 +603,21 @@ struct SurfAceOutboundDrawingDraft: Codable, Equatable, Sendable {
     }
 
     func delta(for strokes: [SurfAceAnnotationFrameStroke], at date: String) throws -> OutboundAnnotationLiveDelta {
-        OutboundAnnotationLiveDelta(entryId: entryId, frameId: frameId, viewport: try wireViewport(),
-                                    strokes: wireStrokes(strokes), sourceTimestamp: date)
+        let frozen = Dictionary(uniqueKeysWithValues: self.strokes.map { ($0.strokeId, $0) })
+        return OutboundAnnotationLiveDelta(formatVersion: 1, coordinateSpace: "viewport-points",
+                                    presentationRevision: presentationRevision, conversationRef: conversationRef, entryId: entryId, frameId: frameId, viewport: try wireViewport(),
+                                    strokes: wireStrokes(strokes.compactMap { frozen[$0.strokeId] }), sourceTimestamp: date)
     }
 
     func completed() throws -> CompletedAnnotationFrame {
-        CompletedAnnotationFrame(
+        var frame = CompletedAnnotationFrame(
+            formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: conversationRef,
             entryId: entryId, presentationRevision: presentationRevision, frameId: frameId,
             contextKey: url ?? entryId, url: url, openedAt: openedAt, updatedAt: updatedAt,
             viewport: try wireViewport(), strokes: wireStrokes(strokes), image: image
         )
+        try frame.prepareImages()
+        return frame
     }
 }
 

@@ -45,6 +45,9 @@ enum SurfAceOutboundCommands {
         }
         let (surface, pane) = try outbound.locate(request.target, in: state.liveSurfaces)
         let args = request.arguments
+        if request.action == "show" && pane.annotationMode {
+            throw SurfAceFleetError("annotation_mode_active", "Finish annotation (Done) to navigate")
+        }
         var result: SurfAceFleetFields
         switch request.action {
         case "show":
@@ -254,7 +257,7 @@ enum SurfAceOutboundCommands {
             contentType: material.0,
             historyEntryId: id,
             lastVisibleSequence: updated.history.nextVisibleSequence,
-            provenance: SurfAceLocklessEntryProvenance(friendlyChatName: nil, controllerProductName: request.controllerId),
+            provenance: SurfAceLocklessEntryProvenance(conversationRef: request.arguments["conversationRef"]?.fleetString, friendlyChatName: nil, controllerProductName: request.controllerId),
             revision: updated.history.nextRevision
         )
         updated.history.nextRevision += 1

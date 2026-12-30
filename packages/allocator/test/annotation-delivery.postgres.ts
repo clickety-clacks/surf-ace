@@ -79,7 +79,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     const eventId = stageDone(outbox, original, unnamedSource);
     const saved = JSON.stringify(outbox);
     outbox = JSON.parse(saved) as AnnotationOutboxState;
-    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
+    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved", deferred: false });
     assert.equal(nextPending(outbox, "fleet"), undefined);
     bindFirstFleet(outbox, "fleet");
     reconcileReleases(outbox, "other-fleet", ["9", "10"]);
@@ -103,7 +103,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
 
     // Commit through the production adapter and intentionally discard its reply.
     await journal.append(producer, first.record, first.bytes);
-    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
+    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved", deferred: false });
     const committed = await journal.read({ ...a, leaseId: watchA.leaseId });
     assert.ok(committed.record);
     await pool.end();
@@ -454,6 +454,87 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     }
 
     // Existing publisher record bound reserves a slot for a sticky, independently sealed gap.
+    // Upgrade after the legacy server committed but its receipt was lost.
+    // Construct the old wire representation independently of the current exporter.
+    const legacyProducer = { fleetId: "legacy-upgrade", installationId: "display" };
+    await pool.query("INSERT INTO historical_origins VALUES ('legacy-upgrade','display','9','10',NULL,NULL)");
+    const legacySource = { ...unnamedSource, fleetId: legacyProducer.fleetId };
+    let legacyQueue = emptyAnnotationOutbox();
+    const legacyId = stageDone(legacyQueue, original, legacySource);
+    const beforeUpgrade = nextPending(legacyQueue, legacyProducer.fleetId)!;
+    if (beforeUpgrade.record.kind !== "frame_commit") throw new Error("Expected legacy frame");
+    const { presentationRevision: ignoredRevision, ...oldFrame } = beforeUpgrade.record.frame;
+    const legacyRecord = { ...beforeUpgrade.record, frame: oldFrame };
+    const lost = await journal.append(legacyProducer, legacyRecord, beforeUpgrade.bytes);
+    legacyQueue = JSON.parse(JSON.stringify(legacyQueue));
+    const followingId = stageDone(legacyQueue, { ...original, frameId: "following-upgrade" }, legacySource);
+    const upgradedRetry = nextPending(legacyQueue, legacyProducer.fleetId)!;
+    const recovered = await journal.append(legacyProducer, upgradedRetry.record, upgradedRetry.bytes);
+    assert.equal(recovered.duplicate, true);
+    assert.deepEqual(recovered.cursor, lost.cursor);
+    recordAcceptance(legacyQueue, legacyProducer.fleetId, legacyId, recovered.cursor);
+    const following = nextPending(legacyQueue, legacyProducer.fleetId)!;
+    assert.equal(following.record.sourceEventId, followingId, "Upgrade retry unblocks the following drawing");
+    await journal.append(legacyProducer, following.record, following.bytes);
+
+    // Done saves offline even behind exhausted staging and gaps (product contract §Drawing).
+    const deferredProducer = { fleetId: "offline-completed", installationId: "display" };
+    await pool.query("INSERT INTO historical_origins VALUES ('offline-completed','display','9','10',NULL,NULL)");
+    const deferredSource = { ...named, fleetId: deferredProducer.fleetId };
+    let full = emptyAnnotationOutbox();
+    const modern = { ...original, formatVersion: 1 as const, coordinateSpace: "viewport-points" as const,
+      markedPreview: png.toString("base64") };
+    const prefix = Array.from({ length: 255 }, (_, index) =>
+      stageDone(full, { ...modern, frameId: `full-${index}` }, deferredSource));
+    const earlierGap = stageDone(full, original, deferredSource);
+    const waiting = { ...modern, frameId: "completed-offline" };
+    const completedId = stageDone(full, waiting, deferredSource);
+    const laterGap = stageDone(full, original, deferredSource);
+    const followingCompleted = stageDone(full, { ...modern, frameId: "following-offline" }, deferredSource);
+    assert.notEqual(earlierGap, laterGap, "Losses on either side of Done must remain separate");
+    assert.equal(deliveryState(full, completedId)?.phase, "saved");
+    full = JSON.parse(JSON.stringify(full)); // installation restart before connection
+    finalizeWindow(full, deferredSource.windowRef);
+    full = JSON.parse(JSON.stringify(full)); // final close must retain completed delivery intent
+    const expectedIds = [...prefix, earlierGap, completedId, laterGap, followingCompleted];
+    const seen: string[] = [];
+    for (const id of expectedIds) {
+      const pending = nextPending(full, deferredProducer.fleetId)!;
+      assert.equal(pending.record.sourceEventId, id);
+      if (id === earlierGap || id === laterGap) {
+        assert.equal(pending.record.kind, "source_gap");
+        const sequence = id === earlierGap ? "256" : "258";
+        assert.equal(pending.record.lostFromSequence, sequence);
+        assert.equal(pending.record.lostThroughSequence, sequence);
+      }
+      if (id === completedId) {
+        assert.equal(pending.record.kind, "frame_commit");
+        if (pending.record.kind !== "frame_commit") throw new Error("Expected completed frame");
+        assert.deepEqual(pending.record.frame.strokes, waiting.strokes);
+        assert.deepEqual(pending.record.frame.viewport, waiting.viewport);
+        assert.equal(pending.record.entryId, waiting.entryId);
+        assert.equal(pending.record.source.paneRef, deferredSource.paneRef);
+        assert.equal(pending.bytes!.toString("base64"), waiting.image);
+      }
+      const accepted = await journal.append(deferredProducer, pending.record, pending.bytes);
+      if (id === completedId) {
+        // Server committed, but no receipt reached the display before another restart.
+        full = JSON.parse(JSON.stringify(full));
+        const retry = nextPending(full, deferredProducer.fleetId)!;
+        assert.equal(retry.record.sourceEventId, completedId);
+        assert.equal(retry.record.sourceSequence, pending.record.sourceSequence);
+        const recovered = await journal.append(deferredProducer, retry.record, retry.bytes);
+        assert.equal(recovered.duplicate, true);
+        assert.deepEqual(recovered.cursor, accepted.cursor);
+      }
+      seen.push(id);
+      recordAcceptance(full, deferredProducer.fleetId, id, accepted.cursor);
+    }
+    assert.deepEqual(seen, expectedIds);
+    assert(!nextPending(full, deferredProducer.fleetId));
+    assert.equal((await pool.query("SELECT count(*) FROM annotation_payloads WHERE fleet_id='offline-completed'")).rows[0].count,
+      String(expectedIds.length), "Lost receipt must not append a second completed drawing");
+
     const overflow = emptyAnnotationOutbox();
     const firstOverflow = Array.from({ length: 256 }, () => stageDone(overflow, original, named)).at(-1)!;
     assert.equal(stageDone(overflow, original, named), firstOverflow);

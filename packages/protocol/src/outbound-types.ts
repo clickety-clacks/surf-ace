@@ -156,12 +156,14 @@ export type ShowArgs = {
   url: string;
   friendlyChatName?: string;
   providerName?: string;
+  conversationRef?: string;
 } | {
   kind: "html" | "markdown" | "pdf" | "image" | "canvas" | "video";
   file: Blob;
   friendlyChatName?: string;
   providerName?: string;
   sourcePath?: string;
+  conversationRef?: string;
 };
 
 export type AgentHello = {
@@ -837,6 +839,11 @@ export type JournalFrame = {
   strokes: Array<JournalStroke>;
   image: Blob;
   url?: string;
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
+  markedPreview?: string;
 };
 
 export type ProducerSource = {
@@ -871,6 +878,10 @@ export type ProducerRecord = {
   viewport: Viewport;
   strokes: Array<JournalStroke>;
   sourceTimestamp: string;
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
 } | {
   sourceEpoch: string;
   sourceSequence: string;
@@ -946,6 +957,10 @@ export type JournalRecord = {
   viewport: Viewport;
   strokes: Array<JournalStroke>;
   sourceTimestamp: string;
+  formatVersion?: 1;
+  coordinateSpace?: "viewport-points";
+  presentationRevision?: number;
+  conversationRef?: string;
 } | {
   sourceEpoch: string;
   sourceSequence: string;

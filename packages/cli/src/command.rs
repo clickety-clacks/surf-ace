@@ -87,7 +87,17 @@ pub fn parse(args: &[String]) -> Result<(Options, Command)> {
     let mut words = tail.iter().map(String::as_str).collect::<Vec<_>>();
     // DESIGN.md 15.8: a show's friendly chat name is a per-operation input.
     let mut chat = None;
+    let mut conversation_ref = None;
     if words.first() == Some(&"show") {
+        if let Some(at) = words.iter().position(|word| *word == "--conversation-ref") {
+            conversation_ref = Some(
+                words
+                    .get(at + 1)
+                    .ok_or_else(|| usage("Missing --conversation-ref value"))?
+                    .to_string(),
+            );
+            words.drain(at..at + 2);
+        }
         if let Some(at) = words.iter().position(|word| *word == "--chat") {
             let value = *words
                 .get(at + 1)
@@ -221,6 +231,9 @@ pub fn parse(args: &[String]) -> Result<(Options, Command)> {
     // Snapshotted into the new history entry when the display accepts the show (DESIGN.md 15.8).
     if let Command::Pane { action, .. } = &mut command {
         if action.name == "show" {
+            if let Some(reference) = conversation_ref {
+                action.args["conversationRef"] = json!(reference);
+            }
             if let Some(chat) = chat {
                 action.args["friendlyChatName"] = json!(chat);
             }

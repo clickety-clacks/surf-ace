@@ -67,3 +67,36 @@ do not reserve or lock out the live fleet. The existing dedicated Linux applianc
 compositor lane remains eligible. Keep host placement
 in the private Ops register. Record full-duration soak evidence separately from
 routine journey receipts, following the [product qualification contract](../../specs/outbound-display-product.md).
+
+The desktop journey's portable drawing section covers Step 1 of the approved
+Notes redesign through pointer input, `show`, `capture`, and CLI annotation watch:
+point geometry and image scale, marked versus clean pixels, captured presentation
+and conversation, show/clear/history refusal with visible feedback while drawing,
+independent subsequent drawings, empty
+Done, and preservation of earlier frames. It extends the existing offline Done,
+relaunch/retry and rejected-delivery capture journey. `portable-drawings.json`
+contains the two records read through the CLI. The optional local save-failure
+branch separately exercises a failed stroke flush followed by Done.
+
+The desktop exporter also consumes the shared center, origin, crop, resize and
+rotation expected-pixel vectors and checks oversized clean/marked alignment. The
+fleet journal journey commits an independently constructed legacy payload, loses
+its receipt, restores the queue, retries, and delivers the following drawing; it
+also checks offline versioned Done behind exhausted staging, with separate earlier
+and later gaps, restart and final-close retention, ordered delivery and a lost
+receipt retry with the same source ID and one journal append. The desktop final
+close journey closes while a new draft is active and preserves the earlier
+completed frame. Apple outbox assertions cover versioned Done between gaps over
+restart and final close; the existing runtime offline-Done journey checks exit
+from drawing mode, and the HTML navigation assertion checks drawing-refusal
+feedback. These Apple assertions are authored coverage, not compiled or executed
+device evidence.
+
+These assertions do not establish Apple export equivalence or visible save-error
+and retry controls on a device. Those still need the Apple device journey,
+including the versioned `drawing-capture-v1.json` expected-pixel cases (center,
+origin, crop, resize and rotation), oversized-image capture, resize/restore, and an
+upgrade with pre-versioned saved and pending drawings. A same-revision restart
+in the desktop journey establishes retry preservation, not legacy migration.
+Full isolated journey execution is a release check; writing coverage does not
+claim that the journey has passed.

@@ -242,6 +242,7 @@ export class Views {
   private presenting?: PresentingSession;
   private badgesConfirmed = false;
   private drawings = new Map<string, DrawingDraft>();
+  private drawingStarts = new Set<string>();
   private browserHooks?: BrowserLifecycleHooks;
   quitting = false;
 
@@ -277,7 +278,11 @@ export class Views {
       // The pane drawn on last has the window's keyboard.
       if (input.action === "begin" || input.action === "stroke") frame.keyboard = input.paneRef;
       try {
-        if (input.action === "begin") return await this.beginDrawing(frame, input.paneRef);
+        if (input.action === "begin") {
+          this.drawingStarts.add(input.paneRef);
+          try { return await this.beginDrawing(frame, input.paneRef); }
+          finally { this.drawingStarts.delete(input.paneRef); }
+        }
         const draft = this.drawings.get(input.paneRef);
         if (!draft || draft.windowId !== frame.id || draft.closing) return false;
         if (input.action === "stroke") {
@@ -294,9 +299,16 @@ export class Views {
             // A settled failed flush leaves its exact prefix pending. Done
             // stages that prefix and the rest with the frame in one write.
             await draft.flushing;
-            await this.commitDrawing(frame.id, input.paneRef, {
-              ...draft.frame, strokes: input.strokes ?? [], updatedAt: Date.now(),
-            }, true, draft.pending);
+            const strokes = input.strokes ?? [];
+            if (strokes.length) {
+              const prepared = await frame.window.webContents.executeJavaScript(
+                `prepareDrawingImages(${JSON.stringify({ ...draft.frame, strokes })})`);
+              await this.commitDrawing(frame.id, input.paneRef, {
+                ...draft.frame, image: prepared.image, markedPreview: prepared.markedPreview,
+                viewport: { ...draft.frame.viewport, scale: prepared.scale },
+                strokes, updatedAt: Date.now(),
+              }, true, draft.pending);
+            }
           } catch (error) {
             draft.closing = false;
             throw error;
@@ -406,7 +418,7 @@ export class Views {
   drawing(paneRef: string) {
     for (const frame of this.frames.values()) {
       const pane = frame.panes.get(paneRef);
-      if (pane && this.drawings.has(pane.id)) return true;
+      if (pane && (this.drawings.has(pane.id) || this.drawingStarts.has(pane.id))) return true;
     }
     return false;
   }
@@ -707,7 +719,8 @@ export class Views {
         if (visible && !draft && this.visible(frame)) this.requestPdfPaint(frame, pane);
         this.observeFrame(frame, pane);
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
-        const delivery = saved && deliveryState(state.annotations, saved.eventId)?.phase;
+        const savedDelivery = saved && deliveryState(state.annotations, saved.eventId);
+        const delivery = savedDelivery?.phase;
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
         const minimized = !!frame.overlays.get(pane.id)?.minimized && !draft && frame.popOut !== ref;
@@ -716,7 +729,7 @@ export class Views {
         const web = entry?.kind === "url";
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
-          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : "Saved locally" : "",
+          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : savedDelivery?.phase === "saved" && savedDelivery.deferred ? "Saved locally · Delivery deferred" : "Saved locally" : "",
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
           provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
           scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: controlsRoom(frame.overlays.get(pane.id)?.label, rect),
@@ -1295,14 +1308,17 @@ export class Views {
     const image = await this.capture(pane.ref, entry?.entryId ?? null);
     const at = Date.now();
     const frameId = randomUUID();
+    const prepared = await frame.window.webContents.executeJavaScript(
+      `prepareDrawingImages(${JSON.stringify({ image: (image.page?.toPNG() ?? image.bytes).toString("base64"), strokes: [], viewport: image.viewport })})`);
     const draft: CompletedAnnotationFrame = {
+      formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: entry?.provenance?.conversationRef,
       frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
-      presentationRevision: image.presentationRevision, viewport: image.viewport,
+      presentationRevision: image.presentationRevision, viewport: { ...image.viewport, scale: prepared.scale },
       openedAt: at, updatedAt: at, strokes: [],
       // The composed picture also holds the pane's controls and pointer. Draw on the page alone.
-      image: (image.page?.toPNG() ?? image.bytes).toString("base64"), url: entry && "url" in entry ? entry.url : undefined,
+      image: prepared.image, url: entry && "url" in entry ? entry.url : undefined,
     };
-    const initialStrokes = pane.drawings?.[draft.entryId]?.frame.strokes ?? [];
+    const initialStrokes: CompletedAnnotationFrame["strokes"] = [];
     const overlays = frame.overlays.get(id);
     if (overlays) overlays.minimized = false;
     this.drawings.set(id, {
@@ -1310,7 +1326,7 @@ export class Views {
       pending: [], lastFlush: 0, lastStroke: at, closing: false,
     });
     this.redraw();
-    return { frameId, image: draft.image, strokes: initialStrokes };
+    return { frameId, image: draft.image, strokes: initialStrokes, viewport: draft.viewport };
   }
 
   private dropDrawing(ref: string) {
@@ -1409,7 +1425,7 @@ export class Views {
         url,
         title: contents.getTitle(),
         loading: contents.isLoadingMainFrame(),
-        drawingMode: drawingMode ?? this.drawings.has(pane.id),
+        drawingMode: drawingMode ?? (this.drawings.has(pane.id) || this.drawingStarts.has(pane.id)),
         viewport: this.viewport(frame, pane),
       };
     }
@@ -1562,10 +1578,11 @@ export class Views {
         if (!includeDrawings) return bytes;
         const window = this.state().windows.find(({ ref }) => ref === frame.ref);
         const localPane = window && panes(window.tree).find(({ ref }) => ref === paneRef);
-        const strokes = localPane?.drawings?.[entryId ?? localPane.blankEntryId]?.frame.strokes;
+        const savedFrame = localPane?.drawings?.[entryId ?? localPane.blankEntryId]?.frame;
+        const strokes = savedFrame?.strokes;
         if (!strokes?.length) return bytes;
         const encoded = await frame.window.webContents.executeJavaScript(
-          `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes })})`,
+          `renderAnnotatedPng(${JSON.stringify({ image: bytes.toString("base64"), strokes, viewport: savedFrame?.formatVersion === 1 ? savedFrame.viewport : undefined })})`,
         ) as string;
         requireReservedPresentation();
         return Buffer.from(encoded, "base64");

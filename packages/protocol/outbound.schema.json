@@ -777,6 +777,9 @@
             },
             "providerName": {
               "type": "string"
+            },
+            "conversationRef": {
+              "type": "string"
             }
           },
           "required": [
@@ -808,6 +811,9 @@
               "type": "string"
             },
             "sourcePath": {
+              "type": "string"
+            },
+            "conversationRef": {
               "type": "string"
             }
           },
@@ -3869,6 +3875,21 @@
         },
         "url": {
           "type": "string"
+        },
+        "formatVersion": {
+          "const": 1
+        },
+        "coordinateSpace": {
+          "const": "viewport-points"
+        },
+        "presentationRevision": {
+          "type": "integer"
+        },
+        "conversationRef": {
+          "type": "string"
+        },
+        "markedPreview": {
+          "type": "string"
         }
       },
       "required": [
@@ -4040,6 +4061,18 @@
               }
             },
             "sourceTimestamp": {
+              "type": "string"
+            },
+            "formatVersion": {
+              "const": 1
+            },
+            "coordinateSpace": {
+              "const": "viewport-points"
+            },
+            "presentationRevision": {
+              "type": "integer"
+            },
+            "conversationRef": {
               "type": "string"
             }
           },
@@ -4378,6 +4411,18 @@
               }
             },
             "sourceTimestamp": {
+              "type": "string"
+            },
+            "formatVersion": {
+              "const": 1
+            },
+            "coordinateSpace": {
+              "const": "viewport-points"
+            },
+            "presentationRevision": {
+              "type": "integer"
+            },
+            "conversationRef": {
               "type": "string"
             }
           },

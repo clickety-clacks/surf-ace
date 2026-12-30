@@ -96,7 +96,8 @@ window.chromeDrawn = () => new Promise((resolve) => requestAnimationFrame(() => 
 
 const drawings = new Map();
 
-function traceStrokes(ctx, strokes, width, height) {
+function traceStrokes(ctx, strokes, width, height, viewport) {
+  if (viewport) { ctx.save(); ctx.scale(width / viewport.width, height / viewport.height); width = 1; height = 1; }
   ctx.save();
   ctx.strokeStyle = "#f2654c";
   ctx.fillStyle = "#f2654c";
@@ -117,6 +118,7 @@ function traceStrokes(ctx, strokes, width, height) {
     ctx.stroke();
   }
   ctx.restore();
+  if (viewport) ctx.restore();
 }
 
 async function loadFrame(image) {
@@ -126,14 +128,14 @@ async function loadFrame(image) {
   return picture;
 }
 
-window.renderAnnotatedPng = async ({ image, strokes }) => {
+window.renderAnnotatedPng = async ({ image, strokes, viewport }) => {
   const picture = await loadFrame(image);
   const canvas = document.createElement("canvas");
   canvas.width = picture.naturalWidth;
   canvas.height = picture.naturalHeight;
   const ctx = canvas.getContext("2d");
   ctx.drawImage(picture, 0, 0);
-  traceStrokes(ctx, strokes, canvas.width, canvas.height);
+  traceStrokes(ctx, strokes, canvas.width, canvas.height, viewport);
   return canvas.toDataURL("image/png").split(",")[1];
 };
 
@@ -143,10 +145,10 @@ window.drawingPng = (ref) => {
 };
 
 function paintDrawing(drawing) {
-  const { canvas, picture, strokes, stroke } = drawing;
+  const { canvas, picture, strokes, stroke, viewport } = drawing;
   const ctx = canvas.getContext("2d");
   ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
-  traceStrokes(ctx, stroke ? [...strokes, stroke] : strokes, canvas.width, canvas.height);
+  traceStrokes(ctx, stroke ? [...strokes, stroke] : strokes, canvas.width, canvas.height, viewport);
 }
 
 async function startDrawing(ref) {
@@ -158,7 +160,7 @@ async function startDrawing(ref) {
   canvas.className = "drawing";
   canvas.width = picture.naturalWidth;
   canvas.height = picture.naturalHeight;
-  const drawing = { frameId: result.frameId, canvas, picture, strokes: result.strokes };
+  const drawing = { frameId: result.frameId, canvas, picture, strokes: result.strokes, viewport: result.viewport };
   drawings.set(ref, drawing);
   strip.append(canvas);
   position(canvas, rects.get(ref));
@@ -167,8 +169,8 @@ async function startDrawing(ref) {
   const point = (event) => {
     const rect = canvas.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * drawing.viewport.width,
+      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) * drawing.viewport.height,
       pressure: event.pressure,
     };
   };
@@ -189,7 +191,7 @@ async function startDrawing(ref) {
     const { left, top, right, bottom } = stroke.points.reduce((rect, point) => ({
       left: Math.min(rect.left, point.x), top: Math.min(rect.top, point.y),
       right: Math.max(rect.right, point.x), bottom: Math.max(rect.bottom, point.y),
-    }), { left: 1, top: 1, right: 0, bottom: 0 });
+    }), { left: Infinity, top: Infinity, right: 0, bottom: 0 });
     stroke.bbox = { x: left, y: top, width: right - left, height: bottom - top };
     stroke.endedAt = Date.now();
     drawing.strokes.push(stroke);
@@ -231,3 +233,26 @@ document.addEventListener("keydown", (event) => {
     });
   }
 });
+
+// Bound both the transfer and inline preview before queue admission. Logical points never change.
+window.prepareDrawingImages = async ({ image, strokes, viewport }) => {
+  const picture = await loadFrame(image);
+  let ratio = Math.min(1, 16384 / picture.naturalWidth, 16384 / picture.naturalHeight,
+    Math.sqrt(33554432 / (picture.naturalWidth * picture.naturalHeight)));
+  for (;;) {
+    const clean = document.createElement("canvas");
+    clean.width = Math.max(1, Math.floor(picture.naturalWidth * ratio));
+    clean.height = Math.max(1, Math.round(clean.width * viewport.height / viewport.width));
+    const ctx = clean.getContext("2d");
+    ctx.drawImage(picture, 0, 0, clean.width, clean.height);
+    const image = clean.toDataURL("image/png").split(",")[1];
+    traceStrokes(ctx, strokes, clean.width, clean.height, viewport);
+    const markedPreview = clean.toDataURL("image/png").split(",")[1];
+    if (image.length * 0.75 <= 10485760 && image.length * 0.75 + markedPreview.length +
+        JSON.stringify(strokes).length + 8192 < 16777216) {
+      return { image, markedPreview, scale: clean.width / viewport.width };
+    }
+    if (clean.width === 1 && clean.height === 1) throw new Error("Drawing is too large to save; work retained for retry");
+    ratio *= 0.75;
+  }
+};

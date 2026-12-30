@@ -515,7 +515,7 @@ productExercise: try {
     const windowId = async () => (await x("search", "--name", "Surf Ace")).stdout.trim().split("\n").at(-1);
     let id = await windowId();
     let { socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
-    const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    const evaluate = async (expression) => (await command(chrome, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
     const clickControl = (title, paneLabel = label) => pressOverlay(paneLabel, title);
     async function strokePosition() {
       return until(() => evaluate(`(() => {
@@ -621,7 +621,8 @@ productExercise: try {
       await clickControl("Expand pane");
       await until(() => evaluate("document.querySelectorAll('.divider').length"), (count) => count === 0);
       const hiddenUrl = `${siteUrl}?hidden=1`;
-      const hidden = await call("show", secondLabel, hiddenUrl);
+      const conversationRef = "e2e:portable-drawing-conversation";
+      const hidden = await call("show", secondLabel, hiddenUrl, "--conversation-ref", conversationRef);
       const loaded = await until(() => call("status", hidden.requestId), ({ state }) => ["loaded", "displayed", "failed"].includes(state));
       assert.equal(loaded.state, "loaded");
       await clickControl("Restore pane layout");
@@ -634,14 +635,61 @@ productExercise: try {
       await once(crashed.socket, "close");
       const replacement = await debugTarget(({ id, url }) => id !== crashed.target.id && url === hiddenUrl);
       replacement.socket.close();
-      assert.equal((await screenshot("recovered.png", ["206c9e"], secondLabel)).entryId, loaded.entryId);
+      const capturedBeforeDrawing = await screenshot("recovered.png", ["206c9e"], secondLabel);
+      assert.equal(capturedBeforeDrawing.entryId, loaded.entryId);
 
       await clickControl("Draw or save annotation", secondLabel);
       const stroke = await strokePosition();
+      // Step 1: an agent push must leave the person's frozen drawing usable.
+      await drawStroke(stroke);
+      const frozenCapture = await screenshot("protected-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      const draftBeforePush = await evaluate("[...drawings.values()][0]?.frameId");
+      const pushed = await call("show", secondLabel, `${siteUrl}?replacement=1`);
+      const pushResult = pushed.state === "pending"
+        ? await until(() => call("status", pushed.requestId), ({ state }) => state !== "pending") : pushed;
+      assert.equal(pushResult.state, "failed", "A push cannot replace content while the person draws");
+      assert.equal(pushResult.code, "annotation_mode_active");
+      assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
+      assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush,
+        "Rejected push keeps the same draft, not a replacement canvas");
+      for (const args of [["clear", secondLabel], ["history", secondLabel, "back"], ["history", secondLabel, "forward"]]) {
+        const request = await call(...args);
+        const result = request.state === "pending"
+          ? await until(() => call("status", request.requestId), ({ state }) => state !== "pending") : request;
+        assert.equal(result.code, "annotation_mode_active", args.join(" "));
+        assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
+        assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush);
+        await until(() => evaluate('document.body.innerText.includes("Finish annotation (Done) to navigate")'), Boolean);
+      }
+      // Exercise the actual exporter using the shared expected-pixel fixtures.
+      const vectors = JSON.parse(await readFile(new URL("../../protocol/vectors/drawing-capture-v1.json", import.meta.url), "utf8"));
+      for (const vector of [...vectors.cases, {
+        name: "oversized", viewport: { width: 20000, height: 80, scale: 1 },
+        imagePixels: { width: 20000, height: 80 }, point: [10000, 40],
+      }]) {
+        const prepared = await evaluate(`(async () => {
+          const v = ${JSON.stringify(vector)};
+          const canvas = document.createElement('canvas');
+          canvas.width = v.imagePixels.width; canvas.height = v.imagePixels.height;
+          const ctx = canvas.getContext('2d'); ctx.fillStyle = 'white'; ctx.fillRect(0,0,canvas.width,canvas.height);
+          return await window.prepareDrawingImages({image: canvas.toDataURL('image/png').split(',')[1],
+            viewport: v.viewport, strokes: [{points: [{x:v.point[0], y:v.point[1], pressure:0.5}]}]});
+        })()`);
+        const clean = pixelEvidence.decodePng(Buffer.from(prepared.image, "base64"));
+        const marked = pixelEvidence.decodePng(Buffer.from(prepared.markedPreview, "base64"));
+        assert.deepEqual([clean.width, clean.height], [marked.width, marked.height], vector.name);
+        for (const sample of vector.expectedSamples ?? [{
+          x: Math.round(vector.point[0] * prepared.scale), y: Math.round(vector.point[1] * prepared.scale),
+          rgba: [242,101,76,255],
+        }]) {
+          assert.equal(marked.rgb(sample.x, sample.y), sample.rgba.slice(0,3).map(x => x.toString(16).padStart(2,'0')).join(''), vector.name);
+          assert.equal(clean.rgb(sample.x, sample.y), 'ffffff', vector.name);
+        }
+        if (vector.name === "oversized") assert(clean.width < vector.imagePixels.width);
+      }
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
-      await drawStroke(stroke);
       await clickControl("Draw or save annotation", secondLabel);
       const statePath = join(profile, "outbound", "installation.json");
       const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
@@ -649,6 +697,7 @@ productExercise: try {
         const state = await localState();
         return state.annotations.windows.flatMap(({ pending }) => pending).find(({ frame }) => frame?.entryId === loaded.entryId);
       }, Boolean);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       assert.equal(queued.frame.strokes.length, 1);
       const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
         .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
@@ -682,9 +731,55 @@ productExercise: try {
       assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
+      // Read the portable record through the shipped CLI, not just the local outbox.
+      const portable = records.find(({ record }) => record.kind === "frame_commit").record.frame;
+      function assertPortable(frame, presentationRevision) {
+        assert.equal(frame.formatVersion, 1, "Readers can identify the drawing format");
+        assert.equal(frame.coordinateSpace, "viewport-points");
+        assert.equal(frame.conversationRef, conversationRef, "The drawing identifies the content's conversation");
+        assert.equal(frame.presentationRevision, presentationRevision,
+          "The drawing identifies the captured presentation");
+        const clean = pixelEvidence.decodePng(Buffer.from(frame.image, "base64"));
+        const marked = pixelEvidence.decodePng(Buffer.from(frame.markedPreview, "base64"));
+        assert.deepEqual([marked.width, marked.height], [clean.width, clean.height]);
+        assert.equal(clean.width, Math.round(frame.viewport.width * frame.viewport.scale));
+        assert.equal(clean.height, Math.round(frame.viewport.height * frame.viewport.scale));
+        const point = frame.strokes[0].points[0];
+        assert(point.x > 1 && point.y > 1, "Mouse geometry is logical points, not normalized fractions");
+        const x = Math.round(point.x * frame.viewport.scale);
+        const y = Math.round(point.y * frame.viewport.scale);
+        assert.equal(marked.rgb(x, y), "f2654c", "Declared scale places the orange mark on the preview");
+        assert.notEqual(clean.rgb(x, y), "f2654c", "The clean image has no drawing ink");
+      }
+      assertPortable(portable, frozenCapture.presentationRevision);
       await writeFile(join(out, "journal.jsonl"), journal.map((event) => JSON.stringify(event)).join("\n") + "\n");
       await screenshot("drawing.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
       console.log("A hidden pane loaded without reporting displayed, then painted on reveal and after a real renderer crash. Offline mouse Draw and Done survived quit. The fleet acknowledged both IDs in order and the public reader observed them.");
+
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      // A second Draw on the same view starts empty; Done emits no empty record.
+      const recordsBeforeEmpty = journal.filter(({ type }) => type === "annotation.record").length;
+      await clickControl("Draw on pane", secondLabel);
+      await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 0);
+      await clickControl("Done", secondLabel);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+      await clickControl("Draw on pane", secondLabel);
+      const fresh = await strokePosition();
+      await drawStroke([fresh[0], fresh[1] + 60], true);
+      const freshCapture = await screenshot("fresh-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      await clickControl("Done", secondLabel);
+      const next = await until(() => journal.find(({ record }) => record?.kind === "frame_commit" &&
+        record.frame.frameId !== portable.frameId), Boolean);
+      assert.equal(next.record.frame.strokes.length, 1, "A fresh drawing excludes the previous drawing's ink");
+      assert.notEqual(next.record.frame.strokes[0].strokeId, portable.strokes[0].strokeId);
+      assertPortable(next.record.frame, freshCapture.presentationRevision);
+      assert.equal(journal.filter(({ type }) => type === "annotation.record").length, recordsBeforeEmpty + 2,
+        "Only the new stroke delta and nonempty frame follow empty Done");
+      assert.deepEqual(journal.find(({ record }) => record?.kind === "frame_commit" &&
+        record.frame.frameId === portable.frameId).record.frame, portable,
+        "The journal still exposes the earlier completed drawing after a fresh one");
+      await writeFile(join(out, "portable-drawings.json"), JSON.stringify({ portable, fresh: next.record.frame }, null, 2));
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
       if (primaryControl) {
@@ -752,6 +847,10 @@ productExercise: try {
         const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
         return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
       }, Boolean);
+      // Explicit final close retains its original behavior even while a new draft is open.
+      await clickControl("Draw or save annotation", "Pending name");
+      await drawStroke(await strokePosition(), true);
+      assert(await evaluate('Boolean(document.querySelector("canvas.drawing"))'));
       await evaluate('window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
       await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
         [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));

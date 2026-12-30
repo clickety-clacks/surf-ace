@@ -1614,6 +1614,7 @@ final class SurfAceBrowserController {
         let currentView = currentViewForError(context: context)
 
         if context.material.annotationMode || context.pane.annotationMode {
+            context.pane.toast = "Finish annotation (Done) to navigate"
             throw SurfAceFleetError(
                 "drawing_mode",
                 "Browser acts are refused while the pane is in drawing mode",
