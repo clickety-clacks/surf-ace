@@ -6847,13 +6847,18 @@ extension SurfAceRuntime {
                         try SurfAceOutboundCommands.edit(request, file: upload, state: &state)
                     }
                 } catch {
+                    var failure: any Error = error
+                    if let operationError = error as? SurfAceLocklessContentOperationError,
+                       case .annotationModeActive = operationError {
+                        failure = SurfAceFleetError("annotation_mode_active", "Finish annotation (Done) to navigate")
+                    }
                     if ["show", "clear", "history.move", "close"].contains(request.action) {
-                        pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = error.localizedDescription
+                        pane(surfaceId: targetSurface.surfaceId, paneId: Int(targetPane.paneId))?.toast = failure.localizedDescription
                     }
                     if upload?["kind"] == .string("localFile"), let name = upload?["name"]?.fleetString {
                         try? FileManager.default.removeItem(at: surfAceLocalContentFile(name))
                     }
-                    throw error
+                    throw failure
                 }
                 let updated = adapter.committedRegistrationSnapshot()
                 if request.action == "close", updated.liveSurfaces[targetSurface.surfaceId] == nil {

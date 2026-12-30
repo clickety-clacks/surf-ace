@@ -45,7 +45,7 @@ enum SurfAceOutboundCommands {
         }
         let (surface, pane) = try outbound.locate(request.target, in: state.liveSurfaces)
         let args = request.arguments
-        let replacesContent = ["show", "clear", "history.move", "close"].contains(request.action)
+        let replacesContent = ["show", "close"].contains(request.action)
         let locked = request.action == "close" && args["scope"] == .string("window")
             ? surface.panes.values.contains(where: { $0.annotationMode }) : pane.annotationMode
         if replacesContent && locked {
