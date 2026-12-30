@@ -161,7 +161,11 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     await write(reconnected.peer, 'notes.send', { requestId: retiringId,
       noteId: retiringRevision.noteId, revisionId: retiringRevision.revisionId,
       viewId: retiringRevision.views[0].viewId });
-    const routedGet = () => call(reader, 'notes.get', { noteId: retiringRevision.noteId }, 'notes.got');
+    // Each WebSocket exchange has a new envelope ID. Snapshot comparisons
+    // retain the checked message type, version and every durable payload field.
+    const withoutExchangeId = ({ id, ...state }) => state;
+    const routedGet = async () => withoutExchangeId(
+      await call(reader, 'notes.get', { noteId: retiringRevision.noteId }, 'notes.got'));
     const current = async () => (await routedGet()).requests.find(r => r.requestId === retiringId);
     const changes = after => call(reader, 'notes.changes', { after }, 'notes.changed');
     const sameReceipt = (retry, original) => {
@@ -328,7 +332,8 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     const legacyClaim = { requestId: legacyRequest, responderId: randomUUID() };
     const legacyReceipt = await write(reader, 'notes.accept', legacyClaim);
     sameReceipt(await write(reader, 'notes.accept', legacyClaim), legacyReceipt);
-    const legacyGet = () => call(reader, 'notes.get', { noteId: legacyRevision.noteId }, 'notes.got');
+    const legacyGet = async () => withoutExchangeId(
+      await call(reader, 'notes.get', { noteId: legacyRevision.noteId }, 'notes.got'));
     const legacyBefore = await legacyGet();
     assert.equal(legacyBefore.requests[0].acceptingConversationRef, null);
     expect(await reader.ask('notes.requeue', { ...legacyClaim,
