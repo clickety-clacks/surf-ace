@@ -177,7 +177,9 @@ surf-ace notes bridge --tightbeam enabled
 ```
 
 This opt-in command requires `tightbeam` on PATH in its normal authenticated
-context. For Tightbeam content, pass the full session key from
+context with authoritative visibility of the exact destinations. A failed
+lookup or a context outside that visibility is not retirement evidence. For
+Tightbeam content, pass the full session key from
 `tightbeam identity current` as `show ... --conversation-ref`, optionally
 prefixed with `tightbeam:`. Friendly chat names are never routing keys.
 Other harness references remain available through Notes list/wait.
@@ -195,10 +197,13 @@ reports when a redirected hint could not be recalled and may already have
 arrived. The hint contains only a durable request lookup and expected exact
 destination, never note contents, and tells a different receiving session to
 leave the request queued. The bridge saves successful dispositions,
-recovers pending work after reconnect, and blocks on store changes between passes. A repeated wake
-uses the same fleet/request key. On a later store reconciliation, notification
-deduplication does not prevent a still-pending request from becoming unassigned
-if its destination has since retired. It never accepts a request, and quiet saves,
+recovers pending work after reconnect, and keeps a blocking Notes changes
+reader open. While routed pending requests remain, it also reconciles those
+exact destinations every 30 seconds without another wake. When none remain,
+it blocks until the store changes, without periodic Tightbeam lookups. A
+repeated wake uses the same fleet/request key. Notification deduplication does
+not prevent a still-pending request from becoming unassigned if its destination
+has since retired. It never accepts a request, and quiet saves,
 Done, pause, transfer receipts and journal acknowledgements never wake anyone.
 Stop the bridge process to opt out; requests remain queryable in the store.
 

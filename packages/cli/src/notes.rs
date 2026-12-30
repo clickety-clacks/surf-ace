@@ -4,7 +4,12 @@ use crate::{
     wire::{self, expect_type, failure, local, protocol, Blob, Connection, Result},
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 fn usage() -> Value {
@@ -392,40 +397,120 @@ fn tightbeam(args: &[&str]) -> Result<Value> {
     }
     serde_json::from_slice(&output.stdout).map_err(protocol)
 }
+// The installed Tightbeam interface has no advertised retirement event. Keep
+// Notes delivery responsive while a bounded read-only pass observes pending routes.
+const BRIDGE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+
+fn bridge_changes(
+    state: State,
+    mut connection: Connection,
+    controller: String,
+    hint: Option<String>,
+    events: mpsc::Sender<Result<()>>,
+) {
+    let mut sequence = "0".to_owned();
+    loop {
+        let observed = connection
+            .exchange(json!({"type":"notes.changes", "after":sequence, "wait":true}))
+            .and_then(|value| expect_type(value, "notes.changed"));
+        match observed {
+            Ok(value) => {
+                let Some(next) = value["sequence"].as_str() else {
+                    let _ = events.send(Err(protocol("Missing Notes sequence")));
+                    return;
+                };
+                sequence = next.to_owned();
+                if events.send(Ok(())).is_err() {
+                    return;
+                }
+            }
+            Err(error) if interrupted(&error) => {
+                match reconnect(&state, &connection, &controller, hint.as_deref()) {
+                    Ok(next) => {
+                        connection = next;
+                        sequence = "0".into();
+                    }
+                    Err(error) => {
+                        let _ = events.send(Err(error));
+                        return;
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = events.send(Err(error));
+                return;
+            }
+        }
+    }
+}
+
 fn bridge(
     state: &State,
     mut connection: Connection,
     controller: &str,
     hint: Option<&str>,
 ) -> Result<Option<Value>> {
-    // Snapshot before listing, so a Send racing with list cannot be lost.
-    let mut sequence = "0".to_owned();
+    let monitor = reconnect(state, &connection, controller, hint)?;
+    let (events, changes) = mpsc::channel();
+    let reader_state = state.clone();
+    let reader_controller = controller.to_owned();
+    let reader_hint = hint.map(str::to_owned);
+    thread::spawn(move || {
+        bridge_changes(
+            reader_state,
+            monitor,
+            reader_controller,
+            reader_hint,
+            events,
+        )
+    });
+    let mut reconcile_outstanding = false;
+    let mut reconcile_at = Instant::now();
     let mut bridge_delay = 250u64;
     loop {
-        let round = (|| -> Result<()> {
-            let changed = expect_type(
-                connection
-                    .exchange(json!({"type":"notes.changes", "after":sequence, "wait":true}))?,
-                "notes.changed",
-            )?;
-            let next = changed["sequence"]
-                .as_str()
-                .ok_or_else(|| protocol("Missing Notes sequence"))?
-                .to_owned();
+        let changed = if reconcile_outstanding {
+            match changes.recv_timeout(reconcile_at.saturating_duration_since(Instant::now())) {
+                Ok(event) => event,
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(protocol("Notes changes reader stopped"))
+                }
+            }
+        } else {
+            changes
+                .recv()
+                .map_err(|_| protocol("Notes changes reader stopped"))?
+        };
+        changed?;
+        let round = (|| -> Result<bool> {
             let listed = expect_type(
                 connection.exchange(
                     json!({"type":"notes.list", "filter":{"status":"pending", "unassigned":false}}),
                 )?,
                 "notes.listed",
             )?;
+            let requests = listed["requests"]
+                .as_array()
+                .ok_or_else(|| protocol("Missing Notes requests"))?;
+            let routable = |request: &&Value| {
+                request["conversationRef"]
+                    .as_str()
+                    .is_some_and(|reference| {
+                        reference
+                            .strip_prefix("tightbeam:")
+                            .unwrap_or(reference)
+                            .starts_with("agent:")
+                    })
+            };
+            if !requests.iter().any(|request| routable(&request)) {
+                return Ok(false);
+            }
+            let mut pending_routes = false;
             let sessions = tightbeam(&["list"])?;
             let sessions = sessions["sessions"]
                 .as_array()
                 .ok_or_else(|| protocol("Missing Tightbeam sessions"))?;
-            for request in listed["requests"]
-                .as_array()
-                .ok_or_else(|| protocol("Missing Notes requests"))?
-            {
+            for request in requests.iter().filter(routable) {
                 let reference = request["conversationRef"].as_str().unwrap_or("");
                 let destination = reference.strip_prefix("tightbeam:").unwrap_or(reference);
                 // Other harness references remain available to their own notes wait consumers.
@@ -449,6 +534,8 @@ fn bridge(
                         )?;
                         prior["result"] = json!("unassigned");
                         state::save_json(&path, &prior).map_err(local)?;
+                    } else {
+                        pending_routes = true;
                     }
                     continue;
                 }
@@ -496,6 +583,7 @@ fn bridge(
                         json!({"type":"notes.unassign", "requestId":id}),
                     )?;
                 }
+                pending_routes |= !unassigned;
                 disposition["result"] = json!(if unassigned { "unassigned" } else { "notified" });
                 state::save_json(&path, &disposition).map_err(local)?;
                 if disposition.get("redirected").is_some() {
@@ -506,21 +594,26 @@ fn bridge(
                     );
                 }
             }
-            sequence = next;
-            Ok(())
+            Ok(pending_routes)
         })();
         match round {
-            Ok(()) => bridge_delay = 250,
+            Ok(pending_routes) => {
+                reconcile_outstanding = pending_routes;
+                reconcile_at = Instant::now() + BRIDGE_RECONCILE_INTERVAL;
+                bridge_delay = 250;
+            }
             Err(error) if error["code"] == "bridge_failed" => {
                 thread::sleep(Duration::from_millis(
                     (Uuid::new_v4().as_u128() % u128::from(bridge_delay + 1)) as u64,
                 ));
                 bridge_delay = (bridge_delay * 2).min(30_000);
-                sequence = "0".into();
+                reconcile_outstanding = true;
+                reconcile_at = Instant::now();
             }
             Err(error) if interrupted(&error) => {
                 connection = reconnect(state, &connection, controller, hint)?;
-                sequence = "0".into();
+                reconcile_outstanding = true;
+                reconcile_at = Instant::now();
             }
             Err(error) => return Err(error),
         }

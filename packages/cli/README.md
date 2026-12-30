@@ -66,8 +66,12 @@ consumer. It uses only supported `tightbeam list` and `tightbeam wake --key`
 interfaces in the caller's existing CLI context, with no credentials or
 organization destinations embedded in Surf Ace. Other harnesses use list/wait.
 The bridge stores successful request dispositions in the selected state root,
-queries pending requests after reconnect, and blocks on store changes between
-passes. Lookup/transport failures keep work pending and retry with backoff.
+queries pending requests after reconnect, and keeps Notes change delivery
+responsive on a separate outbound connection. While routed pending work
+remains it also performs read-only destination reconciliation every 30 seconds;
+without that work it blocks on store changes with no periodic Tightbeam lookup.
+Use an authenticated Tightbeam context with authoritative exact-destination
+visibility; lookup failure or unknown visibility cannot establish retirement. Lookup/transport failures keep work pending and retry with backoff.
 Concurrent retirement can redirect a wake; the bridge attempts cancellation,
 records the readback, and unassigns the request. A structured disposition reports
 if the hint could not be recalled. Redirects never count as delivery to the

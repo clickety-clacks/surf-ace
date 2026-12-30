@@ -87,6 +87,7 @@ pub struct Fleet {
 }
 
 /// The state directory, and whether `--state-root` selected it.
+#[derive(Clone)]
 pub struct State(PathBuf, bool);
 
 impl State {
