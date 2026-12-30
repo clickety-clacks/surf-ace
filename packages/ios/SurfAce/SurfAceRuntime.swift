@@ -6589,9 +6589,14 @@ extension SurfAceRuntime {
         }
     }
 
-    func recordOutboundAnnotationAcceptance(eventId: String, kind: String) async throws {
+    func recordOutboundAnnotationAcceptance(eventId: String, kind: String, noteMapping: SurfAceFleetFields? = nil) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in
+            if let noteMapping {
+                var mappings = state.outbound?.noteMigrationReceipts ?? [:]
+                mappings[eventId] = noteMapping
+                state.outbound?.noteMigrationReceipts = mappings
+            }
             guard let references = state.outbound?.annotationReferences else { return }
             for (entryId, reference) in references where reference.eventId == eventId {
                 state.outbound?.annotationReferences?[entryId]?.delivery = kind == "source_gap" ? "gap" : "delivered"

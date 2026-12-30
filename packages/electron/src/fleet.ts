@@ -31,6 +31,8 @@ type Reply = Envelope & {
   message?: string;
   cursor?: Cursor;
   sourceId?: string;
+  noteId?: string;
+  revisionId?: string;
 };
 
 function annotationAssignments(fleetId: string, windows: WindowName[]) {
@@ -615,6 +617,15 @@ export class Fleet {
     try {
       const reply = await connection.ask("annotation.append", { record: sending });
       if (reply.type !== "annotation.appended" || !reply.cursor || !reply.sourceId) throw new Error("Expected the durable annotation source and cursor");
+      if (record.kind === "frame_commit" && reply.noteId && reply.revisionId) {
+        const mapping = { fleetId: connection.binding!.fleetId, noteId: reply.noteId, revisionId: reply.revisionId };
+        await this.store.order(async () => {
+          const state = structuredClone(this.store.state);
+          (state.noteMigrationReceipts ??= {})[record.sourceEventId] = mapping;
+          await this.store.save(state);
+        });
+        this.hooks.notesChanged();
+      }
       return { cursor: reply.cursor, sourceId: reply.sourceId };
     } finally {
       if (sending.kind === "frame_commit") connection.transfers.forgetOffer(sending.frame.image.transferId);

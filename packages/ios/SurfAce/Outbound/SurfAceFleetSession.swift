@@ -223,7 +223,11 @@ final class SurfAceFleetSession {
             throw SurfAceFleetError("invalid_message", "Annotation acceptance has no journal cursor")
         }
         let accepted = try cursor.fleetDecode(OutboundAnnotationCursor.self)
-        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind)
+        let mapping: SurfAceFleetFields?
+        if let noteId = reply.fields["noteId"]?.fleetString, let revisionId = reply.fields["revisionId"]?.fleetString {
+            mapping = ["fleetId": .string(binding.fleetId), "noteId": .string(noteId), "revisionId": .string(revisionId)]
+        } else { mapping = nil }
+        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind, noteMapping: mapping)
         return accepted
     }
 
