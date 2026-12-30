@@ -301,8 +301,100 @@ export async function exerciseNotesAssociation({ service, display, reader, expec
   for (const key of ['installationId', 'sourceId', 'committedAt']) delete local.legacy[key];
   await write(reconnected.peer, 'notes.save', { revision: local });
   assert.deepEqual((await get(local.noteId)).revisions, [local]);
-  // Explicit Close addresses one member. Only now that the final member is
-  // closed may the family's 30-day clock start; the old alias clock is older.
+
+  // Close scope: build linked families whose originals are BOTH still
+  // open, using the same historical-import then explicit-link upgrade path.
+  const openFamily = async label => {
+    const record = structuredClone(freshRecord);
+    record.sourceEpoch = randomUUID().replaceAll('-', '');
+    record.sourceEventId = randomUUID();
+    record.frame.frameId = randomUUID();
+    const appendRecord = notesRevision => call(reconnected.peer, 'annotation.append', {
+      record: { ...record, frame: { ...record.frame,
+        image: { ...reconnected.peer.offer(legacy.png), mediaType: 'image/png' } } },
+      ...(notesRevision === undefined ? {} : { notesRevision }),
+    }, 'annotation.appended');
+    const imported = await get((await appendRecord()).noteId);
+    const older = imported.note.noteId;
+    const olderRevision = imported.revisions[0];
+    const listed = { ...olderRevision, noteId: randomUUID(), revisionId: randomUUID() };
+    await write(reconnected.peer, 'notes.save', { revision: listed });
+    const listedEdit = { ...listed, revisionId: randomUUID(), parentRevisionId: listed.revisionId, text: label };
+    await write(reconnected.peer, 'notes.save', { revision: listedEdit });
+    await appendRecord({ noteId: listed.noteId, revisionId: listed.revisionId, viewId: null });
+    // Work on both originals before Close: an answered-later accepted request
+    // on the older drawing, a pending one on the listed edit.
+    const olderRequest = { requestId: randomUUID(), noteId: older, revisionId: olderRevision.revisionId, viewId: null };
+    await write(reader, 'notes.send', olderRequest);
+    const olderClaim = { requestId: olderRequest.requestId, responderId: randomUUID() };
+    await write(reader, 'notes.accept', olderClaim);
+    const listedRequest = { requestId: randomUUID(), noteId: listed.noteId, revisionId: listedEdit.revisionId, viewId: null };
+    await write(reader, 'notes.send', listedRequest);
+    const linkedRead = await get(listed.noteId);
+    assert.equal(linkedRead.note.canonicalNoteId, listed.noteId);
+    assert(linkedRead.note.aliases.includes(older));
+    for (const id of [older, listed.noteId]) {
+      assert.equal(linkedRead.members.find(n => n.noteId === id).state, 'open');
+    }
+    // Linking itself closes nothing.
+    assert.equal(linkedRead.family.state, 'open');
+    return { older, listed: listed.noteId, olderClaim, listedRequest, linkedRead };
+  };
+
+  // Close on the listed (canonical) item closes every still-open original at
+  // that operation's time and keeps history immutable and requests answerable.
+  const both = await openFamily('Listed item closed with both originals open');
+  const listedClose = { operationId: randomUUID(), noteId: both.listed };
+  const listedCloseReceipt = await write(reader, 'notes.close', listedClose);
+  sameReceipt(await write(reader, 'notes.close', listedClose), listedCloseReceipt);
+  const closedTogether = await get(both.listed);
+  const closedOlder = closedTogether.members.find(n => n.noteId === both.older);
+  const closedListed = closedTogether.members.find(n => n.noteId === both.listed);
+  assert.equal(closedOlder.state, 'closed');
+  assert.equal(closedListed.state, 'closed');
+  assert.equal(closedOlder.closedAt, closedListed.closedAt);
+  assert.equal(closedTogether.family.state, 'closed');
+  assert.equal(closedTogether.family.closedAt, closedListed.closedAt);
+  assert.equal((await get(both.older)).note.state, 'closed');
+  assert.deepEqual(closedTogether.revisions, both.linkedRead.revisions);
+  assert.deepEqual(closedTogether.requests, both.linkedRead.requests);
+  assert((await list({ state: 'closed' })).notes.some(n => n.noteId === both.listed));
+  // Closed is not a gate: the older drawing's accepted request is answered and
+  // the listed edit's pending request is accepted and answered after Close.
+  await write(reader, 'notes.reply', { ...both.olderClaim, replyId: randomUUID(), text: 'Answered after listed Close' });
+  const lateClaim = { requestId: both.listedRequest.requestId, responderId: randomUUID() };
+  await write(reader, 'notes.accept', lateClaim);
+  await write(reader, 'notes.reply', { ...lateClaim, replyId: randomUUID(), text: 'Accepted after listed Close' });
+  const answered = await get(both.listed);
+  for (const id of [both.olderClaim.requestId, both.listedRequest.requestId]) {
+    assert.equal(answered.requests.find(r => r.requestId === id).status, 'answered');
+  }
+  assert.deepEqual(answered.members.find(n => n.noteId === both.older).closedAt, closedOlder.closedAt);
+
+  // A Close addressed separately to the older original after linking closes
+  // only that original; the listed canonical note stays open and listed open.
+  const split = await openFamily('Older original closed separately');
+  await write(reader, 'notes.close', { operationId: randomUUID(), noteId: split.older });
+  const olderOnly = await get(split.listed);
+  assert.equal(olderOnly.members.find(n => n.noteId === split.older).state, 'closed');
+  assert.equal(olderOnly.members.find(n => n.noteId === split.listed).state, 'open');
+  assert.equal(olderOnly.note.state, 'open');
+  assert.equal(olderOnly.family.state, 'open');
+  assert.equal(olderOnly.family.closedAt, null);
+  assert((await list({ state: 'open' })).notes.some(n => n.noteId === split.listed));
+  assert.deepEqual(olderOnly.revisions, split.linkedRead.revisions);
+  // A later listed Close preserves the older original's earlier close time and
+  // starts the family's retention clock from this last close.
+  const splitOlderClosedAt = olderOnly.members.find(n => n.noteId === split.older).closedAt;
+  await write(reader, 'notes.close', { operationId: randomUUID(), noteId: split.listed });
+  const splitClosed = await get(split.listed);
+  assert.equal(splitClosed.members.find(n => n.noteId === split.older).closedAt, splitOlderClosedAt);
+  assert.equal(splitClosed.family.state, 'closed');
+  assert(splitClosed.family.closedAt > splitOlderClosedAt);
+  assert.deepEqual(splitClosed.requests, olderOnly.requests);
+
+  // Explicit Close of the listed item closes its remaining open member and
+  // preserves the earlier alias close. Only now may the 30-day clock start.
   const oldMemberClosure = (await get(legacy.noteId)).note.closedAt;
   await write(reader, 'notes.close', { operationId: randomUUID(), noteId: revision.noteId });
   const allClosed = await get(revision.noteId);
