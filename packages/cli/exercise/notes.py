@@ -9,7 +9,6 @@ from pathlib import Path
 
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
-from notes_retirement import exercise_retirement
 
 async def until_closed(socket, event):
     """A disconnected consumer cannot keep a scripted long poll alive."""
@@ -131,6 +130,10 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                     operation = kind.split(".")[1]
                     entity = m.get("replyId", m.get("acceptanceId", m["requestId"]))
                     identity = (operation, entity)
+                    if (operation == "reply" and identity not in receipts
+                            and m.get("acceptanceId") != request.get("acceptanceId")):
+                        await reply("error", code="notes_not_accepted", message="Stale accepting claim")
+                        continue
                     original = {k: v for k, v in m.items() if k not in {"id", "v"}}
                     if identity in receipts:
                         assert receipts[identity] == original
@@ -242,6 +245,17 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         assert all(m["acceptanceId"] == claim for m in reply_writes)
         assert replies[0]["text"] == "original answer" and replies[0]["revisionId"] == "sent"
         assert (await call("get", "note"))["note"]["state"] == "open"
+
+        # Another state root may accept with the same responder UUID after retirement.
+        # A new default reply must use this root's own saved claim, never adopt theirs.
+        request.update(status="accepted", acceptanceId="another-roots-claim")
+        replies_before = copy.deepcopy(replies)
+        stale = await call("reply", "request", "old owner must not answer",
+                           "--responder-id", "example-responder", code=1)
+        assert stale["code"] == "notes_not_accepted"
+        assert writes[-1]["acceptanceId"] == claim
+        assert replies == replies_before and request["status"] == "accepted"
+        request.update(status="answered", acceptanceId=claim)
 
         # A permanent reply-ID collision is final, but never rewrites saved text.
         def saved_operation(operation_id):
@@ -397,9 +411,7 @@ else:
                     while json.loads(marker.read_text()).get("result") != "unassigned":
                         assert time.monotonic() < deadline
                         await asyncio.sleep(.02)
-                    assert json.loads(marker.read_text()) == {
-                        "requestId": "notify", "destination": DESTINATION, "result": "unassigned",
-                        "authority": "agent:read-principal"}
+                    assert json.loads(marker.read_text()) == dict(notified, result="unassigned")
                     assert len(change_calls) == baseline_changes and not changed.is_set()
                     await asyncio.sleep(.2)
                     before_reads = len(reads)
@@ -429,5 +441,4 @@ else:
                 assert not any(m["type"] in {"notes.accept", "notes.reply"} and m["requestId"] == mode for m in writes)
             finally:
                 await stop(child)
-    await exercise_retirement(binary, root / "retirement", send)
     print("CLI Notes consumption and fake bridge coverage passed")

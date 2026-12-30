@@ -140,7 +140,11 @@ and an applied-false replacement race. Unknown references, never-seen owners,
 changed/unknown read principals, failed lookups, active owners and answered work
 preserve ownership. Accepted work never issues a Tightbeam wake.
 The accept fixture uses the service's explicit-claim receipt entity (acceptance ID),
-checks fresh claims and same-claim retry, and pins uncertain replies to that claim. Reply-ID conflicts retain the original saved payload and leave the pending queue;
+checks fresh claims and same-claim retry, and pins uncertain replies to that claim.
+A new default reply from a stale state root must retain its own saved claim
+and be rejected after another root accepts with the same responder UUID.
+The existing Notes budget remains 100 seconds; the retirement helper has a
+separate 60-second budget. Reply-ID conflicts retain the original saved payload and leave the pending queue;
 accept/responder conflicts, lost replies and malformed receipts retain retry intent.
 
 
