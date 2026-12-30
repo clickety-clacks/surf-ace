@@ -10,8 +10,8 @@
     "surf-ace-private-foreign-first-claims.mjs": "e7459bd0ab13a4620f2ae68d5da5e7afc488091a5fba5f5d02f93c488676df52",
     "surf-ace-private-foreign-first-seed-owner.mjs": "ea8c3c5f8edc82fb9552cd213b6bfbf07fd6ed6c5c1a4f2925243fc74dbffd40",
     "surf-ace-private-foreign-first-topology.mjs": "33f6dd227a716b10269198b6790f96643f73b96f7a910fa05dbafbd0d777f9b4",
-    "surf-ace-private-foreign-first-vehicle.py": "5826e46a97a03799a6e75e5dd86374f7376e8c9d387f8cb0da776be34e4fa023",
-    "surf-ace-private-packaged-crash-guard.sh": "2761aac85aa6f9d5b722dc3cd9fc31eb4d8dab8f7916819ff863bcb7a74f8beb"
+    "surf-ace-private-foreign-first-vehicle.py": "0af6734738bc205a72cae119e64e1cf5150cd9bab69e1451b8a07f95a8ef32c9",
+    "surf-ace-private-packaged-crash-guard.sh": "86995f24e081889b2e1a00928a434745beac9e8aa52526c8cb837bd66ddcd96a"
   },
   "version": 1
 }
