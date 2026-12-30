@@ -1120,3 +1120,31 @@ test("publication requires every platform gate and both packaged desktop candida
   inputs.run_linux_smoke_only = true;
   assert.equal(eligible(), false, "Linux-only runs cannot publish");
 });
+
+test("the release iOS XCTest gate pins the configured Xcode and the iOS 27.3 simulator runtime", async () => {
+  const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
+  const start = workflow.indexOf("\n  test-ios:\n");
+  assert.ok(start >= 0, "release workflow contains the test-ios job");
+  const rest = workflow.slice(start + 1);
+  const next = rest.slice(1).search(/\n  [a-z][a-z0-9-]*:\n/);
+  const job = next >= 0 ? rest.slice(0, next + 1) : rest;
+  const xcode = TOOLCHAINS.iosXcode;
+  const iosRuntime = "27.3";
+  assert.equal(xcode, "27.3");
+
+  assert.ok(job.includes(`grep -Fxq 'Xcode ${xcode}' "$IOS_EVIDENCE_DIR/xcode-version.txt"`),
+    "test-ios accepts only the configured Xcode version");
+  assert.ok(job.includes(`Pinned Xcode ${xcode} is missing`), "missing-Xcode error names the configured version");
+  assert.ok(job.includes(`Expected Xcode ${xcode} at`), "wrong-Xcode error names the configured version");
+  assert.ok(job.includes(`grep -F 'iOS ${iosRuntime}'`), "test-ios requires the iOS 27.3 simulator runtime");
+  assert.ok(job.includes(`com.apple.CoreSimulator.SimRuntime.iOS-${iosRuntime.replace(".", "-")} >`),
+    "the job-owned simulator is created on the iOS 27.3 runtime");
+
+  const xcodeMentions = new Set([...job.matchAll(/Xcode (\d+\.\d+)/g)].map(([, version]) => version));
+  assert.deepEqual([...xcodeMentions], [xcode], "test-ios names no other Xcode version");
+  const runtimeMentions = new Set([
+    ...[...job.matchAll(/iOS (\d+\.\d+)/g)].map(([, version]) => version),
+    ...[...job.matchAll(/SimRuntime\.iOS-(\d+)-(\d+)/g)].map(([, major, minor]) => `${major}.${minor}`),
+  ]);
+  assert.deepEqual([...runtimeMentions], [iosRuntime], "test-ios names no other iOS runtime");
+});
