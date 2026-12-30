@@ -196,7 +196,7 @@ pub fn document(words: &[String]) -> Result<Value> {
                 description["resultSchema"] = json!({
                     "type":"object", "required":fields,
                     "properties":{"v":{"const":1}, "type":{"const":wire_type}},
-                    "description":"store-v1 Notes records; get/request add verified cleanImagePath and markedPreviewPath to each view. Errors use type:error; uncertain writes include operationId and recovery.",
+                    "description":"store-v1 Notes records; get/request add verified cleanImagePath and markedPreviewPath to each view, and legacy.cleanImagePath for preserved legacy captures. Errors use type:error; uncertain writes include operationId and recovery.",
                 });
             }
         }

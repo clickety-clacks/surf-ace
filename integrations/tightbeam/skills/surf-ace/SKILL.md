@@ -140,6 +140,13 @@ The returned views include context, ink, verified `cleanImagePath` and
 `markedPreviewPath` files. View the marked preview directly. A later edit or
 pane replacement does not change those sent pixels or their history.
 
+Preserved legacy captures retain their original fields and context under
+`revision.legacy.record`. The CLI downloads their clean asset to
+`revision.legacy.cleanImagePath`, including older captures with an empty
+`views` array. It does not invent point units or a missing marked preview.
+A request with `viewId: null` still identifies its exact legacy revision;
+`notes request REQUEST_ID` reads that revision and preserves the null view ID.
+
 Accept records one responder, using the controller identity in your saved CLI
 state by default. Use the same state root for reply, or explicitly pass the
 same `--responder-id ID` to both. Concurrent waiters can see the same request;

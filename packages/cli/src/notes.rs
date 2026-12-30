@@ -213,24 +213,32 @@ fn get(
                 ("markedPreview", "markedPreviewPath"),
             ] {
                 let asset = view[field].clone();
-                let response = expect_type(
-                    connection.exchange(json!({"type":"notes.asset.get","asset":asset}))?,
-                    "notes.asset",
-                )?;
-                let blob = Blob::read(&response["asset"])?;
-                if json!(blob.sha256) != asset["sha256"]
-                    || json!(blob.byte_length) != asset["byteLength"]
-                    || json!(blob.media_type) != asset["mediaType"]
-                {
-                    return Err(protocol("Mismatched Notes asset"));
-                }
-                let path = state.annotation_image(&blob.sha256);
-                connection.download(&blob, &path, None)?;
-                view[path_field] = json!(path);
+                view[path_field] = download_asset(state, connection, asset)?;
             }
+        }
+        if let Some(legacy) = saved.get_mut("legacy") {
+            legacy["cleanImagePath"] =
+                download_asset(state, connection, legacy["cleanImage"].clone())?;
         }
     }
     Ok(value)
+}
+
+fn download_asset(state: &State, connection: &mut Connection, asset: Value) -> Result<Value> {
+    let response = expect_type(
+        connection.exchange(json!({"type":"notes.asset.get","asset":asset}))?,
+        "notes.asset",
+    )?;
+    let blob = Blob::read(&response["asset"])?;
+    if json!(blob.sha256) != asset["sha256"]
+        || json!(blob.byte_length) != asset["byteLength"]
+        || json!(blob.media_type) != asset["mediaType"]
+    {
+        return Err(protocol("Mismatched Notes asset"));
+    }
+    let path = state.annotation_image(&blob.sha256);
+    connection.download(&blob, &path, None)?;
+    Ok(json!(path))
 }
 
 pub fn pending(state: &State) -> Result<Value> {

@@ -53,7 +53,11 @@ retrieves the exact sent revision and verified clean/marked images. Accept and
 reply save a permanent operation before transmission; `notes pending` and
 `notes retry OPERATION_ID` recover uncertain writes without changing request,
 responder, reply identity or text. Wait reconnects within the original fleet.
-Use the shipped guide and `help notes` for filters and complete syntax.
+Preserved legacy captures keep original context under `revision.legacy.record`
+and download the verified clean asset to `revision.legacy.cleanImagePath`,
+including older records with no ordinary view or marked preview. Request reads
+retain `viewId: null` and exact legacy revision attribution. Use the shipped
+guide and `help notes` for filters and complete syntax.
 
 `notes bridge --tightbeam enabled` explicitly opts into the optional Tightbeam
 consumer. It uses only supported `tightbeam list` and `tightbeam wake --key`
