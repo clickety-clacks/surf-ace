@@ -659,12 +659,7 @@ productExercise: try {
         assert.equal(result.code, "annotation_mode_active", operation);
         assert.equal((await call("read", secondLabel)).entryId, loaded.entryId);
         assert.equal(await evaluate("[...drawings.values()][0]?.frameId"), draftBeforePush);
-        const notice = await debugTarget(({ url, title }) => url.includes("/overlay.html?part=label") && title === secondLabel);
-        try {
-          await until(async () => (await command(notice.socket, "Runtime.evaluate", {
-            returnByValue: true, expression: 'document.body.innerText.includes("Finish annotation (Done) to navigate")',
-          })).result.value, Boolean);
-        } finally { notice.socket.close(); }
+        await until(() => evaluate('document.body.innerText.includes("Finish annotation (Done) to navigate")'), Boolean);
       }
       // Exercise the actual exporter using the shared expected-pixel fixtures.
       const vectors = JSON.parse(await readFile(new URL("../../protocol/vectors/drawing-capture-v1.json", import.meta.url), "utf8"));
