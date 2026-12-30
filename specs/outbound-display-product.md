@@ -190,6 +190,10 @@ views and request history for 30 days after closure; open notes are never
 automatically deleted. Follow the canonical specification for all of these
 rules rather than the historical annotation-buffer/read model.
 
+The retained [journal wire, consumer and retention contract](../DESIGN.md#410-durable-registry-annotation-journal-and-any-agent-subscription-post-v025)
+is transitional normative text for that in-service journal, not a quota or
+consumer-driven retention rule for the Notes store.
+
 **Step 1 transition, retained until its replacement is ready:** Done exits
 drawing mode and durably saves the frame, pane, entry, coordinate space and
 delivery intent locally, including offline and when staging is full or gapped.

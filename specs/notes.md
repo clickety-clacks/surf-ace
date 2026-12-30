@@ -1,7 +1,8 @@
 # Surf Ace Notes
 
 Status: Normative. The product owner explicitly approved this short Notes
-specification in Harklight on December 29, 2026 (PST).
+specification via Harklight on December 29, 2026 at 10:41 PM PST:
+“Approve spec — proceed to Step 2”.
 
 This is the canonical Notes contract referenced by [DESIGN.md](../DESIGN.md).
 It replaces the annotation authority, reading, notification, retention and
@@ -86,7 +87,8 @@ is durably accessible independently of the feed.
    close. Local Done saves and exits even when delivery is deferred. Keep the
    existing journal's deduplication, explicit gaps, independent consumer
    acknowledgements and resume positions while it remains the authority for
-   that material. The existing pane drawing lock is a transitional drawing-path
+   that material. [DESIGN §4.10](../DESIGN.md#410-durable-registry-annotation-journal-and-any-agent-subscription-post-v025)
+   retains that journal's transitional normative contract. The existing pane drawing lock is a transitional drawing-path
    behavior, not the Notes composer's lock.
 2. **Step 2 — store, Send and replies.** Implement the note store and the
    list/get/accept/reply/wait path, Send routing, unassigned work and the
