@@ -128,10 +128,10 @@ notification, cancellation and an unresponsive test-owned subprocess.
 
 The scripted Notes CLI fixture also checks blocking `notes.changes` at sequence
 zero (no repeated list or Tightbeam call on an empty store), and a previously
-notified pending request becoming unassigned on a later store reconciliation
-without a second wake. It explicitly observes retirement without a Notes mutation
-before releasing that reconciliation: the current bridge does not discover that
-retirement independently. This is a product gap, not automatic retirement coverage.
+notified pending request becoming unassigned without a Notes mutation or a
+second wake. After the production 30-second cadence, a failed authoritative
+lookup preserves the notified disposition; the next successful lookup observes
+absence and unassigns. A further cadence with no eligible routes stays quiet.
 Accepted-responder retirement is a separate service contract and is not exercised
-here. Reply-ID conflicts retain the original saved payload while leaving pending;
+here. Reply-ID conflicts retain the original saved payload and leave the pending queue;
 accept/responder conflicts, lost replies and malformed receipts retain retry intent.
