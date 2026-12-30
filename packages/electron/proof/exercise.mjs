@@ -122,6 +122,8 @@ productExercise: try {
   let holdNotesSaveReceipt;
   let observeDisplayWrite;
   let loseJournalReceipt;
+  let rejectNoteId;
+  let legacyPeer = false;
   proxyHTTP = createServer();
   desktopProxy = new WebSocketServer({ server: proxyHTTP });
   desktopProxy.on("connection", (client) => {
@@ -136,7 +138,15 @@ productExercise: try {
     const queued = [];
     client.on("message", (data, binary) => {
       if (silent) return;
-      if (!binary) observeDisplayWrite?.(JSON.parse(data.toString()));
+      if (!binary) {
+        const message = JSON.parse(data.toString());
+        observeDisplayWrite?.(message);
+        if (message.type === "notes.save" && message.revision.noteId === rejectNoteId) {
+          client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
+            code: "service_unavailable", message: "Proof holds one note transfer; local original retained" }));
+          return;
+        }
+      }
       if (!binary && rejectFrame) {
         const message = JSON.parse(data.toString());
         if (message.type === "annotation.append" && message.record.kind === "frame_commit") {
@@ -159,6 +169,19 @@ productExercise: try {
     });
     upstream.on("message", (data, binary) => {
       if (silent) return;
+      if (!binary && legacyPeer) {
+        const message = JSON.parse(data.toString());
+        if (message.type === "welcome") {
+          if (message.capabilities) delete message.capabilities.notes;
+          data = Buffer.from(JSON.stringify(message));
+        }
+        if (message.type === "annotation.appended") {
+          delete message.noteId;
+          delete message.revisionId;
+          delete message.viewId;
+          data = Buffer.from(JSON.stringify(message));
+        }
+      }
       if (!binary && holdNotesSaveReceipt?.(JSON.parse(data.toString()))) return;
       if (!binary && loseJournalReceipt?.(JSON.parse(data.toString()))) {
         client.terminate();
@@ -1067,6 +1090,140 @@ productExercise: try {
       await until(() => call("list"), value => value.windows?.[0]?.online);
       await until(localState, state => state.notes.records.every(note => note.saveReceipt || note.remoteVerified));
       assertOriginalUnchanged(await localState());
+
+      // One failed Notes transfer must not hold independent saved work hostage.
+      async function saveAnotherOfflineDrawing() {
+        partitioned = true;
+        for (const socket of desktopSockets) socket.terminate();
+        await until(() => call("list"), value => value.windows?.[0]?.online === false);
+        await clickControl("Draw on pane", secondLabel);
+        await drawStroke(await strokePosition(), true);
+        await clickControl("Done", secondLabel);
+        await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+        return structuredClone((await localState()).notes.records.at(-1));
+      }
+      const blockedNote = await saveAnotherOfflineDrawing();
+      rejectNoteId = blockedNote.revision.noteId;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.noteId === rejectNoteId)?.failure);
+      await until(noteStatusText, text => text?.includes("Retry"));
+      const independentNote = await saveAnotherOfflineDrawing();
+      await clickControl("Send", secondLabel);
+      const independentRequest = (await localState()).notes.records.find(note =>
+        note.revision.revisionId === independentNote.revision.revisionId).requestId;
+      assert(independentRequest);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const independentSaved = await until(localState, state => state.notes.records.find(note =>
+        note.requestId === independentRequest)?.sendReceipt);
+      const stillBlocked = independentSaved.notes.records.find(note => note.revision.noteId === rejectNoteId);
+      assert(stillBlocked.failure, "The unrelated failure remains independently retryable");
+      assert.deepEqual(stillBlocked.revision, blockedNote.revision);
+      const originalPending = independentSaved.annotations.windows.flatMap(window => window.pending)
+        .find(item => item.sourceEventId === blockedNote.revision.views[0].origin.sourceEventId);
+      assert(originalPending, "Failed note retains its pending original despite another note being sent");
+      rejectNoteId = undefined;
+      await pressOverlay(secondLabel, await noteStatusText());
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === blockedNote.revision.revisionId)?.saveReceipt);
+      await until(() => journal.some(({ record }) => record?.sourceEventId === originalPending.sourceEventId), Boolean);
+
+      // Exercise the display's old-peer branch against the real backing fleet.
+      // Mask only advertised Notes support and optional receipt IDs; this is
+      // transport compatibility coverage, not proof of an older service binary.
+      const oldPeerNote = await saveAnotherOfflineDrawing();
+      const oldEvent = oldPeerNote.revision.views[0].origin.sourceEventId;
+      legacyPeer = true;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const oldReceiptState = await until(localState, state => state.journalCaptures?.[oldEvent]?.receipt &&
+        !state.annotations.windows.flatMap(window => window.pending).some(item => item.sourceEventId === oldEvent));
+      const oldCapture = structuredClone(oldReceiptState.journalCaptures[oldEvent]);
+      assert.equal(oldReceiptState.notes.records.find(note =>
+        note.revision.revisionId === oldPeerNote.revision.revisionId).saveReceipt, undefined);
+      assert.equal(oldReceiptState.noteMigrationReceipts?.[oldEvent], undefined,
+        "A bare journal receipt does not fabricate Notes IDs");
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      chrome.close();
+      await stop(desktop);
+      legacyPeer = false;
+      desktop = launch(buildB, "desktop-old-peer-recovery.log");
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      assert.deepEqual((await localState()).journalCaptures[oldEvent], oldCapture,
+        "Old-peer receipt and original frame survive offline relaunch");
+      const replayStart = displayWrites.length;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === oldPeerNote.revision.revisionId)?.journalLinked);
+      const replay = displayWrites.slice(replayStart).find(write => write.type === "annotation.append" &&
+        write.record.sourceEventId === oldEvent && write.notesRevision);
+      assert(replay, "The original received frame is explicitly linked on modern reconnection");
+      assert.deepEqual(canonicalWireRecord(replay.record), canonicalWireRecord(oldCapture.record),
+        "Old-peer recovery replays original frame and source sequence, never a replacement event");
+      assert.equal(replay.notesRevision.revisionId, oldPeerNote.revision.revisionId);
+
+      // Add historical saved inputs alongside all existing material. Never
+      // delete current notes or pending work to manufacture an upgrade fixture.
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      chrome.close();
+      await stop(desktop);
+      const historicalEnvelope = JSON.parse(await readFile(statePath, "utf8"));
+      const historicalPending = structuredClone(historicalEnvelope.state.annotations);
+      const rawLegacy = structuredClone(migrationOriginal);
+      rawLegacy.frame.frameId = "e2e-historical-unknown-format";
+      rawLegacy.frame.entryId = "e2e-historical-entry";
+      delete rawLegacy.frame.formatVersion;
+      delete rawLegacy.frame.coordinateSpace;
+      delete rawLegacy.frame.markedPreview;
+      delete rawLegacy.frame.presentationRevision;
+      rawLegacy.origin = { sourceEventId: "e2e-historical-saved-original" };
+      const brokenLegacy = structuredClone(rawLegacy);
+      brokenLegacy.origin.sourceEventId = "e2e-historical-unreadable-original";
+      brokenLegacy.frame.frameId = "e2e-historical-unreadable-frame";
+      brokenLegacy.frame.image = null; // unreadable input retained, never erased
+      historicalEnvelope.state.notesMigration.push(brokenLegacy, rawLegacy);
+      const existingIds = historicalEnvelope.state.notes.records.map(note => note.revision.revisionId);
+      await writeFile(statePath, JSON.stringify(historicalEnvelope));
+      desktop = launch(buildB, "desktop-historical-import.log");
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      const stagedHistory = await until(localState, state => state.notesMigrationFailures?.[
+        brokenLegacy.origin.sourceEventId] && state.notes.records.some(note =>
+          note.migration?.origin.sourceEventId === rawLegacy.origin.sourceEventId));
+      const stagedLegacy = stagedHistory.notes.records.find(note =>
+        note.migration?.origin.sourceEventId === rawLegacy.origin.sourceEventId);
+      assert.deepEqual(stagedHistory.annotations, historicalPending, "One failed archive preserves pending work");
+      assert.deepEqual(stagedLegacy.migration, rawLegacy, "Raw bytes and original geometry retain exact custody");
+      assert.deepEqual(stagedLegacy.revision.views, [], "Unknown historical units cannot produce a fabricated portable view");
+      assert.deepEqual(stagedLegacy.revision.legacy.record.localOriginal, rawLegacy.frame);
+      assert.equal(stagedLegacy.revision.legacy.record.frame.formatVersion, undefined);
+      assert.equal(stagedLegacy.revision.legacy.record.frame.coordinateSpace, undefined);
+      assert.equal(stagedLegacy.revision.legacy.record.frame.markedPreview, undefined);
+      assert.deepEqual(stagedLegacy.revision.legacy.record.frame.viewport, rawLegacy.frame.viewport);
+      assert(existingIds.every(id => stagedHistory.notes.records.some(note => note.revision.revisionId === id)),
+        "Historical import cannot remove existing saved originals");
+      const lookupStart = displayWrites.length;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const importedHistory = await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === stagedLegacy.revision.revisionId)?.saveReceipt);
+      const lookupWrites = displayWrites.slice(lookupStart);
+      const lookupIndex = lookupWrites.findIndex(write => write.type === "notes.list" &&
+        write.filter?.legacyFrameId === rawLegacy.frame.frameId);
+      const importIndex = lookupWrites.findIndex(write => write.type === "notes.save" &&
+        write.revision.revisionId === stagedLegacy.revision.revisionId);
+      assert(lookupIndex >= 0 && importIndex > lookupIndex, "Display queries authoritative history before importing a missing original");
+      assert(importedHistory.notesMigrationFailures[brokenLegacy.origin.sourceEventId],
+        "A valid historical import succeeds independently of the failed record");
+      assert.deepEqual(importedHistory.notesMigration.find(item =>
+        item.origin.sourceEventId === brokenLegacy.origin.sourceEventId), brokenLegacy,
+        "Failed historical input remains available for recovery");
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
       if (primaryControl) {

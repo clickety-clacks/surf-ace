@@ -88,6 +88,39 @@ final class SurfAceResizeUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    // Qualification precondition: preserve a profile containing a saved view
+    // whose journal delivery was receipted before upgrade, then stop its isolated
+    // service. Do not draw again or erase Notes/outbox data to seed this case.
+    @MainActor
+    func testOutboundOfflineSendPriorDeliveredSavedView() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        XCTAssertTrue(status.label.contains("Delivered to fleet") || status.label.contains("Saved in fleet"),
+                      "Requires the prior-delivered saved-view fixture: " + status.debugDescription)
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertFalse(done.exists)
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.exists)
+        send.tap()
+        let retained = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists && (status.label.contains("Send pending") ||
+                (status.label.contains("Saved on device") && status.label.contains("Retry")))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [retained], timeout: 15), .completed,
+                       "Send must queue the saved original or visibly retain its recovery error")
+        XCTAssertFalse(done.exists, "Sending a prior saved view never requires a new drawing")
+        XCTAssertTrue(app.buttons["Retry sync"].firstMatch.exists)
+        attachRecoveryScreenshot("Prior delivered saved view Send retains pending work or recovery error")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        XCTAssertTrue(status.label.contains("Send pending") ||
+                      (status.label.contains("Saved on device") && status.label.contains("Retry")), status.debugDescription)
+        XCTAssertFalse(done.exists)
+    }
+
     @MainActor
     func testOutboundOfflineNewWindowAndDone() {
         _ = createAndDrawInOfflineWindow()

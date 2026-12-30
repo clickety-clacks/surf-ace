@@ -155,3 +155,24 @@ ink, context and clean-image identity. This covers material produced through the
 display journey; it does not substitute for historical raw-import or old-peer
 upgrade coverage. The compatible service/display pair remains pending until
 the service's distinct linked-revision-not-durable response matches the consumer.
+
+The association follow-up extends the same desktop journey with independently
+failed Notes transfer/retry while another display-created note sends, pending
+original preservation, and exact original replay after a bare old-peer receipt
+and offline relaunch. Its proxy masks Notes advertisement/optional receipt IDs
+on a real fleet, so it checks the display compatibility branch rather than
+qualifying an actual older service binary. An additive historical archive fixture
+keeps all existing records, adds an unreadable original followed by a raw
+pre-versioned capture, checks independent failure retention and original bytes/
+geometry, forbids fabricated previews or coordinate units, and observes store
+lookup before missing-original import. These are authored fixtures, not passes.
+
+Apple `testOutboundOfflineSendPriorDeliveredSavedView` requires the isolated
+qualification profile to contain a saved view delivered before upgrade, with
+the service stopped afterward. Preserve that profile when installing the
+candidate; do not reseed it by deleting Notes or drawing a replacement. It sends
+the prior saved view without entering Draw and requires retained Send-pending or
+visible recoverable-error status, including after relaunch. This separate
+seeded case is not selected by the basic three-journey Apple adapter and remains
+uncompiled/unexecuted until release qualification explicitly selects it using
+the existing UI-test procedure in `packages/ios/README.md`.
