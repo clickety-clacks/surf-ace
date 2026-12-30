@@ -7,7 +7,7 @@ import { blob, type Transfers } from './outbound-transfer.js';
 import { decimal, FleetError, record, type Envelope, type Fields } from './outbound-wire.js';
 
 type Schema = { $ref?: string; const?: unknown; enum?: unknown[]; oneOf?: Schema[]; type?: string;
-  required?: string[]; properties?: Record<string, Schema>; additionalProperties?: boolean | Schema;
+  required?: string[]; dependentRequired?: Record<string, string[]>; properties?: Record<string, Schema>; additionalProperties?: boolean | Schema;
   items?: Schema; minLength?: number; pattern?: string };
 
 // Validate the wire contract from its source, including nested revision geometry.
@@ -25,7 +25,8 @@ function conforms(value: unknown, node: Schema, definitions: Record<string, Sche
   if (node.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const fields = value as Fields;
-    return (node.required ?? []).every(key => Object.hasOwn(fields, key)) && Object.entries(fields).every(([key, item]) => {
+    return (node.required ?? []).every(key => Object.hasOwn(fields, key)) &&
+      Object.entries(node.dependentRequired ?? {}).every(([key, required]) => !Object.hasOwn(fields, key) || required.every(field => Object.hasOwn(fields, field))) && Object.entries(fields).every(([key, item]) => {
       const property = node.properties?.[key];
       return property ? conforms(item, property, definitions) : node.additionalProperties !== false &&
         (typeof node.additionalProperties !== 'object' || conforms(item, node.additionalProperties, definitions));
@@ -87,13 +88,14 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
     for (const waiter of waiters) void poll(waiter);
   }
   await notes.prune();
+  fleet.onNotesChanged(changed);
 
   return {
     async receive(socket, message) {
       const contract = commands.get(message.type);
       if (!contract || !conforms(message, contract, schema.$defs)) throw new FleetError('invalid_message', 'Expected the Notes store-v1 message shape');
       if (!fleet.available) throw new FleetError('service_unavailable', 'Fleet storage is temporarily unavailable');
-      if (await notes.prune()) changed();
+      if (await notes.prune()) fleet.notifyNotesChanged();
       const send = (type: string, fields: Fields) => socket.send({ type, id: message.id, ...fields });
       let receipt;
       switch (message.type) {
@@ -110,8 +112,9 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
         case 'notes.send':
           receipt = await notes.send({ requestId: message.requestId as string, noteId: message.noteId as string, revisionId: message.revisionId as string, viewId: message.viewId as string | null });
           break;
-        case 'notes.accept': receipt = await notes.accept(message.requestId as string, message.responderId as string); break;
-        case 'notes.reply': receipt = await notes.reply({ replyId: message.replyId as string, requestId: message.requestId as string, responderId: message.responderId as string, text: message.text as string }); break;
+        case 'notes.accept': receipt = await notes.accept(message.requestId as string, message.responderId as string, message.acceptanceId as string | undefined, message.acceptingConversationRef as string | undefined); break;
+        case 'notes.requeue': receipt = await notes.requeue({ retirementId: message.retirementId as string, requestId: message.requestId as string, responderId: message.responderId as string, acceptanceId: message.acceptanceId as string, acceptingConversationRef: message.acceptingConversationRef as string, retired: true }); break;
+        case 'notes.reply': receipt = await notes.reply({ replyId: message.replyId as string, requestId: message.requestId as string, responderId: message.responderId as string, ...(message.acceptanceId === undefined ? {} : { acceptanceId: message.acceptanceId as string }), text: message.text as string }); break;
         case 'notes.close': receipt = await notes.close(message.operationId as string, message.noteId as string); break;
         case 'notes.unassign': receipt = await notes.unassign(message.requestId as string); break;
         case 'notes.list': await send('notes.listed', await notes.list(message.filter as NotesFilter | undefined)); return;
@@ -139,7 +142,7 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
       // The witnessed write has returned before any receipt or consumer hint.
       // Reply failure cannot erase a committed write or suppress other readers.
       try { await send('notes.committed', { receipt }); }
-      finally { changed(); }
+      finally { if (receipt.applied !== false) fleet.notifyNotesChanged(); }
     },
     closed(socket) {
       for (const waiter of waiters) if (waiter.socket === socket) {

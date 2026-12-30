@@ -89,6 +89,7 @@ export async function journalTransport(
     const image = content.kind === 'frame_commit' ? await transfers.receive(socket, blob(content.frame.image)) : undefined;
     const accepted = await journal.append({ fleetId: store.fleetId, installationId: socket.installation }, content, image);
     wakeReaders();
+    if (content.kind === 'frame_commit') store.notifyNotesChanged();
     const noteId = content.kind === 'frame_commit' ? legacyNoteId(socket.installation, content.sourceEpoch, content.sourceEventId) : undefined;
     await socket.send({ type: 'annotation.appended', id: message.id, ...accepted,
       ...(noteId === undefined ? {} : { noteId, revisionId: noteId }) });
