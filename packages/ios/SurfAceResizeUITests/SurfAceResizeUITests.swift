@@ -30,7 +30,8 @@ final class SurfAceResizeUITests: XCTestCase {
         start.press(forDuration: 0.15, thenDragTo: end)
         XCTAssertTrue(app.buttons["Send"].firstMatch.exists, "Done and Send are distinct choices")
         done.tap()
-        XCTAssertFalse(app.buttons["Send"].firstMatch.exists, "Quiet Done exits the drawing surface")
+        XCTAssertFalse(done.exists, "Quiet Done exits the drawing surface")
+        XCTAssertTrue(app.buttons["Send"].firstMatch.exists, "The saved view remains sendable")
         let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
         if saved.waitForExistence(timeout: 15) {
             XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
@@ -53,16 +54,8 @@ final class SurfAceResizeUITests: XCTestCase {
         restored.name = "Foreground restored local annotation"
         restored.lifetime = .keepAlways
         add(restored)
-        let next = app.links["Open next card"].firstMatch
-        if next.exists {
-            next.tap()
-            XCTAssertTrue(app.staticTexts["Next local card"].firstMatch.waitForExistence(timeout: 10))
-        }
-        // specs/notes.md Step 2: a second drawing explicitly sends; offline
-        // saving remains visible and recoverable independently of fleet transfer.
-        sketch.tap()
-        XCTAssertTrue(done.waitForExistence(timeout: 10))
-        start.press(forDuration: 0.15, thenDragTo: end)
+        // specs/notes.md Step 2: send the saved view after quiet Done, without
+        // reopening Draw. Relaunch retains this work for later fleet transfer.
         let send = app.buttons["Send"].firstMatch
         XCTAssertTrue(send.exists)
         send.tap()

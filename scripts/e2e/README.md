@@ -113,3 +113,11 @@ The upgrade fixture removes only the optional Notes field from a stopped
 profile and retains legacy drawings and queue data. It models an old schema,
 rather than claiming an actual older binary was installed. Apple receipt,
 acceptance and reply display still require isolated runtime qualification.
+
+The repaired display journey sends after Done without reopening Draw, asserting
+the original capture/revision is sent. Answer status and reply panel text are
+checked separately. A stopped-profile legacy edit fixture changes captured
+context and verifies a new immutable child revision, stable retry identity, and
+preservation of the sent parent and its reply. This tests the startup migration
+boundary; it does not claim an interactive Step 3 edit composer. The Apple
+journey also sends the saved view after Done and background/foreground recovery.

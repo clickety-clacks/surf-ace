@@ -811,10 +811,16 @@ productExercise: try {
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), value => value.windows?.[0]?.online === false);
-      await clickControl("Send", secondLabel);
+      await clickControl("Done", secondLabel);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+      const savedBeforeSend = (await localState()).notes.records.at(-1);
+      assert.equal(savedBeforeSend.requestId, undefined);
+      await clickControl("Send", secondLabel); // send the completed view, without reopening Draw
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       const pendingSend = await until(async () => (await localState()).notes.records.find(note =>
         note.requestId), Boolean);
+      assert.deepEqual(pendingSend.revision, savedBeforeSend.revision,
+        "Send after Done targets the exact saved capture");
       assert.equal(pendingSend.saveReceipt, undefined, "Send keeps the local original before a fleet receipt");
       assert.equal(pendingSend.sendReceipt, undefined);
       assert.equal(pendingSend.revision.views[0].conversationRef, conversationRef);
@@ -852,14 +858,24 @@ productExercise: try {
       });
       try {
         await exchange("hello", { role: "agent", controllerId: "e2e-notes-display",
-          fleetId: null, capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+          fleetId: null, build: { version: "0.0.0-e2e",
+            commit: process.env.SURF_ACE_BUILD_COMMIT ?? "display-journey", platform: "e2e" },
+          capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
         await exchange("notes.accept", { requestId: pendingSend.requestId, responderId: "e2e-responder" });
         await until(noteStatusText, text => text === "Accepted by agent");
         await exchange("notes.reply", { requestId: pendingSend.requestId,
           responderId: "e2e-responder", replyId: "e2e-display-reply",
           text: "The captured view is understood." });
-        await until(noteStatusText, text => text?.includes("Answered") &&
-          text.includes("The captured view is understood."));
+        await until(noteStatusText, text => text === "Answered");
+        await until(async () => {
+          const overlay = await debugTarget(({ url, title }) =>
+            url.includes("/overlay.html?part=controls") && title === secondLabel);
+          try {
+            return (await command(overlay.socket, "Runtime.evaluate", {
+              returnByValue: true, expression: 'document.querySelector(".note-replies")?.innerText',
+            })).result.value;
+          } finally { overlay.socket.close(); }
+        }, text => text?.includes("The captured view is understood."));
       } finally { responder.close(); }
 
       const next = await until(() => journal.find(({ record }) => record?.kind === "frame_commit" &&
@@ -873,6 +889,52 @@ productExercise: try {
         record.frame.frameId === portable.frameId).record.frame, portable,
         "The journal still exposes the earlier completed drawing after a fresh one");
       await writeFile(join(out, "portable-drawings.json"), JSON.stringify({ portable, fresh: next.record.frame }, null, 2));
+
+      // Exercise conversion of an edited legacy capture through the real startup
+      // migration boundary. Only the saved input changes; sent Notes originals
+      // and their replies stay byte-for-byte intact.
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      chrome.close();
+      await stop(desktop);
+      const editedEnvelope = JSON.parse(await readFile(statePath, "utf8"));
+      const editedFrameId = pendingSend.revision.views[0].origin.frameId;
+      function editLegacyInput(value) {
+        if (!value || typeof value !== "object") return;
+        if (value.frameId === editedFrameId && value.strokes && value.image) {
+          value.notesContext = { ...value.notesContext, selection: "Later saved context" };
+        }
+        for (const child of Object.values(value)) editLegacyInput(child);
+      }
+      editLegacyInput(editedEnvelope.state.windows);
+      editLegacyInput(editedEnvelope.state.annotations);
+      editLegacyInput(editedEnvelope.state.notesMigration);
+      await writeFile(statePath, JSON.stringify(editedEnvelope));
+      desktop = launch(buildB, "desktop-edited-notes.log");
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      const editedState = await until(localState, state => state.notes.records.some(note =>
+        note.revision.parentRevisionId === pendingSend.revision.revisionId));
+      const childNote = editedState.notes.records.find(note =>
+        note.revision.parentRevisionId === pendingSend.revision.revisionId);
+      assert.equal(childNote.revision.noteId, pendingSend.revision.noteId);
+      assert.notEqual(childNote.revision.revisionId, pendingSend.revision.revisionId);
+      assert.equal(childNote.requestId, undefined, "Changed content saves quietly as a child");
+      const originalAfterEdit = editedState.notes.records.find(note => note.requestId === pendingSend.requestId);
+      assert.deepEqual(originalAfterEdit.revision, pendingSend.revision);
+      assert(originalAfterEdit.history.replies.some(reply => reply.text === "The captured view is understood."));
+      await clickControl("Send", secondLabel);
+      const childSend = await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === childNote.revision.revisionId)?.requestId);
+      const childRequest = childSend.notes.records.find(note => note.revision.revisionId === childNote.revision.revisionId);
+      await pressOverlay(secondLabel, await noteStatusText());
+      const retriedChild = (await localState()).notes.records.find(note => note.revision.revisionId === childNote.revision.revisionId);
+      assert.equal(retriedChild.requestId, childRequest.requestId);
+      assert.deepEqual(retriedChild.revision, childNote.revision);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === childNote.revision.revisionId)?.sendReceipt);
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
       if (primaryControl) {
