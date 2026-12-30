@@ -870,9 +870,12 @@ productExercise: try {
       await offlineControl("Draw on pane");
       await drawStroke(await strokePosition(), true);
       assert(await evaluate('Boolean(document.querySelector("canvas.drawing"))'));
-      await evaluate('window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
+      // Closing destroys this renderer. Do not await its IPC promise through CDP;
+      // the persisted window/release state below is the observable completion.
+      await evaluate('void window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
       await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
         [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
+      console.log("Offline window: final close preserved the frame and released its local identities.");
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
       const closed = await until(() => journal.find(({ record }) => record?.sourceEventId === closedSource.eventId), Boolean);
