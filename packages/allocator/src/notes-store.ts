@@ -481,11 +481,16 @@ export class NotesStore {
   }
   close(operationId: string, noteId: string): Promise<NotesReceipt> {
     return this.write('close', operationId, { operationId, noteId }, async (db, now) => {
-      const member = await this.member(db, noteId);
-      const rows = (await db.query(`UPDATE notes SET closed_at=COALESCE(closed_at,$3),updated_at=$3
-        WHERE fleet_id=$1 AND note_id=$2 RETURNING note_id`, [this.fleetId, member, now])).rows;
+      const root = await this.root(db, noteId);
+      // Explicit Close of the listed item covers its open originals. A separately
+      // addressed historical member keeps its own Close scope. Linking never
+      // calls this operation or changes any closure timestamp.
+      const ids = noteId === root ? await this.family(db, root) : [await this.member(db, noteId)];
+      const rows = (await db.query(`UPDATE notes SET closed_at=COALESCE(closed_at,$3),
+        updated_at=CASE WHEN closed_at IS NULL THEN $3 ELSE updated_at END
+        WHERE fleet_id=$1 AND note_id=ANY($2::text[]) RETURNING note_id`, [this.fleetId, ids, now])).rows;
       if (!rows.length) throw missing();
-      return member;
+      return noteId === root ? root : ids[0];
     });
   }
   unassign(requestId: string): Promise<NotesReceipt> {

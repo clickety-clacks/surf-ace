@@ -50,7 +50,7 @@ Other writes:
 | `notes.send {requestId,noteId,revisionId,viewId}` | Creates a request tied to that exact saved revision and captured view; `viewId: null` is for a revision with no captured view. Identity: requestId. |
 | `notes.accept {requestId,responderId}` | Records one responder. Same responder retries return the same receipt; a different responder receives a conflict. |
 | `notes.reply {replyId,requestId,responderId,text}` | Adds an immutable reply, attributed to the request's exact revision and accepted responder. Identity: replyId. The request becomes answered; the note stays open. |
-| `notes.close {operationId,noteId}` | Explicitly closes the addressed member; linked-family retention starts after the last member closes. Identity: operationId. |
+| `notes.close {operationId,noteId}` | Explicitly closes the canonical listed item and its open linked originals; an older original addressed separately closes only itself. Retention follows the last close. Identity: operationId. |
 | `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
 
 Every write returns `notes.committed {receipt}`. The receipt identifies the
@@ -253,9 +253,20 @@ Aliasing coalesces note-level list/feed rows only. Requests remain in every
 applicable list/wait/get projection under their original noteId, revisionId and
 requestId, including pending and accepted alias work. Acceptances and replies
 keep those original identities. Editing or sending against a retained original
-ID uses that member's own revision history. Closing one original ID closes only
-that member at its explicit close time and leaves ordinary requests answerable;
-it neither closes another member nor adds a close eligibility gate.
+ID uses that member's own revision history. If get returns an older member's
+revision, Send must use that revision's original `noteId` and `revisionId`, not
+combine the canonical summary's noteId with the older revisionId. For example,
+a revision returned as `{noteId: L, revisionId: R}` is sent with
+`notes.send {requestId: Q, noteId: L, revisionId: R, viewId: V}` even when list
+projects it under canonical U. Combining U with R returns `notes_not_found`
+without creating a request or receipt; the original revision and its ID remain
+readable. Edits likewise identify a parent in the addressed member's history.
+
+Explicit Close addressed to the canonical item shown in list/feed closes every
+still-open retained member at that operation's time, preserving every previous
+close time. Close addressed separately to an older original affects only that
+original. Both keep ordinary requests answerable and add no close eligibility
+gate. Linking itself never closes any member.
 
 A family list/feed summary is open while any retained member is open. It uses
 the canonical member's latest revision; `summaryMemberId` names that member.
