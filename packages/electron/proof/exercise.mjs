@@ -119,6 +119,7 @@ productExercise: try {
   let silent = false;
   let dropAssignment;
   let rejectFrame;
+  let holdNotesSaveReceipt;
   proxyHTTP = createServer();
   desktopProxy = new WebSocketServer({ server: proxyHTTP });
   desktopProxy.on("connection", (client) => {
@@ -155,6 +156,7 @@ productExercise: try {
     });
     upstream.on("message", (data, binary) => {
       if (silent) return;
+      if (!binary && holdNotesSaveReceipt?.(JSON.parse(data.toString()))) return;
       if (!binary && dropAssignment && dropAssignment(JSON.parse(data.toString()))) {
         client.terminate();
       } else if (client.readyState === WS.OPEN) {
@@ -731,6 +733,7 @@ productExercise: try {
       const legacyEnvelope = JSON.parse(await readFile(statePath, "utf8"));
       const legacyPending = structuredClone(legacyEnvelope.state.annotations);
       delete legacyEnvelope.state.notes;
+      delete legacyEnvelope.state.notesMigration; // absent in a journal-only profile
       await writeFile(statePath, JSON.stringify(legacyEnvelope));
       desktop = launch(buildB, "desktop-offline.log");
       const offlineChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
@@ -742,7 +745,23 @@ productExercise: try {
       assert.equal(migratedNote.revision.views[0].conversationRef, conversationRef);
       assert.equal(migratedNote.requestId, undefined, "Migrating old work never sends it");
       assert.deepEqual(migrated.annotations, legacyPending, "Migration preserves the active legacy queue");
+      const migratedView = migratedNote.revision.views[0];
+      assert.equal(migratedView.origin.sourceEventId, queued.sourceEventId);
+      assert.equal(migratedView.origin.sourceEpoch, legacyPending.windows.find(window =>
+        window.pending.some(item => item.sourceEventId === queued.sourceEventId)).sourceEpoch);
+      assert.equal(migratedView.origin.sourceSequence, queued.sourceSequence);
+      assert.equal(migratedView.origin.entryId, queued.frame.entryId);
+      const migrationOriginal = migrated.notesMigration.find(item =>
+        item.origin.sourceEventId === queued.sourceEventId);
+      assert(migrationOriginal, "Raw pending input has installation custody before delivery");
+      assert.deepEqual(migrationOriginal.frame, queued.frame);
       const migratedIdentity = migratedNote.revision.revisionId;
+      let lostNotesReceipt;
+      holdNotesSaveReceipt = message => {
+        if (message.type !== "notes.committed" || message.receipt.entityId !== migratedIdentity) return false;
+        lostNotesReceipt = message.receipt;
+        return true; // Fleet committed, but the display cannot know that.
+      };
       const restoredQueue = (await localState()).annotations.windows.flatMap(({ pending }) => pending);
       assert(restoredQueue.some(({ sourceEventId }) => sourceEventId === queued.sourceEventId));
       const observer = spawn(cli, ["--service", address, "--state-root", join(out, "reader"),
@@ -763,6 +782,29 @@ productExercise: try {
       assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
+      await until(() => lostNotesReceipt, Boolean);
+      await until(localState, state => !state.annotations.windows.flatMap(window => window.pending)
+        .some(item => item.sourceEventId === queued.sourceEventId));
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await stop(desktop);
+      desktop = launch(buildB, "desktop-uncertain-notes.log");
+      const uncertainChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      uncertainChrome.socket.close();
+      const uncertain = await until(localState, state => state.notes?.records.some(note =>
+        note.revision.revisionId === migratedIdentity));
+      const uncertainNote = uncertain.notes.records.find(note => note.revision.revisionId === migratedIdentity);
+      assert.equal(uncertainNote.saveReceipt, undefined, "Lost receipt remains uncertain locally");
+      assert.deepEqual(uncertainNote.revision, migratedNote.revision, "Restart cannot rewrite an uncertain save");
+      assert.deepEqual(uncertain.notesMigration.find(item =>
+        item.origin.sourceEventId === queued.sourceEventId), migrationOriginal,
+        "Journal delivery cannot discard raw migration custody");
+      assert.equal(uncertain.notes.records.filter(note =>
+        note.revision.views.some(view => view.origin.frameId === queued.frame.frameId)).length, 1,
+        "Repeated migration reuses the unchanged revision");
+      holdNotesSaveReceipt = undefined;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
       const syncedQuiet = await until(localState, state => state.notes.records.find(note =>
         note.revision.revisionId === migratedIdentity)?.saveReceipt);
       assert.equal(syncedQuiet.notes.records.find(note =>
@@ -867,15 +909,30 @@ productExercise: try {
           responderId: "e2e-responder", replyId: "e2e-display-reply",
           text: "The captured view is understood." });
         await until(noteStatusText, text => text === "Answered");
-        await until(async () => {
+        const visibleReply = async () => {
           const overlay = await debugTarget(({ url, title }) =>
             url.includes("/overlay.html?part=controls") && title === secondLabel);
           try {
             return (await command(overlay.socket, "Runtime.evaluate", {
-              returnByValue: true, expression: 'document.querySelector(".note-replies")?.innerText',
+              returnByValue: true, expression: `(() => {
+                const el = document.querySelector(".note-replies");
+                if (!el) return false;
+                const rect = el.getBoundingClientRect();
+                return el.innerText.includes("The captured view is understood.") &&
+                  rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 &&
+                  rect.right <= innerWidth && rect.bottom <= innerHeight;
+              })()`,
             })).result.value;
           } finally { overlay.socket.close(); }
-        }, text => text?.includes("The captured view is understood."));
+        };
+        await until(visibleReply, Boolean);
+        await x("windowsize", id, "640", "520");
+        await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=640"));
+        await until(visibleReply, Boolean);
+        await screenshot("notes-reply-resized.png", ["206c9e"], secondLabel, "--include-drawings");
+        await x("windowsize", id, "820", "605");
+        await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=820"));
+        await until(visibleReply, Boolean);
       } finally { responder.close(); }
 
       const next = await until(() => journal.find(({ record }) => record?.kind === "frame_commit" &&
