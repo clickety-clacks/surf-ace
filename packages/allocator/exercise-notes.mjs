@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
+import { exerciseNotesAssociation } from './exercise-notes-association.mjs';
 
 export async function exerciseNotes({ service, display, agent, expect, restart, legacy }) {
   // The fleet exercise deliberately interrupted the primary before this phase.
@@ -374,6 +375,8 @@ export async function exerciseNotes({ service, display, agent, expect, restart, 
     const oldAsset = await call(reader, 'notes.asset.get', { asset: original.cleanImage }, 'notes.asset');
     assert.deepEqual(await reader.take(oldAsset.asset), legacy.png);
     assert.equal((await db.query('SELECT revision_id FROM notes_revisions WHERE note_id=$1', [legacy.noteId])).rowCount, 1);
+
+    await exerciseNotesAssociation({ service, display, reader, expect, legacy, db });
 
     console.log(JSON.stringify({ type: 'notesStoreJourneyVerified', retry: true, exclusiveResponder: true,
       sentRevisionPreserved: true, missedNotificationRecovered: true }));
