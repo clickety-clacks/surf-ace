@@ -79,7 +79,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
     const eventId = stageDone(outbox, original, unnamedSource);
     const saved = JSON.stringify(outbox);
     outbox = JSON.parse(saved) as AnnotationOutboxState;
-    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
+    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved", deferred: false });
     assert.equal(nextPending(outbox, "fleet"), undefined);
     bindFirstFleet(outbox, "fleet");
     reconcileReleases(outbox, "other-fleet", ["9", "10"]);
@@ -103,7 +103,7 @@ test("offline Done survives restart and retirement, append reply loss, and indep
 
     // Commit through the production adapter and intentionally discard its reply.
     await journal.append(producer, first.record, first.bytes);
-    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved" });
+    assert.deepEqual(deliveryState(outbox, eventId), { phase: "saved", deferred: false });
     const committed = await journal.read({ ...a, leaseId: watchA.leaseId });
     assert.ok(committed.record);
     await pool.end();
