@@ -25,15 +25,19 @@ export type NoteMigration = { frame: CompletedAnnotationFrame; source: Annotatio
 export type NotesOutbox = { records: LocalNote[] };
 export const emptyNotes = (): NotesOutbox => ({ records: [] });
 
-/** The local transaction retains the exact bytes and identities, independently of windows and journal staging. */
-export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, source: AnnotationSource,
-  origin: Record<string, unknown>, send = false): LocalNote {
-  const sourceKey = `${source.windowRef}/${source.paneRef}/${frame.frameId}`;
-  const fingerprint = createHash("sha256").update(JSON.stringify({
+export function noteFingerprint(frame: CompletedAnnotationFrame): string {
+return createHash("sha256").update(JSON.stringify({
     entryId: frame.entryId, presentationRevision: frame.presentationRevision, viewport: frame.viewport,
     strokes: frame.strokes, image: frame.image, markedPreview: frame.markedPreview,
     notesContext: frame.notesContext, contextKey: frame.contextKey, url: frame.url, conversationRef: frame.conversationRef,
   })).digest("hex");
+}
+
+/** The local transaction retains the exact bytes and identities, independently of windows and journal staging. */
+export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, source: AnnotationSource,
+  origin: Record<string, unknown>, send = false): LocalNote {
+  const sourceKey = `${source.windowRef}/${source.paneRef}/${frame.frameId}`;
+  const fingerprint = noteFingerprint(frame);
   const previous = outbox.records.findLast(record => record.sourceKey === sourceKey ||
     record.revision.views.some(view => view.origin.frameId === frame.frameId));
   let note = outbox.records.find(record => record.fingerprint === fingerprint &&

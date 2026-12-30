@@ -7401,6 +7401,10 @@ extension SurfAceRuntime {
                     references[draft.entryId] = SurfAceOutboundAnnotationReference(eventId: eventId, frameId: draft.frameId)
                     outbound.annotationReferences = references
                 }
+                if !enabled, send, let reference = outbound.annotationReferences?[pane.history.visible.historyEntryId],
+                   let index = outbound.localNotes?.lastIndex(where: { $0.sourceKey.hasSuffix("/" + reference.frameId) }) {
+                    outbound.localNotes?[index].requestId = outbound.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
+                }
                 pane.annotationMode = enabled
                 surface.panes[String(paneId)] = pane
                 surface.surfaceRevision += 1

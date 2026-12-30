@@ -23,7 +23,7 @@ import {
 import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeRelease, type NativeTarget } from "./appliance-host.js";
 import { NativeDetachRefused, NativeDetachUncertain } from "./appliance/index.js";
 import { NotesDelivery } from "./notes/delivery.js";
-import { emptyNotes, saveNote, stageLegacyNote } from "./notes/outbox.js";
+import { emptyNotes, noteFingerprint, saveNote, stageLegacyNote } from "./notes/outbox.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { isWebViewEntry, type LocalEdit, Views } from "./views.js";
@@ -322,6 +322,17 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       windowAssignment: window && { id: window.windowId, generation: window.windowGeneration },
       paneAssignment: pane && { id: pane.paneId, generation: pane.paneGeneration },
     };
+    const alreadySaved = done && state.notes?.records.find(note => note.fingerprint === noteFingerprint(frame) &&
+      note.revision.views.some(view => view.origin.frameId === frame.frameId));
+    if (alreadySaved) {
+      // Reconcile an uncertain local commit before staging another journal identity.
+      saveNote(state.notes!, frame, source, alreadySaved.revision.views[0]?.origin ?? {}, send);
+      await store.save(state);
+      views.redraw();
+      notes.wake();
+      annotations.wake();
+      return;
+    }
     if (delta.length) {
       stageLiveDelta(state.annotations, {
         formatVersion: frame.formatVersion, coordinateSpace: frame.coordinateSpace,
