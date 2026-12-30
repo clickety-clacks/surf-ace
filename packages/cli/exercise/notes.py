@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 from websockets.asyncio.server import serve
@@ -272,6 +273,8 @@ args = sys.argv[1:]
 with (root / "calls").open("a") as f: f.write(json.dumps(args) + "\\n")
 mode = (root / "mode").read_text()
 if args[0] == "list":
+    if mode == "lookup-failed":
+        (root / "lookup-failed").touch(); sys.exit(1)
     print(json.dumps({"sessions": [] if mode == "absent" else [{"sessionKey": "agent:notes-example", "state": "active"}]}))
 elif args[0] == "cancel-wake":
     print(json.dumps({"canceled": mode == "redirect"}))
@@ -312,24 +315,48 @@ else:
                     assert len(change_calls) == baseline and change_calls[-1]["after"] == "0"
                     assert scanned.empty() and (root / "calls").read_text() == ""
                     continue
-                # A blocked changes call proves the prior disposition was persisted.
+                # The independent feed reader can block before route processing finishes.
                 await asyncio.wait_for(bridge_idle.get(), 5)
+                key = hashlib.sha256(("bridge:NOTES:" + mode).encode()).hexdigest()
+                marker = root / ("bridge-" + mode) / "notes" / (key + ".json")
+                deadline = time.monotonic() + 5
+                while not marker.exists():
+                    assert time.monotonic() < deadline, ("no disposition", mode)
+                    await asyncio.sleep(.02)
                 if mode == "notify":
-                    # Retirement alone emits no Notes change: current bridge cannot discover it.
+                    notified = json.loads(marker.read_text())
+                    assert notified["destination"] == DESTINATION and notified["result"] == "notified"
+                    # No Notes mutation releases the outstanding long poll.
+                    baseline_changes = len(change_calls)
+                    (root / "mode").write_text("lookup-failed")
+                    deadline = time.monotonic() + 40  # Production reconciliation cadence is 30s.
+                    while not (root / "lookup-failed").exists():
+                        assert time.monotonic() < deadline, "no quiet route lookup"
+                        await asyncio.sleep(.02)
+                    assert unassigned.empty() and requests[0]["unassigned"] is False
+                    assert json.loads(marker.read_text()) == notified
+                    assert len(change_calls) == baseline_changes and not changed.is_set()
                     (root / "mode").write_text("absent")
-                    before = (root / "calls").read_text()
-                    await asyncio.sleep(.15)
-                    assert (root / "calls").read_text() == before
-                    assert requests[0]["unassigned"] is False
-                    # Explicitly model a LATER store change, not a retirement notification.
-                changed.set()
-                await asyncio.wait_for(bridge_idle.get(), 5)
-                if mode == "notify":
-                    assert await asyncio.wait_for(unassigned.get(), 5) == mode
+                    assert await asyncio.wait_for(unassigned.get(), 10) == mode
                     assert requests[0]["unassigned"] is True
-                    key = hashlib.sha256(b"bridge:NOTES:notify").hexdigest()
-                    disposition = json.loads((root / "bridge-notify" / "notes" / (key + ".json")).read_text())
-                    assert disposition == {"requestId": "notify", "destination": DESTINATION, "result": "unassigned"}
+                    # Receipt processing and the next empty scan finish asynchronously.
+                    deadline = time.monotonic() + 5
+                    while json.loads(marker.read_text()).get("result") != "unassigned":
+                        assert time.monotonic() < deadline
+                        await asyncio.sleep(.02)
+                    assert json.loads(marker.read_text()) == {
+                        "requestId": "notify", "destination": DESTINATION, "result": "unassigned"}
+                    assert len(change_calls) == baseline_changes and not changed.is_set()
+                    await asyncio.sleep(.2)
+                    before_reads = len(reads)
+                    before_calls = (root / "calls").read_text()
+                    # With no eligible route, even another cadence must stay quiet.
+                    await asyncio.sleep(31)
+                    assert len(reads) == before_reads
+                    assert (root / "calls").read_text() == before_calls
+                else:
+                    changed.set()
+                    await asyncio.wait_for(bridge_idle.get(), 5)
                 calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
                 wakes = [c for c in calls if c[0] == "wake"]
                 assert len(wakes) == (0 if mode in {"quiet", "absent"} else 2 if mode == "retry" else 1), calls
