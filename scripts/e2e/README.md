@@ -184,3 +184,12 @@ and revision link, followed by the existing lost-receipt replay. Neither the
 display writes nor the observed journal may replace that source sequence with
 a gap. This injected response checks the consumer retry branch only; exact
 service compatibility still requires the service owner's runtime-ready revision.
+
+The nominated pair is display `c1aec6d132a7d9903f73f6901cce28dc792503d8`
+(with unchanged client source `8daed44f`) and service
+`d45c9f62454e3dd99cfe999fd66d471e1d7fce9f`. Bounded component evidence for
+that pair does not establish a rendered journey or Apple runtime pass. The
+old-peer display fixture now requires pre-association alias request/reply
+history and checks the exact original IDs/revisions through both the old alias
+and new UUID after display restart and association; the check is not optional
+when aliases are absent.

@@ -966,7 +966,7 @@ productExercise: try {
       await until(noteStatusText, text => text === "Sent · Waiting for agent");
       // Use the public store protocol as a responder; this is display coverage,
       // independent of CLI/bridge command coverage.
-      const responder = new WS(address);
+      let responder = new WS(address);
       await once(responder, "open");
       let responseSequence = 0;
       const exchange = (type, fields) => new Promise((resolve, reject) => {
@@ -1167,6 +1167,28 @@ productExercise: try {
         note.revision.revisionId === oldPeerNote.revision.revisionId).saveReceipt, undefined);
       assert.equal(oldReceiptState.noteMigrationReceipts?.[oldEvent], undefined,
         "A bare journal receipt does not fabricate Notes IDs");
+      // Record real request/reply history on the old store identity before
+      // modern display association. Later reads must retain these exact IDs.
+      responder = new WS(address);
+      await once(responder, "open");
+      await exchange("hello", { role: "agent", controllerId: "e2e-oldpeer-history",
+        fleetId: null, build: { version: "0.0.0-e2e", commit: "display-journey", platform: "e2e" },
+        capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+      let oldFamily;
+      try {
+        const oldListing = await exchange("notes.list", { filter: { legacyFrameId: oldPeerNote.revision.views[0].origin.frameId } });
+        assert.equal(oldListing.notes.length, 1);
+        oldFamily = await exchange("notes.get", { noteId: oldListing.notes[0].noteId });
+        const oldRevision = oldFamily.revisions.find(revision => revision.views.some(view =>
+          view.origin.frameId === oldPeerNote.revision.views[0].origin.frameId));
+        assert(oldRevision, "Bare journal receipt has an authoritative saved original");
+        await exchange("notes.send", { requestId: "e2e-oldpeer-original-request", noteId: oldRevision.noteId,
+          revisionId: oldRevision.revisionId, viewId: oldRevision.views[0].viewId });
+        await exchange("notes.accept", { requestId: "e2e-oldpeer-original-request", responderId: "e2e-oldpeer-responder" });
+        await exchange("notes.reply", { requestId: "e2e-oldpeer-original-request", replyId: "e2e-oldpeer-original-reply",
+          responderId: "e2e-oldpeer-responder", text: "Answer on the original saved drawing" });
+        oldFamily = await exchange("notes.get", { noteId: oldRevision.noteId });
+      } finally { responder.close(); }
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       chrome.close();
@@ -1188,6 +1210,26 @@ productExercise: try {
       assert.deepEqual(canonicalWireRecord(replay.record), canonicalWireRecord(oldCapture.record),
         "Old-peer recovery replays original frame and source sequence, never a replacement event");
       assert.equal(replay.notesRevision.revisionId, oldPeerNote.revision.revisionId);
+      responder = new WS(address);
+      await once(responder, "open");
+      try {
+        await exchange("hello", { role: "agent", controllerId: "e2e-oldpeer-recovered-history",
+          fleetId: null, build: { version: "0.0.0-e2e", commit: "display-journey", platform: "e2e" },
+          capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+        const linkedListing = await exchange("notes.list", { filter: { legacyFrameId: oldPeerNote.revision.views[0].origin.frameId } });
+        assert.equal(linkedListing.notes.length, 1, "Old receipt and UUID association project one canonical family");
+        const aliasHistory = await exchange("notes.get", { noteId: oldFamily.note.noteId });
+        const canonicalHistory = await exchange("notes.get", { noteId: oldPeerNote.revision.noteId });
+        for (const revision of oldFamily.revisions) {
+          assert.deepEqual(aliasHistory.revisions.find(saved => saved.revisionId === revision.revisionId), revision);
+        }
+        assert.deepEqual(aliasHistory.requests, oldFamily.requests, "Old alias retains exact request IDs and original revision attribution");
+        assert.deepEqual(aliasHistory.replies, oldFamily.replies, "Old alias retains exact reply IDs and original revision attribution");
+        assert.deepEqual(canonicalHistory.requests, oldFamily.requests);
+        assert.deepEqual(canonicalHistory.replies, oldFamily.replies);
+        assert(canonicalHistory.revisions.some(revision => revision.revisionId === oldPeerNote.revision.revisionId));
+      } finally { responder.close(); }
+
 
       // Add historical saved inputs alongside all existing material. Never
       // delete current notes or pending work to manufacture an upgrade fixture.
