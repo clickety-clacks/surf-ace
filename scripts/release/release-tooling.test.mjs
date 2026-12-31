@@ -687,6 +687,33 @@ test("Tightbeam manifest assembles the hosted assets including the exact skill b
   assert.equal(provenance.toolchains.macosRunner, TOOLCHAINS.macosRunner);
   assert.deepEqual(provenance.commands.tests.filter((command) => command.startsWith("xcodebuild test ")),
     Object.values(iosXCTest).map(({ command }) => command));
+  // The published manifest keeps every customer verification identity...
+  assert.equal(manifest.formatVersion, 2);
+  assert.deepEqual(manifest.source, { commit: TIGHTBEAM.candidateCommit, tag: TIGHTBEAM.sourceTag });
+  assert.deepEqual(manifest.tooling, { commit: "a".repeat(40), tag: TIGHTBEAM_TOOLING_TAG });
+  assert.deepEqual(manifest.lockfiles, {
+    cargoSha256: await sha256(path.join(sourceDir, "packages/cli/Cargo.lock")),
+    pnpmSha256: await sha256(path.join(sourceDir, "pnpm-lock.yaml")),
+  });
+  assert.ok(manifest.dependencyInventory.cargo.length > 0 && manifest.dependencyInventory.node.length > 0);
+  for (const asset of manifest.assets) {
+    assert.equal(asset.sha256, await sha256(path.join(outputDir, asset.name)));
+    assert.equal(manifest.checksums[asset.name], asset.sha256);
+  }
+  assert.equal(manifest.toolchains.node, TOOLCHAINS.node);
+  assert.equal(manifest.toolchains.pnpm, TOOLCHAINS.pnpm);
+  assert.equal(manifest.toolchains.rust, TOOLCHAINS.rust);
+  // ...while qualification evidence stays only in the retained receipt.
+  const publishedText = await fs.readFile(result.manifestPath, "utf8");
+  for (const privateDetail of [
+    ...Object.values(iosXCTest).map(({ simulatorUUID }) => simulatorUUID), "xcodebuild", "iOS Simulator",
+    `"${TOOLCHAINS.macosRunner}"`, "macosRunner", "operator-approval", "publicationEligible", ".receipts", "pnpm install",
+  ]) assert.equal(publishedText.includes(privateDetail), false, `published manifest omits ${privateDetail}`);
+  assert.deepEqual(provenance.source, { commit: TIGHTBEAM.candidateCommit });
+  assert.deepEqual(provenance.tooling, { commit: "a".repeat(40) });
+  assert.deepEqual(provenance.acceptance, { publicationEligible: false, status: "pending-separate-smoke-and-operator-approval" });
+  assert.ok(provenance.commands.build.length > 0);
+  assert.equal(result.files.some((name) => name.startsWith(".receipts")), false, "receipts are outside the public file list");
   assert.deepEqual(result.files, TIGHTBEAM_PUBLIC_FILES);
   assert.deepEqual(manifest.assets.map(({ name }) => name), TIGHTBEAM.assets);
   const schemaNames = ["fleet.sql", "witness.sql", "annotation-journal.sql"];
@@ -1168,6 +1195,9 @@ test("the release iOS XCTest gate pins the configured Xcode and the iOS 27.3 sim
 // workflow invokes. The reader is a job-owned stand-in, so this proves the
 // gate's wiring and decisions, never a real model read of a release.
 const customerBoundary = path.join(repository, "scripts/release/customer-boundary");
+// The shipped `notes retry` help entry, taken from the CLI help source the package prints.
+const [, notesRetryUsage, notesRetrySummary] = (await fs.readFile(path.join(repository, "packages/cli/src/help.rs"), "utf8"))
+  .match(/\("notes retry", "([^"]+)", "([^"]+)"\)/);
 const customerHelp = {
   ok: true,
   result: {
@@ -1175,6 +1205,7 @@ const customerHelp = {
     commands: [
       { name: "list", usage: "list" },
       { name: "notes list", usage: "notes list [--state open|closed] [--status pending|accepted|answered|outstanding]" },
+      { name: "notes retry", usage: notesRetryUsage, summary: notesRetrySummary },
     ],
   },
 };
@@ -1385,7 +1416,7 @@ else:
   // Clean package: assembly inventories every built surface and A resolves its references.
   const appGuide = "# Packaged app\nUse `surf-ace list` to see panes.\n";
   const clean = await customerCandidate(t, {
-    cliGuide: "# CLI\nRun `./bin/surf-ace list`. See [usage](docs/use.md).\n",
+    cliGuide: "# CLI\nRun `./bin/surf-ace list`. See [usage](docs/use.md).\nAfter a lost connection, run `./bin/surf-ace notes retry OPERATION_ID`.\n",
     appGuide,
   });
   const assembled = await assembleCustomerEvidence(t, clean, "7001");
@@ -1398,6 +1429,29 @@ else:
     TIGHTBEAM_SKILL_ASSET, "cli-help/tightbeam-cli-help-linux-build-a.json"]) {
     assert.ok(assembled.a.files_read.includes(surface), `Check A reads ${surface}`);
   }
+  // Customer-facing retry help: the packaged guide's retry command resolves against the shipped help entry,
+  // which describes only the customer retry and no retired internal operations.
+  assert.equal(notesRetrySummary, "Retry a saved accept or reply with its original identity and payload.");
+  assert.ok(assembled.a.files_read.includes(`${cli}!/surf-ace-cli/README.md`) && assembled.a.findings.length === 0,
+    "the packaged retry command resolves against packaged help");
+  // The public manifest is read as customer text; its retained build receipt is bound to those
+  // exact manifest bytes and never enters the customer inventory.
+  const manifestName = (await fs.readdir(clean.outputDir)).find((name) => /^surf-ace-v.*-manifest\.json$/.test(name));
+  assert.ok(assembled.a.files_read.includes(manifestName), "Check A reads the published manifest");
+  const receipt = JSON.parse(await fs.readFile(path.join(clean.outputDir, ".receipts/build-provenance.json"), "utf8"));
+  const assemblyRows = JSON.parse(await fs.readFile(assembled.assemblyInventory, "utf8"));
+  assert.equal(receipt.manifestSha256, assemblyRows.candidate_identity.manifest_sha256);
+  assert.equal(receipt.manifestSha256, await sha256(path.join(clean.outputDir, manifestName)));
+  assert.deepEqual(receipt.acceptance, { publicationEligible: false, status: "pending-separate-smoke-and-operator-approval" });
+  assert.ok(receipt.commands.build.length > 0 && receipt.toolchains.macosRunner);
+  assert.equal(assemblyRows.files.some(({ file }) => file.includes(".receipts")), false);
+  assert.equal(Object.keys(assemblyRows.texts).some((name) => name.includes(".receipts")), false);
+  assert.ok(assemblyRows.texts["cli-help/tightbeam-cli-help-linux-build-a.json"].includes(notesRetrySummary));
+  const publishedManifest = assemblyRows.texts[manifestName];
+  for (const privateDetail of ["publicationEligible", "operator-approval", "macosRunner", `"${receipt.toolchains.macosRunner}"`]) {
+    assert.equal(publishedManifest.includes(privateDetail), false, `customer manifest omits ${privateDetail}`);
+  }
+  assert.equal(Object.hasOwn(JSON.parse(publishedManifest), "commands"), false);
   assert.equal(assembled.assemblyA.clean, true, "assembly-time A passes before notes freeze");
   assert.ok(assembled.a.files_read.includes("release/release-notes.md"), "final A reads the frozen release notes");
   const finalInventory = JSON.parse(await fs.readFile(assembled.inventory, "utf8"));
@@ -1745,6 +1799,10 @@ test("customer release journey: optional Tightbeam commands resolve only against
   await fs.writeFile(path.join(scripts, "public-integrations.json"), JSON.stringify({
     ...committed, source_sha256: createHash("sha256").update(source).digest("hex"),
   }));
+  const readmeSkillLine = (await fs.readFile(path.join(repository, "README.md"), "utf8")).split("\n")
+    .find((line) => line.includes("[skill source]("));
+  const skillSourceUrl = readmeSkillLine.match(/\[skill source\]\(([^)]+)\)/)[1];
+  assert.match(skillSourceUrl, /^https:\/\/github\.com\/clickety-clacks\/surf-ace\/blob\/[^/]+\/integrations\/tightbeam\/skills\/surf-ace\/SKILL\.md$/);
   const candidate = await customerCandidate(t, {
     cliGuide: [
       "# CLI with the optional Tightbeam bridge",
@@ -1754,6 +1812,8 @@ test("customer release journey: optional Tightbeam commands resolve only against
       "",
     ].join("\n"),
     appGuide: "# Packaged app\nUse `surf-ace list` to see panes.\n",
+    // The shipped README's own skill-source pointer, answered offline below.
+    readme: `# Surf Ace\n${readmeSkillLine}\n`,
   });
   const evidence = await temporary(t);
   const inventory = path.join(evidence, "inventory.json");
@@ -1772,6 +1832,7 @@ def get(url):
             return body.encode() if isinstance(body, str) else json.dumps(body).encode()
     raise AssertionError("unexpected fetch " + url)
 check_customer_references.proof = lambda config: public_reference.proof(config, get=get)
+check_customer_references.fetch = get
 print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
 `, scripts, inventory, JSON.stringify(github)], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
     assert.equal(result.status, 0, result.stderr);
@@ -1783,6 +1844,7 @@ print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
     [`${api}/git/ref/tags/`]: { object: { type: "tag", sha: "e".repeat(40) } },
     [`${api}/git/tags/`]: { object: { type: "commit", sha: committed.commit } },
     [`https://raw.githubusercontent.com/${committed.repository}/${committed.commit}/${committed.source_path}`]: source.toString(),
+    [skillSourceUrl]: "# Surf Ace skill source\n",
     ...change,
   });
   const cliReadme = `${TIGHTBEAM_PLATFORM_ASSETS.linux.find((name) => name.startsWith("surf-ace-cli-"))}!/surf-ace-cli/README.md`;
@@ -1798,6 +1860,11 @@ print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
     ["tightbeam identity current", "identity current"],
     ["wake --after 30m", "wake"],
   ]), "the same references resolve, in any scan order");
+  // The README's skill-source link is a public, sign-in-free URL; one that needs sign-in blocks.
+  assert.deepEqual(pinned.runtime_references.filter(({ file }) => file === "README.md").map(({ quote, reason, sha256 }) => [quote, reason, sha256]),
+    [[skillSourceUrl, "Public URL resolves without authentication", createHash("sha256").update("# Surf Ace skill source\n").digest("hex")]]);
+  assert.deepEqual(runA(github({ [skillSourceUrl]: null })).findings.filter(({ file }) => file === "README.md").map(({ quote }) => quote),
+    [skillSourceUrl]);
   for (const reference of resolved) {
     assert.equal(reference.release_tag, committed.release_tag);
     assert.equal(reference.commit, committed.commit);
