@@ -366,7 +366,8 @@ export class Views {
       } else if (action === "retryNotes") {
         void this.local({ action: "retryNotes", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       } else if (action === "draw") {
-        void this.local({ action: "newNote", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
+        if (this.drawings.has(id)) this.toggleDrawing(frame, id);
+        else void this.local({ action: "newNote", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       } else {
         const matching = panes(local.tree).find(({ blankEntryId }) => blankEntryId === id);
         if (matching) void this.local({ action, windowRef: local.ref, paneRef: matching.ref }).catch((error) => this.setError(String(error)));

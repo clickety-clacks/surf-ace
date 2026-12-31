@@ -107,3 +107,7 @@ so later typing cannot slip between preservation and replacement. Private-draft
 Resume and saved-note navigation likewise park the current renderer payload
 first. The internal Note new view path reuses its completed flush rather than
 asking the renderer to flush recursively through its own in-flight command.
+
+If a transitional in-pane legacy drawing is already active, its pane Done
+control finishes that drawing through the original save path. The same pane
+entry control opens a new Notes composer when no legacy drawing is active.
