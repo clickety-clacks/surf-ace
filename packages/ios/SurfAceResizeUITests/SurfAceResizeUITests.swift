@@ -973,44 +973,54 @@ final class SurfAceResizeUITests: XCTestCase {
             .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
     }
 
-    // The hide key's frame when it is usable and lies fully inside both the current window
-    // and the current keyboard frame; otherwise nil.
+    // Where to tap the docked iPad keyboard's Hide keyboard key, or nil when that key cannot
+    // be placed on the visible keyboard. The keyboard's own frame is current, but the key's
+    // accessibility y can lag by one keyboard height: on an iPad Pro 13-inch in portrait the
+    // keyboard spanned y 1028-1373 while the key reported y 1638, i.e. 1293 + 345. Its width,
+    // height and horizontal span (881-1032.5, flush with the keyboard's right edge) matched
+    // the bottom-right key. So a key frame inside the keyboard is used as is; otherwise the key
+    // is placed in the keyboard's bottom row by its reported column and size, never by its
+    // stale y.
     @MainActor
-    private func visibleHideKey(_ app: XCUIApplication) -> CGRect? {
+    private func hideKeyTapPoint(_ app: XCUIApplication) -> CGPoint? {
         let keyboard = app.keyboards.firstMatch
         let window = app.windows.firstMatch
         let hide = keyboard.buttons.matching(NSPredicate(format: "label IN %@",
             ["Hide keyboard", "Dismiss keyboard", "dismiss"])).firstMatch
         guard keyboard.exists, window.exists, hide.exists else { return nil }
-        let key = hide.frame
-        guard usable(key), usable(window.frame), usable(keyboard.frame),
-              window.frame.contains(key), keyboard.frame.contains(key) else { return nil }
-        return key
+        let board = keyboard.frame, screen = window.frame, key = hide.frame
+        guard usable(board), usable(screen), usable(key), screen.contains(board) else { return nil }
+        if board.contains(key) { return CGPoint(x: key.midX, y: key.midY) }
+        // Docked, full-width keyboard at the bottom of the window, with the key in its
+        // bottom-right column and no taller than a key row.
+        guard abs(board.maxY - screen.maxY) <= 8, abs(board.width - screen.width) <= 1,
+              key.minX >= board.minX, abs(key.maxX - board.maxX) <= 2,
+              key.height >= 30, key.height * 3 <= board.height else { return nil }
+        let bottomMargin: CGFloat = 8
+        return CGPoint(x: key.midX, y: board.maxY - bottomMargin - key.height / 2)
     }
 
     // Hides the software keyboard and waits until it is absent or wholly off screen, so
     // later canvas gestures cannot land on keys. A hardware-keyboard simulator shows none.
     @MainActor
     private func dismissComposerKeyboard(_ app: XCUIApplication) throws {
-        // Let the keyboard settle: absent, off screen, or with its hide key fully visible.
+        // Let the keyboard settle: absent, off screen, or with a placeable hide key.
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let presence = self.keyboardPresence(app)
-            return presence.clear || (presence == .onScreen && self.visibleHideKey(app) != nil)
+            return presence.clear || (presence == .onScreen && self.hideKeyTapPoint(app) != nil)
         }, object: nil)
         _ = XCTWaiter.wait(for: [settled], timeout: 3)
         let presence = keyboardPresence(app)
         if presence.clear { return }
         if presence == .onScreen {
-            if let key = visibleHideKey(app) {
-                // Physical tap at the centre of the visible key, read just now. XCUIElement.tap()
-                // first asks accessibility to scroll the key into view, which fails for keyboard keys.
-                screenCoordinate(app, CGPoint(x: key.midX, y: key.midY)).tap()
-            } else {
-                // No hide key on screen (iPhone): drag the composer chrome; the canvas is never dragged here.
-                let chrome = app.staticTexts["Private draft · changes stay on this device until Done or Send"].firstMatch
-                chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-                    .press(forDuration: 0.05, thenDragTo: chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
+            // A user dismisses the iPad keyboard with its Hide keyboard key; tap where it is drawn.
+            // XCUIElement.tap() would first ask accessibility to scroll the key into view, which
+            // fails for keyboard keys. A drag on the composer caption was shown not to dismiss it.
+            guard let point = hideKeyTapPoint(app) else {
+                throw stopInput("The on-screen keyboard offers no placeable Hide keyboard key: keyboard " +
+                    "\(app.keyboards.firstMatch.frame) in window \(app.windows.firstMatch.frame)")
             }
+            screenCoordinate(app, point).tap()
         }
         // Unknown geometry gets no input; it must resolve to absent or off screen like any other state.
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
