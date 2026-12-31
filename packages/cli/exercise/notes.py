@@ -33,6 +33,10 @@ async def stop(child):
         await child.communicate()
 
 DESTINATION = "agent:notes-example"
+# Accepted work belongs to its responder even after every conversation retires.
+FINAL_OWNER = {"status": "accepted", "acceptanceId": "final-claim",
+               "responderId": "final-responder",
+               "acceptingConversationRef": "agent:accepting-example"}
 
 
 async def exercise_notes(binary, root, send, descriptor, transmit, png):
@@ -82,6 +86,8 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                     await reply("welcome", fleetId="NOTES", sessionId="peer")
                 elif kind == "notes.list":
                     reads.append(m)
+                    # Status is deliberately not filtered: accepted rows reach even the
+                    # bridge's pending-only query, and the bridge must still ignore them.
                     rows = copy.deepcopy(requests)
                     f = m.get("filter", {})
                     if f.get("unassigned") is not None:
@@ -153,7 +159,12 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                             request["status"] = "answered"
                             replies.append(dict(original, revisionId="sent"))
                         else:
-                            requests[0]["unassigned"] = True
+                            row = next(r for r in requests if r["requestId"] == m["requestId"])
+                            if row["requestId"] == "accept-race":
+                                # Acceptance commits before this route-only unassign; the
+                                # service keeps that owner (PR345 receipt is ordinary).
+                                row.update(FINAL_OWNER)
+                            row["unassigned"] = True
                             await unassigned.put(entity)
                     if operation == "accept" and drop_accept:
                         drop_accept = False
@@ -184,8 +195,8 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
             return await asyncio.create_subprocess_exec(
                 binary, "--state-root", str(root / home), "--service", url, "notes", *args,
                 env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        async def call(*args, code=0):
-            child = await start(*args)
+        async def call(*args, code=0, home="reader"):
+            child = await start(*args, home=home)
             try:
                 out, err = await asyncio.wait_for(child.communicate(), 5)
             finally:
@@ -231,45 +242,40 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         await call("retry", accepted["operationId"])
         assert {k: v for k, v in writes[-1].items() if k != "id"} == {
             k: v for k, v in accept_message.items() if k != "id"}
-        # Model the service releasing the unanswered claim after exact-owner retirement.
-        # The same request and captured sent revision survive; only ownership is cleared.
-        captured = copy.deepcopy(revision)
-        request.update(status="pending", unassigned=True)
-        for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
-            request.pop(field, None)
-        assert request["requestId"] == "request" and request["revisionId"] == "sent"
-        assert revision == captured and replies == []
-        await call("accept", "request", "--responder-id", "example-responder",
-                   "--accepting-conversation-ref", "agent:accepting-example")
-        assert writes[-1]["acceptanceId"] != claim
-        claim = writes[-1]["acceptanceId"]
-        assert request["status"] == "accepted" and replies == []
-        # Another state root may accept with the same responder UUID after retirement.
-        # A new default reply cannot adopt a claim unconfirmed in this state root.
-        request.update(status="pending", unassigned=True)
-        for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
-            request.pop(field, None)
-        request.update(status="accepted", acceptanceId="another-roots-claim",
-                       responderId="example-responder",
-                       acceptingConversationRef="agent:other-accepting-example")
+        # Acceptance is final: the confirmed claim stays with this responder.
+        assert request["status"] == "accepted" and request["acceptanceId"] == claim
+        owner = copy.deepcopy(request)
+
+        def saved_operation(operation_id):
+            records = [json.loads(p.read_text()) for p in (root / "reader" / "notes").glob("*.json")]
+            return next(r for r in records if r.get("operation", {}).get("operationId") == operation_id)
+
+        # Another state root using the same responder UUID has no confirmed claim of
+        # its own. Its default reply is refused before sending; ownership is unchanged.
         replies_before = copy.deepcopy(replies)
         writes_before = copy.deepcopy(writes)
         files_before = {p.name: p.read_bytes() for p in (root / "reader" / "notes").glob("*.json")}
-        stale = await call("reply", "request", "old owner must not answer",
-                           "--responder-id", "example-responder", code=1)
+        stale = await call("reply", "request", "other root must not answer",
+                           "--responder-id", "example-responder", code=1, home="other-root")
         assert stale["code"] == "notes_not_accepted"
-        assert writes == writes_before
+        assert writes == writes_before and replies == replies_before and request == owner
         assert {p.name: p.read_bytes() for p in (root / "reader" / "notes").glob("*.json")} == files_before
-        assert request["acceptanceId"] == "another-roots-claim"
-        assert replies == replies_before and request["status"] == "accepted"
-        # Release that unanswered foreign claim, then let this root accept again.
-        request.update(status="pending", unassigned=True)
-        for field in ("acceptanceId", "responderId", "acceptingConversationRef"):
-            request.pop(field, None)
-        await call("accept", "request", "--responder-id", "example-responder",
-                   "--accepting-conversation-ref", "agent:accepting-example")
-        assert writes[-1]["acceptanceId"] != claim
-        claim = writes[-1]["acceptanceId"]
+
+        # A retirement intent saved by an older CLI build stays on disk as evidence.
+        # Retry refuses it before sending (the scripted peer rejects any requeue).
+        old_id = "old-retirement-intent"
+        old_path = root / "reader" / "notes" / (hashlib.sha256(old_id.encode()).hexdigest() + ".json")
+        fleet_id = saved_operation(accepted["operationId"])["operation"]["fleetId"]
+        old_path.write_text(json.dumps({"operation": {"operationId": old_id, "fleetId": fleet_id,
+            "message": {"type": "notes.requeue", "requestId": "request", "acceptanceId": claim,
+                        "responderId": "example-responder",
+                        "acceptingConversationRef": "agent:accepting-example",
+                        "retirementId": old_id, "retired": True}}}))
+        old_bytes = old_path.read_bytes()
+        refused = await call("retry", old_id, code=1)
+        assert refused["code"] == "notes_operation_unsupported" and refused["operationId"] == old_id
+        assert old_path.read_bytes() == old_bytes
+        assert writes == writes_before and request == owner
 
         lost = await call("reply", "request", "original answer", "--responder-id", "example-responder", code=1)
         assert lost["state"] == "unknown"
@@ -287,10 +293,6 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
         assert (await call("get", "note"))["note"]["state"] == "open"
 
         # A permanent reply-ID collision is final, but never rewrites saved text.
-        def saved_operation(operation_id):
-            records = [json.loads(p.read_text()) for p in (root / "reader" / "notes").glob("*.json")]
-            return next(r for r in records if r.get("operation", {}).get("operationId") == operation_id)
-
         rejection = "notes_conflict"
         conflict = await call("reply", "request", "preserve this answer", "--reply-id", "collision",
                               "--acceptance-id", claim, code=1)
@@ -356,7 +358,7 @@ if args == ["identity", "current"]:
 elif args[0] == "list":
     if mode == "lookup-failed":
         (root / "lookup-failed").touch(); sys.exit(1)
-    print(json.dumps({"sessions": [] if mode == "absent" else [{"sessionKey": "agent:notes-example", "state": "active"}]}))
+    print(json.dumps({"sessions": [] if mode in ("absent", "accepted-only", "accept-race") else [{"sessionKey": "agent:notes-example", "state": "active"}]}))
 elif args[0] == "cancel-wake":
     print(json.dumps({"canceled": mode == "redirect"}))
 elif mode == "retired":
@@ -368,10 +370,17 @@ else:
 ''')
         script.chmod(0o755)
         env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ["PATH"], NOTES_FAKE_ROOT=str(root))
-        for mode in ("quiet", "notify", "absent", "retired", "retry", "redirect", "redirect-delivered"):
+        accepted_row = dict(request, requestId="accepted-final", unassigned=False, **FINAL_OWNER)
+        for mode in ("quiet", "accepted-only", "notify", "absent", "retired", "retry", "redirect",
+                     "redirect-delivered", "accept-race"):
             (root / "mode").write_text(mode)
             (root / "calls").write_text("")
             requests[:] = [] if mode == "quiet" else [dict(request, requestId=mode, status="pending", unassigned=False)]
+            if mode == "accepted-only":
+                requests[:] = [copy.deepcopy(accepted_row)]
+            elif mode == "notify":
+                # Its capture and accepting conversations both retire during the cadence below.
+                requests.append(copy.deepcopy(accepted_row))
             while not bridge_idle.empty():
                 bridge_idle.get_nowait()
             changed.clear()
@@ -379,7 +388,7 @@ else:
                 scanned.get_nowait()
             child = await start("bridge", "--tightbeam", "enabled", home="bridge-" + mode, env=env)
             try:
-                if mode in {"absent", "retired", "redirect", "redirect-delivered"}:
+                if mode in {"absent", "retired", "redirect", "redirect-delivered", "accept-race"}:
                     assert await asyncio.wait_for(unassigned.get(), 5) == mode
                 if mode.startswith("redirect"):
                     line = await asyncio.wait_for(child.stdout.readline(), 5)
@@ -410,6 +419,18 @@ else:
                     wakes = [c for c in calls if c[0] == "wake"]
                     assert len(wakes) == 1 and wakes[0][wakes[0].index("--session") + 1] == DESTINATION
                     continue
+                if mode == "accepted-only":
+                    # Accepted work alone is silent: no lookup, wake, release or output.
+                    await asyncio.wait_for(scanned.get(), 5)
+                    await asyncio.wait_for(bridge_idle.get(), 5)
+                    await asyncio.sleep(.2)
+                    assert reads[-1]["filter"] == {"status": "pending"}
+                    assert (root / "calls").read_text() == ""
+                    assert requests == [accepted_row]
+                    assert not any(m["requestId"] == "accepted-final" for m in writes)
+                    assert child.returncode is None
+                    await heartbeat_idle()
+                    continue
                 # The independent feed reader can block before route processing finishes.
                 await asyncio.wait_for(bridge_idle.get(), 5)
                 key = hashlib.sha256(("bridge:NOTES:" + mode).encode()).hexdigest()
@@ -436,6 +457,7 @@ else:
                     (root / "mode").write_text("absent")
                     assert await asyncio.wait_for(unassigned.get(), 10) == mode
                     assert requests[0]["unassigned"] is True
+                    assert requests[1] == accepted_row  # Retired acceptor keeps ownership.
                     # Receipt processing and the next empty scan finish asynchronously.
                     deadline = time.monotonic() + 5
                     while json.loads(marker.read_text()).get("result") != "unassigned":
@@ -446,10 +468,11 @@ else:
                     await asyncio.sleep(.2)
                     before_reads = len(reads)
                     before_calls = (root / "calls").read_text()
-                    # With no eligible route, even another cadence must stay quiet.
+                    # Only accepted work remains: another cadence after retirement stays quiet.
                     await asyncio.sleep(31)
                     assert len(reads) == before_reads
                     assert (root / "calls").read_text() == before_calls
+                    assert requests[1] == accepted_row
                     await heartbeat_idle()  # Drained routes leave a serviced feed.
                 else:
                     while not scanned.empty():
@@ -459,7 +482,7 @@ else:
                     await asyncio.wait_for(bridge_idle.get(), 5)
                 calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
                 wakes = [c for c in calls if c[0] == "wake"]
-                assert len(wakes) == (0 if mode in {"quiet", "absent"} else 2 if mode == "retry" else 1), calls
+                assert len(wakes) == (0 if mode in {"quiet", "absent", "accept-race"} else 2 if mode == "retry" else 1), calls
                 for wake in wakes:
                     assert wake[wake.index("--session") + 1] == DESTINATION
                     assert wake[wake.index("--key") + 1] == "bridge:NOTES:" + mode
@@ -469,6 +492,20 @@ else:
                 if mode.startswith("redirect"):
                     assert ["cancel-wake", "fake-wake"] in calls
                 assert not any(m["type"] in {"notes.accept", "notes.reply"} and m["requestId"] == mode for m in writes)
+                # Accepted work is never unassigned, released or woken by the bridge.
+                assert not any(m["requestId"] == "accepted-final" for m in writes)
+                assert not any(m["type"] == "notes.requeue" for m in writes)
+                if mode == "accept-race":
+                    # Acceptance won the race: one pending-route unassign, no retry,
+                    # and the responder's claim is untouched by this and later scans.
+                    race = [m for m in writes if m["requestId"] == mode]
+                    assert [m["type"] for m in race] == ["notes.unassign"]
+                    owner = {k: requests[0][k] for k in FINAL_OWNER}
+                    assert owner == FINAL_OWNER and requests[0]["revisionId"] == "sent"
+                    assert json.loads(marker.read_text())["result"] == "unassigned"
+                    assert [c for c in calls if c[0] == "list"] == [["list"]]
+                    assert not any(c[0] == "cancel-wake" for c in calls)
+                    assert child.returncode is None
             finally:
                 await stop(child)
     print("CLI Notes consumption and fake bridge coverage passed")
