@@ -1398,18 +1398,6 @@ export type NotesAcceptance = {
   retiredAt: number | null;
 };
 
-export type NotesRequeue = {
-  v: 1;
-  type: "notes.requeue";
-  id: string;
-  retirementId: string;
-  requestId: string;
-  acceptanceId: string;
-  responderId: string;
-  acceptingConversationRef: string;
-  retired: true;
-};
-
 export type NotesJournalSource = {
   installationId: string;
   sourceEpoch: string;
@@ -1437,4 +1425,4 @@ export type NotesJournalMaterial = {
   viewId: string | null;
 };
 
-export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged | NotesRequeue;
+export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged;

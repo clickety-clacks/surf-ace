@@ -139,9 +139,6 @@
     },
     {
       "$ref": "#/$defs/NotesChanged"
-    },
-    {
-      "$ref": "#/$defs/NotesRequeue"
     }
   ],
   "$defs": {
@@ -6431,56 +6428,6 @@
         "acceptingConversationRef",
         "acceptedAt",
         "retiredAt"
-      ],
-      "additionalProperties": false
-    },
-    "NotesRequeue": {
-      "type": "object",
-      "properties": {
-        "v": {
-          "const": 1
-        },
-        "type": {
-          "const": "notes.requeue"
-        },
-        "id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "retirementId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "requestId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "acceptanceId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "responderId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "acceptingConversationRef": {
-          "type": "string",
-          "minLength": 1
-        },
-        "retired": {
-          "const": true
-        }
-      },
-      "required": [
-        "v",
-        "type",
-        "id",
-        "retirementId",
-        "requestId",
-        "acceptanceId",
-        "responderId",
-        "acceptingConversationRef",
-        "retired"
       ],
       "additionalProperties": false
     },

@@ -17,13 +17,13 @@ it is distinct from transfer completion and responder acceptance.
 
 Save/Done creates no request or wake. Only Send creates work for `notes.wait`
 consumers. The optional harness bridge consumes routed pending requests,
-resolves the captured conversation reference and records retired destinations
-with `notes.unassign`. Acceptance records its own optional accepting conversation
-and stable claim ID. After confirmed retirement of that exact unanswered claim,
-`notes.requeue` compares the current ownership tuple and returns the same request
-to unassigned work. Receipt and acceptance history remain, and stale retries
-cannot release a replacement responder or erase an answer. Bridge and CLI
-implementation are separate components.
+resolves the captured conversation reference for pending work and records retired
+destinations with `notes.unassign`. Acceptance is final, including when the
+accepting conversation ends. Pending-only unassignment is serialized against
+acceptance; an already accepted or answered request returns a durable
+`applied: false` receipt and keeps its original ownership/history. Explicit claim
+IDs and optional accepting provenance remain, but there is no retirement requeue
+operation or accepted-session lifecycle observation.
 
 `fleet.sql` initializes the Notes tables alongside fleet state. Revisions,
 original image blobs and request/reply history are authoritative; the coalesced

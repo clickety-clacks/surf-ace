@@ -113,7 +113,6 @@ export async function notesTransport(fleet: FleetStore, transfers: Transfers, lo
           receipt = await notes.send({ requestId: message.requestId as string, noteId: message.noteId as string, revisionId: message.revisionId as string, viewId: message.viewId as string | null });
           break;
         case 'notes.accept': receipt = await notes.accept(message.requestId as string, message.responderId as string, message.acceptanceId as string | undefined, message.acceptingConversationRef as string | undefined); break;
-        case 'notes.requeue': receipt = await notes.requeue({ retirementId: message.retirementId as string, requestId: message.requestId as string, responderId: message.responderId as string, acceptanceId: message.acceptanceId as string, acceptingConversationRef: message.acceptingConversationRef as string, retired: true }); break;
         case 'notes.reply': receipt = await notes.reply({ replyId: message.replyId as string, requestId: message.requestId as string, responderId: message.responderId as string, ...(message.acceptanceId === undefined ? {} : { acceptanceId: message.acceptanceId as string }), text: message.text as string }); break;
         case 'notes.close': receipt = await notes.close(message.operationId as string, message.noteId as string); break;
         case 'notes.unassign': receipt = await notes.unassign(message.requestId as string); break;

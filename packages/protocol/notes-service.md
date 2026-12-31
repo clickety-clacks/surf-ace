@@ -51,7 +51,7 @@ Other writes:
 | `notes.accept {requestId,responderId}` | Records one responder. Same responder retries return the same receipt; a different responder receives a conflict. |
 | `notes.reply {replyId,requestId,responderId,text}` | Adds an immutable reply, attributed to the request's exact revision and accepted responder. Identity: replyId. The request becomes answered; the note stays open. |
 | `notes.close {operationId,noteId}` | Explicitly closes the canonical listed item and its open linked originals; an older original addressed separately closes only itself. Retention follows the last close. Identity: operationId. |
-| `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
+| `notes.unassign {requestId}` | Routes a still-pending request to unassigned after its captured destination retires; preserves provenance. Accepted/answered work is a durable no-op. Identity: requestId; receipt includes applied. |
 
 Every write returns `notes.committed {receipt}`. The receipt identifies the
 operation and entity, original commit time and store sequence. `operation` is
@@ -150,59 +150,48 @@ relax the legacy journal's consumer/retention rules in this service chunk;
 local preservation evidence and the consumer transition still belong to the
 coordinated migration before those rules can change.
 
-## Accepted-responder retirement
+## Final acceptance ownership
 
-Capture routing and acceptance ownership are separate. New acceptors mint a
-permanent `acceptanceId` for each ownership claim and retain it across retries:
+Acceptance is final. Once accepted, the request stays with that responder even
+if its accepting conversation ends before a reply. The service and optional
+bridge do not reclaim it or return it to the pending/unassigned queue. There is
+no accepted-retirement operation in the shared protocol; the draft-only
+`notes.requeue` message is unsupported and returns `invalid_message` without
+changing any claim, history, receipt or feed sequence.
+
+Capture routing and acceptance identity are separate. Acceptors may retain an
+explicit permanent claim ID across retries:
 
 ```
 notes.accept {requestId, responderId, acceptanceId?, acceptingConversationRef?}
 notes.reply {replyId, requestId, responderId, acceptanceId?, text}
 ```
 
-`acceptingConversationRef` is the exact optional harness-independent conversation
-that accepted the work. It is never inferred from the captured view's reference
-or the CLI's stable responder UUID. Legacy acceptors may omit the new fields. Declaring an accepting conversation
-requires a non-null permanent acceptanceId. A legacy claim without that identity
-never qualifies for retirement release; an unknown conversation is not retirement
-evidence.
-Requests expose the current `acceptanceId` and `acceptingConversationRef` (null
-when absent). `notes.get` also returns acceptance history, including retirement
-timestamps. Replies identify their acceptance when it has an explicit ID.
+`acceptingConversationRef` is optional provenance for the exact accepting
+conversation; it is never inferred from the capture or used to revoke ownership.
+Declaring it requires a non-null permanent acceptanceId. Legacy ID-less acceptors
+keep their existing behavior. Replies under an explicit claim identify that same
+acceptanceId. The original responder, request, sent revision and replies remain
+intact across edits, reconnects and conversation retirement. Explicit accept
+receipts use `entityId: acceptanceId`; legacy ID-less receipts use requestId.
+Their original receipts and any historical acceptance metadata remain readable;
+retries never reinstall or replace ownership.
 
-A bridge that has positively confirmed retirement of that exact accepting
-conversation submits:
+The bridge examines only pending requests for a missing or retired captured
+destination. `notes.unassign {requestId}` uses the serial witnessed writer to
+compare current request status. If it is still pending, it sets unassigned and
+returns `notes.committed` with `operation: "unassign"`, `entityId: requestId`,
+`applied: true`. If accept has already won the race, or the request is answered,
+it returns a durable `applied: false` receipt without changing the request,
+acceptance, original route or replies, advancing the feed or notifying readers.
+Missing requests keep the existing notes_not_found behavior.
 
-```
-notes.requeue {retirementId, requestId, acceptanceId, responderId,
-               acceptingConversationRef, retired: true}
-```
-
-`retirementId` is a permanent operation ID minted by the detecting consumer and
-retained across retries. `acceptanceId` is the required non-null permanent ID of the current claim. The service atomically compares the full current
-acceptance tuple and requires the request still to be unanswered. A matching
-retirement clears only current ownership, retains the captured route and exact
-sent revision, marks the request pending/unassigned, and preserves acceptance,
-receipt and reply history. One responder can then acquire it with a distinct fresh
-acceptanceId. ID-less new claims after a release are rejected. New explicit acceptances require that same ID on reply, so a stale
-reply cannot attach to a later claim by the same responder.
-
-The durable receipt has `operation: "requeue"`, `entityId: retirementId` and
-`applied: true` if it released the matching acceptance. A mismatched acceptance,
-an already answered request, or an expired request returns `applied: false`
-without changing request state or advancing the derived feed. Repeating the
-same operation returns its original outcome and cannot release a replacement
-responder. A stale accept retry returns its original acceptance receipt and
-never reinstalls that ownership. Explicit accept receipts use
-`entityId: acceptanceId`; legacy ID-less receipts keep `entityId: requestId`. Existing accept receipts are never deleted.
-
-A reply that commits first prevents retirement release; a release that commits
-first prevents the old claim from adding a reply. Both use the ordinary
-serialized witnessed writer. Active acceptors and existing replies are untouched.
-Lifecycle observation belongs to the optional bridge: observe the accepting
-conversation even when the Notes feed is quiet, distinguish lookup failure from
-confirmed retirement, and call requeue only for the latter. Retiring a captured
-route alone still uses notes.unassign and does not revoke another acceptor.
+A retry returns the original unassign receipt, including its applied value. A
+pending unassignment that committed before acceptance can therefore replay
+`applied: true` after acceptance, but that retry makes no state change and is not
+a report of current status. Query the request for its current ownership. An
+accepted request stays silent in the bridge: no accepting-session lifecycle
+lookup, retirement inference or release is needed.
 
 ## Explicit journal association and migration aliases
 
