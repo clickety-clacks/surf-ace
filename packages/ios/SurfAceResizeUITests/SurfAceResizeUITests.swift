@@ -955,15 +955,26 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     // Classifies the software keyboard against the current app window. A keyboard element
-    // can stay in the hierarchy with its frame below the window (off screen). Missing or
-    // unusable geometry is unknown, never treated as hidden.
+    // can stay in the hierarchy with its frame below the window (off screen), or collapsed to
+    // zero height on the window's bottom edge: after a dismissal on an iPad Pro 13-inch in
+    // portrait it reported {0, 1376, 1032, 0} in window {0, 0, 1032, 1376}, and the screen
+    // showed no keyboard. Only that collapsed shape (finite, at least as wide as the window,
+    // no height, lying on or below the bottom edge) counts as off screen. Any other missing
+    // or unusable geometry is unknown, never treated as hidden.
     @MainActor
     private func keyboardPresence(_ app: XCUIApplication) -> KeyboardPresence {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return .absent }
         let window = app.windows.firstMatch
-        guard window.exists, usable(window.frame), usable(keyboard.frame) else { return .unknown }
-        return usable(keyboard.frame.intersection(window.frame)) ? .onScreen : .offScreen
+        guard window.exists, usable(window.frame) else { return .unknown }
+        let board = keyboard.frame, screen = window.frame
+        if !board.isNull, !board.isInfinite, board.minX.isFinite, board.minY.isFinite,
+           board.width.isFinite, board.height == 0, board.minY >= screen.maxY,
+           board.minX <= screen.minX, board.maxX >= screen.maxX {
+            return .offScreen
+        }
+        guard usable(board) else { return .unknown }
+        return usable(board.intersection(screen)) ? .onScreen : .offScreen
     }
 
     // A tap target in screen coordinates, anchored at the app frame's origin.
