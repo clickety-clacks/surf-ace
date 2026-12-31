@@ -25,6 +25,13 @@ command directly, such as `show 114 URL` or `split bg114`, without a prior
 or window from the error. Use `surf-ace list` if the user wants to pick another.
 Use `surf-ace list` first only when the target needs discovery or clarification,
 such as "the dashboard pane"; choose the matching address, then run the command.
+
+```sh
+# Discover an address only when the target is unclear.
+surf-ace list
+# Then use the chosen address with the requested command.
+```
+
 Websites open directly in the pane's browser. Use `--html`,
 `--markdown`, `--image`, `--pdf`, `--video`, or `--canvas` for authored files.
 The pane shows who pushed its content. Name your product with the global
