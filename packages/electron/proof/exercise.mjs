@@ -1052,8 +1052,13 @@ productExercise: try {
       // attached display sockets once so the next connection replays the same
       // persisted save.
       const writesBeforeReconnect = displayWrites.length;
+      // The display is online here, so a list sampled right after terminate
+      // can still report the old connection. The fleet's directory revision
+      // advances when it marks the display offline and again when it rejoins;
+      // only an online listing at a later revision is the reconnect.
+      const revisionBeforeReconnect = (await call("list")).revision;
       for (const socket of desktopSockets) socket.terminate();
-      await until(() => call("list"), (value) => value.windows?.[0]?.online);
+      await until(() => call("list"), (value) => value.revision > revisionBeforeReconnect && value.windows?.[0]?.online);
       let lastRead;
       // The proxy deliberately terminates the display when it drops the linked
       // journal receipt (loseJournalReceipt). Only during that one interval,
