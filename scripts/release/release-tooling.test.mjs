@@ -1047,10 +1047,14 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
   assert.match(qualifyJob, /needs\.assemble\.outputs\.has_linux == 'true'/);
   assert.match(qualifyJob, /needs\.assemble\.outputs\.has_macos == 'true'/);
   assert.match(publishJob, /verifyTightbeamOperatingSkillManifest\(manifest\)/);
-  assert.match(publishJob, /OPERATING_SKILL_SHA256/);
-  assert.match(publishJob, /Surf Ace operating skill asset:/);
-  assert.match(publishJob, /iPad TestFlight uses the Xcode Cloud build for product commit/);
-  assert.match(publishJob, /The tooling tag version label differs from the product tag version label/);
+  // Customer notes freeze in qualify; publication uses that frozen text and never regenerates it.
+  assert.match(qualifyJob, /OPERATING_SKILL_SHA256/);
+  assert.match(qualifyJob, /Surf Ace operating skill asset:/);
+  assert.match(qualifyJob, /iPad TestFlight uses the Xcode Cloud build for product commit/);
+  assert.match(qualifyJob, /The tooling tag version label differs from the product tag version label/);
+  assert.doesNotMatch(publishJob, /cat > release-notes\.md/);
+  assert.match(publishJob, /cp customer-evidence\/release-notes\.md release-notes\.md/);
+  assert.match(publishJob, /--notes-file release-notes\.md/);
   assert.match(publishJob, /release_assets\+=\("release\/\$\{name\}"\)/);
   assert.match(workflow, /VERSION_NAME_MISMATCH/);
   assert.doesNotMatch(workflow, /test "\$\{tooling_version\}" = "\$\{product_version\}"/);
@@ -1242,7 +1246,11 @@ function customerScript(name, args, env = {}) {
   return result;
 }
 
-async function assembleCustomerEvidence(t, candidate, runId) {
+const frozenNotes = `Surf Ace v${TIGHTBEAM.version}.\n\nIncluded components: linux,skill.\nRun \`surf-ace list\` after installing.\n`;
+
+async function assembleCustomerEvidence(t, candidate, runId, notes = frozenNotes) {
+  // Assembly inventories the candidate and runs A; qualify then freezes the
+  // customer notes and smoke receipts into the same evidence and reruns A.
   const evidence = await temporary(t);
   const inventory = path.join(evidence, "inventory.json");
   const assembly = customerScript("customer_boundary.py", [
@@ -1251,7 +1259,18 @@ async function assembleCustomerEvidence(t, candidate, runId) {
   ]);
   assert.equal(assembly.status, 0, assembly.stderr);
   const checkA = customerScript("check_customer_references.py", [inventory, "--output", path.join(evidence, "check-a.json")]);
-  return { evidence, inventory, checkA, a: JSON.parse(await fs.readFile(path.join(evidence, "check-a.json"), "utf8")) };
+  const assemblyA = JSON.parse(await fs.readFile(path.join(evidence, "check-a.json"), "utf8"));
+  const assemblyInventory = path.join(evidence, "..", `${path.basename(evidence)}-assembly-inventory.json`);
+  await fs.copyFile(inventory, assemblyInventory);
+  if (checkA.status !== 0) return { evidence, inventory, checkA, a: assemblyA, assemblyA };
+  await fs.writeFile(path.join(evidence, "release-notes.md"), notes);
+  await fs.mkdir(path.join(evidence, "smoke-receipts"));
+  await fs.writeFile(path.join(evidence, "smoke-receipts/linux-smoke-receipt.json"), JSON.stringify({ channel: "tightbeam-linux" }));
+  const frozen = customerScript("finalize_release_text.py", [evidence]);
+  assert.equal(frozen.status, 0, frozen.stderr);
+  const finalA = customerScript("check_customer_references.py", [inventory, "--output", path.join(evidence, "check-a.json")]);
+  return { evidence, inventory, assemblyInventory, checkA: finalA, assemblyA,
+    a: JSON.parse(await fs.readFile(path.join(evidence, "check-a.json"), "utf8")) };
 }
 
 async function candidateDigests(root) {
@@ -1285,7 +1304,7 @@ async function prepareHandoff(workspace, runId, change = () => {}) {
     workflow: { path: ".github/workflows/release-tightbeam.yml" },
     jobs: [{ name: "qualify", conclusion: "success" }, { name: "assemble", conclusion: "success" }],
     artifacts: { "901": artifact("release-qualification-attempt-1"), "902": artifact("tightbeam-release-candidate-attempt-1"),
-      "903": artifact("customer-boundary-attempt-1"), "904": artifact("upgrade-linux"), "905": artifact("upgrade-macos") },
+      "903": artifact("customer-boundary-qualified-attempt-1"), "904": artifact("upgrade-linux"), "905": artifact("upgrade-macos") },
   };
   change(api);
   await fs.writeFile(path.join(room, "api.json"), JSON.stringify(api));
@@ -1366,6 +1385,11 @@ else:
     TIGHTBEAM_SKILL_ASSET, "cli-help/tightbeam-cli-help-linux-build-a.json"]) {
     assert.ok(assembled.a.files_read.includes(surface), `Check A reads ${surface}`);
   }
+  assert.equal(assembled.assemblyA.clean, true, "assembly-time A passes before notes freeze");
+  assert.ok(assembled.a.files_read.includes("release/release-notes.md"), "final A reads the frozen release notes");
+  const finalInventory = JSON.parse(await fs.readFile(assembled.inventory, "utf8"));
+  assert.equal(finalInventory.candidate_identity.release_notes_sha256, await sha256(path.join(assembled.evidence, "release-notes.md")));
+  assert.deepEqual(Object.keys(finalInventory.retained_evidence), ["smoke-receipts/linux-smoke-receipt.json"]);
   assert.ok(assembled.a.skipped_files.some(({ file }) => file === `${cli}!/surf-ace-cli/bin/surf-ace`), "native binary is skipped with a reason");
   assert.ok(assembled.a.runtime_references.some(({ reason }) => reason === "Resolves to exact prepared release asset"));
   const before = await candidateDigests(clean.outputDir);
@@ -1380,6 +1404,7 @@ else:
     ["the qualify job did not succeed", (api) => { api.jobs[0].conclusion = "failure"; }],
     ["evidence came from another run", (api) => { api.artifacts["903"].workflow_run.id = 7002; }],
     ["evidence expired", (api) => { api.artifacts["903"].expired = true; }],
+    ["evidence is the unfrozen assembly artifact", (api) => { api.artifacts["903"].name = "customer-boundary-attempt-1"; }],
     ["the prepare run used other tooling", (api) => { api.run.head_sha = "c".repeat(40); }],
   ]) {
     const refused = await prepareHandoff(workspace, "7001", change);
@@ -1400,6 +1425,7 @@ else:
   assert.equal(cleanB.report.clean, true);
   assert.equal(cleanB.report.blankness_passed, true);
   assert.deepEqual(new Set(cleanB.report.files_read), new Set(assembled.a.files_read));
+  assert.ok(cleanB.report.files_read.includes("release/release-notes.md"), "B reads the exact notes that will ship");
   const rooms = (await fs.readFile(calls, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(rooms.length, cleanB.report.files_read.length + 1, "one blankness probe, then one read per surface");
   assert.equal(new Set(rooms.map(({ home }) => home)).size, rooms.length, "each reader call gets a new HOME");
@@ -1461,7 +1487,8 @@ else:
   assert.equal(dirtyB.report.clean, true, "B alone does not clear a package A blocked");
   const dirtyPublish = await publish(dirty, dirtyEvidence.evidence, dirtyB.output);
   assert.equal(dirtyPublish.status, 1);
-  assert.match(dirtyPublish.errors.join("\n"), /Check A is missing, blocked, stale or incomplete/);
+  // Blocked A fails assembly, so qualify never freezes notes for this candidate.
+  assert.match(dirtyPublish.errors.join("\n"), /release-notes\.md|Check A is missing, blocked, stale or incomplete/);
 
   // Mismatched proof: B for another inventory, another run, other tooling, or changed bytes.
   assert.equal((await publish(clean, assembled.evidence, dirtyB.output)).status, 1, "B bound to another candidate");
@@ -1469,6 +1496,31 @@ else:
   assert.equal((await publish(clean, otherRun.evidence, cleanB.output, { runId: "7002" })).status, 1, "B bound to another assembly run");
   assert.equal((await publish(clean, assembled.evidence, cleanB.output, { runId: "7002" })).status, 1, "evidence from another run");
   assert.equal((await publish(clean, assembled.evidence, cleanB.output, { tooling: "c".repeat(40) })).status, 1, "other tooling");
+  // Frozen text: B read before the freeze, edited notes or edited smoke receipts are refused.
+  const earlyB = await readB(assembled.assemblyInventory, "check-b-before-freeze.json");
+  assert.equal(earlyB.report.clean, true);
+  assert.equal((await publish(clean, assembled.evidence, earlyB.output)).status, 1, "B that never read the notes");
+  const notesPath = path.join(assembled.evidence, "release-notes.md");
+  await fs.writeFile(notesPath, `${frozenNotes}Edited after the reads.\n`);
+  const editedNotes = await publish(clean, assembled.evidence, cleanB.output);
+  assert.equal(editedNotes.status, 1);
+  assert.match(editedNotes.errors.join("\n"), /Frozen release notes are missing or differ/);
+  await fs.rm(notesPath);
+  assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 1, "missing frozen notes");
+  await fs.writeFile(notesPath, frozenNotes);
+  const receiptPath = path.join(assembled.evidence, "smoke-receipts/linux-smoke-receipt.json");
+  await fs.writeFile(receiptPath, JSON.stringify({ channel: "edited" }));
+  const editedReceipt = await publish(clean, assembled.evidence, cleanB.output);
+  assert.equal(editedReceipt.status, 1);
+  assert.match(editedReceipt.errors.join("\n"), /Retained smoke evidence differs/);
+  await fs.writeFile(receiptPath, JSON.stringify({ channel: "tightbeam-linux" }));
+  assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 0, "restored evidence publishes again");
+
+  // Notes are customer text: an internal id in them blocks final A.
+  const leakyNotes = await assembleCustomerEvidence(t, clean, "7001", `${frozenNotes}Tracked in asg_0123abcd.\n`);
+  assert.equal(leakyNotes.checkA.status, 1);
+  assert.deepEqual(leakyNotes.a.findings.map(({ file, quote }) => [file, quote]), [["release/release-notes.md", "asg_0123abcd"]]);
+
   await fs.writeFile(path.join(clean.outputDir, TIGHTBEAM_SKILL_ASSET), "# Surf Ace\nchanged after reading\n");
   const changed = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(changed.status, 1);
@@ -1513,4 +1565,98 @@ test("customer release journey: assembly retains A evidence and the publisher re
   assert.match(job("qualify"), /CUSTOMER_BOUNDARY_ARTIFACT_ID: \$\{\{ needs\.assemble\.outputs\.customer_boundary_artifact_id \}\}/);
   assert.match(publish, /REPORT_URL: \$\{\{ inputs\.customer_reader_report_url \}\}/);
   assert.match(publish, /--allowlist tooling\/scripts\/release\/customer-boundary\/allowlist\.json/);
+});
+
+test("customer release journey: optional Tightbeam commands resolve only against the pinned public release", async (t) => {
+  // Check A runs from a copy of the boundary scripts whose integration pin names a
+  // stand-in public source, with GitHub answered offline; the proof code is unchanged.
+  const committed = JSON.parse(await fs.readFile(path.join(customerBoundary, "public-integrations.json"), "utf8"));
+  assert.match(committed.commit, /^[0-9a-f]{40}$/);
+  assert.match(committed.source_sha256, /^[0-9a-f]{64}$/);
+  assert.match(committed.release_tag, /^v\d+\.\d+\.\d+/);
+  const scripts = await temporary(t);
+  for (const name of await fs.readdir(customerBoundary)) {
+    if (name.endsWith(".py") || name.endsWith(".json")) await fs.copyFile(path.join(customerBoundary, name), path.join(scripts, name));
+  }
+  const source = Buffer.from([
+    "pub const HELP_TEMPLATE: &str = r#\"Usage:",
+    "  identity current",
+    "  list [--json]",
+    "  wake --session <key> --prompt <text> [--after <duration>]",
+    "      [--class <class>]",
+    "  cancel-wake <wakeId>",
+    "\"#;",
+    "",
+  ].join("\n"));
+  await fs.writeFile(path.join(scripts, "public-integrations.json"), JSON.stringify({
+    ...committed, source_sha256: createHash("sha256").update(source).digest("hex"),
+  }));
+  const candidate = await customerCandidate(t, {
+    cliGuide: [
+      "# CLI with the optional Tightbeam bridge",
+      "Wake a session with `tightbeam wake --session KEY --prompt TEXT --class fyi`.",
+      "Later, `wake --after 30m` defers it; `tightbeam identity current` names you.",
+      "Unsupported: `tightbeam wake --session KEY --frobnicate` and `tightbeam sudo`.",
+      "",
+    ].join("\n"),
+    appGuide: "# Packaged app\nUse `surf-ace list` to see panes.\n",
+  });
+  const evidence = await temporary(t);
+  const inventory = path.join(evidence, "inventory.json");
+  assert.equal(customerScript("customer_boundary.py", ["--payload", candidate.outputDir, "--readme", candidate.readme,
+    "--helps", candidate.helps, "--run-id", "7001", "--attempt", "1", "--output", inventory]).status, 0);
+  const runA = (github) => {
+    const result = spawnSync("python3", ["-c", `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import check_customer_references, public_reference
+github = json.loads(sys.argv[3])
+def get(url):
+    for prefix, body in github.items():
+        if url.startswith(prefix):
+            if body is None: raise ValueError("Public reference redirects to authentication")
+            return body.encode() if isinstance(body, str) else json.dumps(body).encode()
+    raise AssertionError("unexpected fetch " + url)
+check_customer_references.proof = lambda config: public_reference.proof(config, get=get)
+print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
+`, scripts, inventory, JSON.stringify(github)], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const api = `https://api.github.com/repos/${committed.repository}`;
+  const github = (change = {}) => ({
+    [`${api}/releases/tags/`]: { tag_name: committed.release_tag, draft: false, html_url: `https://github.com/${committed.repository}/releases/tag/x` },
+    [`${api}/git/ref/tags/`]: { object: { type: "tag", sha: "e".repeat(40) } },
+    [`${api}/git/tags/`]: { object: { type: "commit", sha: committed.commit } },
+    [`https://raw.githubusercontent.com/${committed.repository}/${committed.commit}/${committed.source_path}`]: source.toString(),
+    ...change,
+  });
+  const cliReadme = `${TIGHTBEAM_PLATFORM_ASSETS.linux.find((name) => name.startsWith("surf-ace-cli-"))}!/surf-ace-cli/README.md`;
+  const pinned = runA(github());
+  assert.deepEqual(pinned.findings.map(({ file, quote, reason }) => [file, quote, reason]), [
+    [cliReadme, "tightbeam wake --session KEY --frobnicate", "Integration flag absent from pinned public command help: --frobnicate"],
+    [cliReadme, "tightbeam sudo", "Integration command absent from pinned public release help"],
+  ]);
+  const resolved = pinned.runtime_references.filter(({ reason }) => reason.includes("pinned public integration release"));
+  assert.deepEqual(resolved.map(({ quote, command }) => [quote, command]), [
+    ["tightbeam wake --session KEY --prompt TEXT --class fyi", "wake"],
+    ["tightbeam identity current", "identity current"],
+    ["wake --after 30m", "wake"],
+  ]);
+  for (const reference of resolved) {
+    assert.equal(reference.release_tag, committed.release_tag);
+    assert.equal(reference.commit, committed.commit);
+    assert.match(reference.help_entry_sha256, /^[0-9a-f]{64}$/);
+  }
+  // Without a pinned public proof, every Tightbeam reference blocks rather than passing.
+  for (const [label, change] of [
+    ["the tag moved", { [`${api}/git/tags/`]: { object: { type: "commit", sha: "f".repeat(40) } } }],
+    ["the public source changed", { [`https://raw.githubusercontent.com/`]: `${source}// edited\n` }],
+    ["the release is a draft", { [`${api}/releases/tags/`]: { tag_name: committed.release_tag, draft: true } }],
+    ["the source needs sign-in", { [`https://raw.githubusercontent.com/`]: null }],
+  ]) {
+    const refused = runA({ ...change, ...github(change) });
+    assert.equal(refused.findings.length, 5, label);
+    assert.equal(refused.runtime_references.filter(({ reason }) => reason.includes("pinned public")).length, 0, label);
+  }
 });

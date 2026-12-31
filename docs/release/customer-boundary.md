@@ -116,16 +116,26 @@ then publishes exactly those notes without regenerating or appending text.
 candidate with the real manifest writer (server and CLI tar members, an Electron
 ZIP with a packed ASAR, the skill and packaged CLI help), then runs the real
 inventory, Check A, Check B and publisher scripts as the workflow invokes them.
-It covers a clean package; a flagged package blocked by A with retained findings;
-the qualify job's handoff record checked by the prepared-run verifier against a
-GitHub API stand-in (refusing a failed qualify job, another run, expired evidence
-or other tooling); a publish-prepared dispatch that fails closed while the B
-report is missing and a later one that passes over unchanged candidate bytes;
-blocked, exactly approved and non-blank B reports; and refusal of B or evidence
-bound to another candidate, run or tooling, or to changed bytes. A second check asserts the workflow's step
-order and artifact wiring. The reader is a job-owned stand-in that records each
-call's room, so the journey proves gate decisions and isolation, not a model read
-of a real release, an editable published release note or TestFlight contents.
+It covers a clean package; a flagged package blocked by A at assembly with
+retained findings; qualify freezing the release notes and smoke receipts into the
+evidence before final A, with B reading those exact notes; an internal ID in the
+notes blocking final A; the qualify job's handoff record checked by the
+prepared-run verifier against a GitHub API stand-in (refusing a failed qualify
+job, another run, expired or unfrozen evidence, or other tooling); a
+publish-prepared dispatch that fails closed while the B report is missing and a
+later one that passes over unchanged candidate bytes; blocked, exactly approved
+and non-blank B reports; and refusal of B read before the freeze, edited or
+missing notes, edited smoke receipts, B or evidence bound to another candidate,
+run or tooling, and changed bytes. A second check asserts the workflow's step
+order and artifact wiring. A third runs Check A on optional Tightbeam commands
+against the pinned public release proof, with GitHub answered offline: known
+commands and flags resolve with release, commit and help-entry evidence, unknown
+ones block, and a moved tag, changed source, draft release or sign-in redirect
+blocks every reference. The reader is a job-owned stand-in that records each
+call's room, so the journey proves gate decisions and isolation. It is not a model
+read of a real release, an anonymous fetch of the real public release, a check of
+the notes after publication (GitHub lets them be edited), or evidence of
+TestFlight contents.
 
 ## Apple embedded copy and remaining seam
 
