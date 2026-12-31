@@ -996,7 +996,9 @@ final class SurfAceResizeUITests: XCTestCase {
         guard abs(board.maxY - screen.maxY) <= 8, abs(board.width - screen.width) <= 1,
               key.minX >= board.minX, abs(key.maxX - board.maxX) <= 2,
               key.height >= 30, key.height * 3 <= board.height else { return nil }
-        let bottomMargin: CGFloat = 8
+        // In the retained 60 s frame of that run the drawn key spans y 1291-1352 (x 884-1028), about
+        // 21 pt above the keyboard's bottom edge, so this lands within a few points of its centre.
+        let bottomMargin: CGFloat = 16
         return CGPoint(x: key.midX, y: board.maxY - bottomMargin - key.height / 2)
     }
 
