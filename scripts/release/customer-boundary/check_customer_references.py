@@ -105,7 +105,7 @@ def check(inventory):
             except ValueError as error:
                 finding(name, value, str(error))
         else:
-            finding(name, value, 'Path absent from package and public reference evidence')
+            finding(name, value, 'Path is absent from archive; needs a public documented runtime resolution or rewrite')
 
     for name, content in texts.items():
         for match in RECORD.finditer(content):
@@ -186,7 +186,12 @@ def check(inventory):
                     example = example or address.is_private or address.is_loopback
                 except ValueError:
                     pass
-                if example:
+                tag = inventory['candidate_identity'].get('source', {}).get('tag')
+                prefix = 'https://github.com/clickety-clacks/surf-ace/releases/download/' + urlquote(tag or '', safe='') + '/'
+                candidate_name = value[len(prefix):] if tag and value.startswith(prefix) else None
+                if candidate_name in release_files:
+                    resolved(name, value, 'Resolves to exact prepared release asset', sha256=release_files[candidate_name])
+                elif example:
                     resolved(name, value, 'Documentation example or local customer service address')
                 else:
                     resolved(name, value, 'Public URL resolves without authentication', **public(value))
