@@ -1,0 +1,14 @@
+{
+  "tool": "tightbeam",
+  "release_tag": "v0.1.18+8949",
+  "commit": "0172016efcdf098b3ae0760a1cd4ace53e36329a",
+  "repository": "clickety-clacks/tightbeam",
+  "source_path": "cli/src/args.rs",
+  "source_sha256": "a005d6ee8b65f5f721981c378e932b5cc402aad21eac238156d0404136ff70c1",
+  "commands": [
+    "identity current",
+    "list",
+    "wake",
+    "cancel-wake"
+  ]
+}

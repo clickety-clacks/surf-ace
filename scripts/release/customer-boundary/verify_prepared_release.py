@@ -40,7 +40,7 @@ def verify(record, run_id, artifact_id, product_commit, repository, tooling_comm
         raise ValueError('Prepare did not finish the existing qualification gate successfully')
     expected = {artifact_id: f'release-qualification-attempt-{attempt}',
                 env['CANDIDATE_ARTIFACT_ID']: f'tightbeam-release-candidate-attempt-{attempt}',
-                env['CUSTOMER_BOUNDARY_ARTIFACT_ID']: f'customer-boundary-attempt-{attempt}',
+                env['CUSTOMER_BOUNDARY_ARTIFACT_ID']: f'customer-boundary-qualified-attempt-{attempt}',
                 env['UPGRADE_LINUX_ARTIFACT_ID']: None, env['UPGRADE_MACOS_ARTIFACT_ID']: None}
     if len(expected) != 5:
         raise ValueError('Qualification must identify its distinct retained artifacts')

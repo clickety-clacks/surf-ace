@@ -11,6 +11,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 from customer_boundary import digest, finish
+from public_reference import proof, resolve
 
 RECORD = re.compile(r'\b(?:wi|asg|att|art|dr|s)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b')
 FLAGS = re.compile(r'(?<![\w-])--[a-z][a-z0-9-]*')
@@ -37,6 +38,9 @@ def check(inventory):
     global_flags = set(FLAGS.findall(top))
     files = {row['file'] for row in inventory['files']}
     urls = {}
+    integration = None
+    integration_error = None
+    config = json.loads(Path(__file__).with_name('public-integrations.json').read_text())
     release_files = inventory.get('release_files', {})
     # Runtime paths resolve through package-owned instructions, rather than the
     # build runner's filesystem. Preserve the actual passage as evidence.
@@ -79,8 +83,23 @@ def check(inventory):
                 for flag in FLAGS.findall(match[1]):
                     if flag not in allowed:
                         finding(name, quote, f'Flag {flag} absent from packaged command help')
-            for external in re.finditer(r'`(tightbeam\s+[^`]+)`', line):
-                finding(name, external[1], 'Optional integration command needs public command/flag evidence; it is not shipped in this candidate')
+            external_refs = re.findall(r'`(tightbeam\s+[^`]+)`', line)
+            if 'Tightbeam' in content or 'tightbeam' in content:
+                external_refs += re.findall(r'`((?:wake|cancel-wake)(?:\s+[^`]+)?)`', line)
+            for reference in external_refs:
+                if integration is None and integration_error is None:
+                    try:
+                        integration = proof(config)
+                    except Exception as error:
+                        integration_error = str(error)
+                try:
+                    if integration_error:
+                        raise ValueError(integration_error)
+                    evidence = resolve(reference, config, integration)
+                    report['runtime_references'].append(dict(file=name, quote=reference,
+                        reason='Command and flags resolve against a pinned public integration release', **evidence))
+                except ValueError as error:
+                    finding(name, reference, str(error))
             for server in re.finditer(r'(?<![\w/-])(?:bin/)?surf-ace-server(?:\s+([^`\n]+))?', line):
                 # The packaged launcher carries its own usage string and is text,
                 # so this proof uses the built bytes without starting a server.

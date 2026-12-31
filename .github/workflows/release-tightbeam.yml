@@ -1929,11 +1929,255 @@ jobs:
       IOS_TEST_BUILD_B: ${{ needs.summarize-ios-tests.outputs.build_b }}
       ALL_ASSETS_COMPARE_STATE: ${{ needs.compare-all-assets.outputs.state }}
       VERSION_NAME_MISMATCH: ${{ needs.guard.outputs.version_name_mismatch }}
+      CUSTOMER_BOUNDARY_ARTIFACT_ID: ${{ needs.assemble.outputs.customer_boundary_artifact_id }}
+      UPGRADE_LINUX_ARTIFACT_ID: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+      UPGRADE_MACOS_ARTIFACT_ID: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+      PREPARED_RUN_ID: ${{ github.run_id }}
+    environment: tightbeam-release
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
     steps:
+      - name: Check out immutable tooling
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: tooling
+          persist-credentials: false
+          ref: ${{ env.TOOLING_TAG }}
+      - name: Check out immutable product source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          persist-credentials: false
+          ref: ${{ inputs.product_commit }}
+      - name: Download the smoke-approved release candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ env.CANDIDATE_ARTIFACT_ID }}
+          merge-multiple: true
+          path: release
+      - name: Download customer-boundary evidence from candidate assembly
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ env.CUSTOMER_BOUNDARY_ARTIFACT_ID }}
+          merge-multiple: true
+          path: customer-evidence
+      - name: Download the paired Linux evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ env.UPGRADE_LINUX_ARTIFACT_ID }}
+          merge-multiple: true
+          path: upgrade-linux
+      - name: Download the paired macOS evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ env.UPGRADE_MACOS_ARTIFACT_ID }}
+          merge-multiple: true
+          path: upgrade-macos
+      - name: Pin Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify source identity and the final manifest and SHA256SUMS
+        id: verify-release-manifest
+        run: |
+          set -euo pipefail
+          test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
+          test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import fs from "node:fs/promises";
+          import { createHash } from "node:crypto";
+          import { TIGHTBEAM, TIGHTBEAM_SKILL_ASSET, tightbeamComponentsForAssets } from "./tooling/scripts/release/tightbeam-release-config.mjs";
+          import { verifyTightbeamOperatingSkillManifest, verifyTightbeamSkillAsset } from "./tooling/scripts/release/build-tightbeam-release.mjs";
+          import { verifyTightbeamChecksums } from "./tooling/scripts/release/smoke-tightbeam-release.mjs";
+          const manifestPath = `release/${TIGHTBEAM.manifest}`;
+          const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+          const operatingSkill = verifyTightbeamOperatingSkillManifest(manifest);
+          await verifyTightbeamSkillAsset("source", "release");
+          const components = tightbeamComponentsForAssets(manifest.assets?.map(({ name }) => name));
+          if (JSON.stringify(components) !== JSON.stringify(manifest.components) ||
+              JSON.stringify(components) !== JSON.stringify(process.env.COMPONENTS.split(",")) ||
+              manifest.source?.commit !== process.env.PRODUCT_COMMIT || manifest.source?.tag !== process.env.PRODUCT_TAG ||
+              manifest.tooling?.commit !== process.env.GITHUB_SHA || manifest.tooling?.tag !== process.env.TOOLING_TAG ||
+              manifest.version !== process.env.PRODUCT_VERSION) {
+            throw new Error("release_candidate_identity_or_component_mismatch");
+          }
+          await verifyTightbeamChecksums(manifestPath);
+          for (const asset of manifest.assets) {
+            const file = `release/${asset.name}`;
+            const [metadata, bytes] = await Promise.all([fs.stat(file), fs.readFile(file)]);
+            const digest = createHash("sha256").update(bytes).digest("hex");
+            if (!metadata.isFile() || metadata.size !== asset.sizeBytes ||
+                digest !== asset.sha256 || manifest.checksums?.[asset.name] !== digest) {
+              throw new Error(`release_candidate_asset_digest_or_size_mismatch:${asset.name}`);
+            }
+          }
+          const manifestDigest = createHash("sha256").update(await fs.readFile(manifestPath)).digest("hex");
+          for (const platform of ["linux", "macos"]) {
+            const receipt = JSON.parse(await fs.readFile(`upgrade-${platform}/receipt.json`, "utf8"));
+            const { first, second, result } = receipt;
+            assert.equal(receipt.platform, platform);
+            assert.equal(receipt.run, process.env.PREPARED_RUN_ID);
+            assert.equal(first.run, process.env.UPGRADE_FIRST_RUN);
+            assert.equal(first.artifactId, process.env.UPGRADE_FIRST_ARTIFACT_ID);
+            assert.equal(first.commit, process.env.UPGRADE_FIRST_COMMIT);
+            assert.equal(second.run, process.env.PREPARED_RUN_ID);
+            assert.equal(second.artifactId, process.env.CANDIDATE_ARTIFACT_ID);
+            assert.equal(second.commit, manifest.source.commit);
+            assert.equal(second.version, manifest.version);
+            assert.equal(second.manifestSha256, manifestDigest);
+            assert.deepEqual(second.assets, manifest.assets);
+            assert.equal(result.status, "passed");
+            assert.equal(result.first, first.commit);
+            assert.equal(result.second, second.commit);
+            assert.equal(result.displays, 2);
+            if (platform === "linux") assert.equal(result.annotation, "observed");
+          }
+          await fs.appendFile(process.env.GITHUB_OUTPUT, [
+            `operating_skill_asset=${TIGHTBEAM_SKILL_ASSET}`,
+            `operating_skill_version=${operatingSkill.version}`,
+            `operating_skill_sha256=${operatingSkill.sha256}`,
+          ].join("\n") + "\n");
+          NODE
+      - name: Create Linux smoke receipt
+        id: create-linux-receipt
+        if: env.HAS_LINUX == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p release/.receipts
+          node tooling/scripts/release/write-smoke-receipt.mjs \
+            --channel tightbeam-linux \
+            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
+            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
+            --output release/.receipts/linux-smoke-receipt.json
+      - name: Create macOS smoke receipt
+        id: create-macos-receipt
+        if: env.HAS_MACOS == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p release/.receipts
+          node tooling/scripts/release/write-smoke-receipt.mjs \
+            --channel tightbeam-macos \
+            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
+            --files "release/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip" \
+            --output release/.receipts/macos-smoke-receipt.json
+      - name: Verify Linux smoke receipt
+        id: verify-linux-receipt
+        if: ${{ env.HAS_LINUX == 'true' && steps.create-linux-receipt.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node tooling/scripts/release/write-smoke-receipt.mjs \
+            --channel tightbeam-linux \
+            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
+            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
+            --receipt release/.receipts/linux-smoke-receipt.json
+      - name: Verify macOS smoke receipt
+        id: verify-macos-receipt
+        if: ${{ env.HAS_MACOS == 'true' && steps.create-macos-receipt.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          node tooling/scripts/release/write-smoke-receipt.mjs \
+            --channel tightbeam-macos \
+            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
+            --files "release/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip" \
+            --receipt release/.receipts/macos-smoke-receipt.json
+      - name: Attest Linux smoke receipt
+        id: attest-linux
+        if: ${{ env.HAS_LINUX == 'true' && steps.verify-linux-receipt.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@62fc1d596301d0ab9914e1fec14dc5c8d93f65cd
+        with:
+          subject-path: release/.receipts/linux-smoke-receipt.json
+      - name: Attest macOS smoke receipt
+        id: attest-macos
+        if: ${{ env.HAS_MACOS == 'true' && steps.verify-macos-receipt.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@62fc1d596301d0ab9914e1fec14dc5c8d93f65cd
+        with:
+          subject-path: release/.receipts/macos-smoke-receipt.json
+      - name: Freeze customer release notes after original receipt/provenance steps
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX_ATTESTATION_URL: ${{ steps.attest-linux.outputs.attestation-url }}
+          MACOS_ATTESTATION_URL: ${{ steps.attest-macos.outputs.attestation-url }}
+          LINUX_RECEIPT_OUTCOME: ${{ steps.verify-linux-receipt.outcome }}
+          MACOS_RECEIPT_OUTCOME: ${{ steps.verify-macos-receipt.outcome }}
+          LINUX_ATTESTATION_OUTCOME: ${{ steps.attest-linux.outcome }}
+          MACOS_ATTESTATION_OUTCOME: ${{ steps.attest-macos.outcome }}
+          OPERATING_SKILL_ASSET: ${{ steps.verify-release-manifest.outputs.operating_skill_asset }}
+          OPERATING_SKILL_VERSION: ${{ steps.verify-release-manifest.outputs.operating_skill_version }}
+          OPERATING_SKILL_SHA256: ${{ steps.verify-release-manifest.outputs.operating_skill_sha256 }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Surf Ace v${PRODUCT_VERSION}.
+
+          Included components: ${COMPONENTS}.
+          Linux: ${LINUX_STATUS}
+          macOS: ${MACOS_STATUS}
+          Shared skill asset: ${SKILL_STATUS}
+          iOS app: not included in this release. The iOS XCTest lanes were build-a=${IOS_TEST_BUILD_A:-unavailable} and build-b=${IOS_TEST_BUILD_B:-unavailable} (${IOS_TEST_STATE:-unavailable}).
+          Surf Ace operating skill asset: ${OPERATING_SKILL_ASSET} (version ${OPERATING_SKILL_VERSION}, SHA-256 ${OPERATING_SKILL_SHA256}); published with this desktop/CLI release for agents operating those clients.
+          iPad TestFlight uses the Xcode Cloud build for product commit ${PRODUCT_COMMIT}. The release owner records the exact Cloud run, processed build and embedded operating skill identity alongside the two-candidate upgrade evidence.
+
+          The informational all-asset comparison state was ${ALL_ASSETS_COMPARE_STATE:-unavailable}; per-platform comparisons determine asset eligibility.
+          EOF
+          if [[ "${VERSION_NAME_MISMATCH:-false}" == true ]]; then
+            printf '\nThe tooling tag version label differs from the product tag version label; exact tag pins remain required, asset names follow the product version, and smoke still checks the app version.\n' \
+              >> release-notes.md
+          fi
+          if [[ "${HAS_LINUX}" != true ]]; then
+            printf '\nWithheld Linux assets: surf-ace-server-linux-x86_64-v%s.tar.gz, surf-ace-cli-linux-x86_64-v%s.tar.gz, surf-ace-electron-linux-x86_64-v%s.zip, surf-ace-compositor-v%s-x86_64-unknown-linux-gnu.tar.gz.\n' \
+              "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" >> release-notes.md
+          fi
+          if [[ "${HAS_MACOS}" != true ]]; then
+            printf '\nWithheld macOS assets: surf-ace-cli-macos-arm64-v%s.tar.gz, surf-ace-electron-macos-arm64-v%s.zip.\n' \
+              "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" >> release-notes.md
+          fi
+          if [[ "${HAS_LINUX}" == true ]]; then
+            if [[ "${LINUX_RECEIPT_OUTCOME:-}" == success && "${LINUX_ATTESTATION_OUTCOME:-}" == success && -n "${LINUX_ATTESTATION_URL:-}" ]]; then
+              printf '\nLinux smoke attestation: %s\n' "${LINUX_ATTESTATION_URL}" >> release-notes.md
+            else
+              printf '\nLinux smoke passed; its receipt or attestation could not be retained.\n' >> release-notes.md
+              printf '::warning::Linux smoke passed, but its receipt or attestation evidence is unavailable.\n'
+            fi
+          fi
+          if [[ "${HAS_MACOS}" == true ]]; then
+            if [[ "${MACOS_RECEIPT_OUTCOME:-}" == success && "${MACOS_ATTESTATION_OUTCOME:-}" == success && -n "${MACOS_ATTESTATION_URL:-}" ]]; then
+              printf '\nmacOS smoke attestation: %s\n' "${MACOS_ATTESTATION_URL}" >> release-notes.md
+            else
+              printf '\nmacOS smoke passed; its receipt or attestation could not be retained.\n' >> release-notes.md
+              printf '::warning::macOS smoke passed, but its receipt or attestation evidence is unavailable.\n'
+            fi
+          fi
+          cp release-notes.md customer-evidence/release-notes.md
+          mkdir -p customer-evidence/smoke-receipts
+          for receipt in release/.receipts/*smoke-receipt.json; do
+            if [[ -f "$receipt" ]]; then cp "$receipt" customer-evidence/smoke-receipts/; fi
+          done
+          python3 tooling/scripts/release/customer-boundary/finalize_release_text.py customer-evidence
+          python3 tooling/scripts/release/customer-boundary/check_customer_references.py \
+            customer-evidence/inventory.json --output customer-evidence/check-a.json
+      - name: Retain final clean or blocked release text and Check A
+        id: final-customer-evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: customer-boundary-qualified-attempt-${{ github.run_attempt }}
+          path: customer-evidence
+          if-no-files-found: error
+          retention-days: 90
       - name: Save the qualified candidate identity and existing gate results
         env:
-          CUSTOMER_BOUNDARY_ARTIFACT_ID: ${{ needs.assemble.outputs.customer_boundary_artifact_id }}
+          CUSTOMER_BOUNDARY_ARTIFACT_ID: ${{ steps.final-customer-evidence.outputs.artifact-id }}
           UPGRADE_LINUX_ARTIFACT_ID: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
           UPGRADE_MACOS_ARTIFACT_ID: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
         run: |
@@ -2108,124 +2352,34 @@ jobs:
             `operating_skill_sha256=${operatingSkill.sha256}`,
           ].join("\n") + "\n");
           NODE
-      - name: Create Linux smoke receipt
-        id: create-linux-receipt
-        if: env.HAS_LINUX == 'true'
-        continue-on-error: true
+      - name: Verify retained prepare smoke receipts and frozen release notes
         run: |
           set -euo pipefail
           mkdir -p release/.receipts
-          node tooling/scripts/release/write-smoke-receipt.mjs \
-            --channel tightbeam-linux \
-            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
-            --output release/.receipts/linux-smoke-receipt.json
-      - name: Create macOS smoke receipt
-        id: create-macos-receipt
-        if: env.HAS_MACOS == 'true'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          mkdir -p release/.receipts
-          node tooling/scripts/release/write-smoke-receipt.mjs \
-            --channel tightbeam-macos \
-            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "release/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip" \
-            --output release/.receipts/macos-smoke-receipt.json
-      - name: Verify Linux smoke receipt
-        id: verify-linux-receipt
-        if: ${{ env.HAS_LINUX == 'true' && steps.create-linux-receipt.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          node tooling/scripts/release/write-smoke-receipt.mjs \
-            --channel tightbeam-linux \
-            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip" \
-            --receipt release/.receipts/linux-smoke-receipt.json
-      - name: Verify macOS smoke receipt
-        id: verify-macos-receipt
-        if: ${{ env.HAS_MACOS == 'true' && steps.create-macos-receipt.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          node tooling/scripts/release/write-smoke-receipt.mjs \
-            --channel tightbeam-macos \
-            --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" \
-            --files "release/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip" \
-            --receipt release/.receipts/macos-smoke-receipt.json
-      - name: Attest Linux smoke receipt
-        id: attest-linux
-        if: ${{ env.HAS_LINUX == 'true' && steps.verify-linux-receipt.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/attest-build-provenance@62fc1d596301d0ab9914e1fec14dc5c8d93f65cd
-        with:
-          subject-path: release/.receipts/linux-smoke-receipt.json
-      - name: Attest macOS smoke receipt
-        id: attest-macos
-        if: ${{ env.HAS_MACOS == 'true' && steps.verify-macos-receipt.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/attest-build-provenance@62fc1d596301d0ab9914e1fec14dc5c8d93f65cd
-        with:
-          subject-path: release/.receipts/macos-smoke-receipt.json
-      - name: Publish after included platform receipts verify
+          for receipt in customer-evidence/smoke-receipts/*smoke-receipt.json; do
+            if [[ -f "$receipt" ]]; then cp "$receipt" release/.receipts/; fi
+          done
+          for platform in linux macos; do
+            receipt="release/.receipts/${platform}-smoke-receipt.json"
+            if [[ -f "$receipt" ]]; then
+              if [[ "$platform" == linux ]]; then
+                files="release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip"
+              else
+                files="release/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip"
+              fi
+              node tooling/scripts/release/write-smoke-receipt.mjs --channel "tightbeam-${platform}" \
+                --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" --files "$files" --receipt "$receipt"
+            fi
+          done
+          cp customer-evidence/release-notes.md release-notes.md
+      - name: Publish the frozen prepared customer text
         env:
           GH_TOKEN: ${{ github.token }}
-          LINUX_ATTESTATION_URL: ${{ steps.attest-linux.outputs.attestation-url }}
-          MACOS_ATTESTATION_URL: ${{ steps.attest-macos.outputs.attestation-url }}
-          LINUX_RECEIPT_OUTCOME: ${{ steps.verify-linux-receipt.outcome }}
-          MACOS_RECEIPT_OUTCOME: ${{ steps.verify-macos-receipt.outcome }}
-          LINUX_ATTESTATION_OUTCOME: ${{ steps.attest-linux.outcome }}
-          MACOS_ATTESTATION_OUTCOME: ${{ steps.attest-macos.outcome }}
-          OPERATING_SKILL_ASSET: ${{ steps.verify-release-manifest.outputs.operating_skill_asset }}
-          OPERATING_SKILL_VERSION: ${{ steps.verify-release-manifest.outputs.operating_skill_version }}
-          OPERATING_SKILL_SHA256: ${{ steps.verify-release-manifest.outputs.operating_skill_sha256 }}
         run: |
           set -euo pipefail
           release_channel_args=()
           if [[ "${PRODUCT_VERSION}" =~ -rc[1-9][0-9]*$ ]]; then
             release_channel_args+=(--prerelease)
-          fi
-          cat > release-notes.md <<EOF
-          Surf Ace v${PRODUCT_VERSION}.
-
-          Included components: ${COMPONENTS}.
-          Linux: ${LINUX_STATUS}
-          macOS: ${MACOS_STATUS}
-          Shared skill asset: ${SKILL_STATUS}
-          iOS app: not included in this release. The iOS XCTest lanes were build-a=${IOS_TEST_BUILD_A:-unavailable} and build-b=${IOS_TEST_BUILD_B:-unavailable} (${IOS_TEST_STATE:-unavailable}).
-          Surf Ace operating skill asset: ${OPERATING_SKILL_ASSET} (version ${OPERATING_SKILL_VERSION}, SHA-256 ${OPERATING_SKILL_SHA256}); published with this desktop/CLI release for agents operating those clients.
-          iPad TestFlight uses the Xcode Cloud build for product commit ${PRODUCT_COMMIT}. The release owner records the exact Cloud run, processed build and embedded operating skill identity alongside the two-candidate upgrade evidence.
-
-          The informational all-asset comparison state was ${ALL_ASSETS_COMPARE_STATE:-unavailable}; per-platform comparisons determine asset eligibility.
-          EOF
-          if [[ "${VERSION_NAME_MISMATCH:-false}" == true ]]; then
-            printf '\nThe tooling tag version label differs from the product tag version label; exact tag pins remain required, asset names follow the product version, and smoke still checks the app version.\n' \
-              >> release-notes.md
-          fi
-          if [[ "${HAS_LINUX}" != true ]]; then
-            printf '\nWithheld Linux assets: surf-ace-server-linux-x86_64-v%s.tar.gz, surf-ace-cli-linux-x86_64-v%s.tar.gz, surf-ace-electron-linux-x86_64-v%s.zip, surf-ace-compositor-v%s-x86_64-unknown-linux-gnu.tar.gz.\n' \
-              "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" >> release-notes.md
-          fi
-          if [[ "${HAS_MACOS}" != true ]]; then
-            printf '\nWithheld macOS assets: surf-ace-cli-macos-arm64-v%s.tar.gz, surf-ace-electron-macos-arm64-v%s.zip.\n' \
-              "${PRODUCT_VERSION}" "${PRODUCT_VERSION}" >> release-notes.md
-          fi
-          if [[ "${HAS_LINUX}" == true ]]; then
-            if [[ "${LINUX_RECEIPT_OUTCOME:-}" == success && "${LINUX_ATTESTATION_OUTCOME:-}" == success && -n "${LINUX_ATTESTATION_URL:-}" ]]; then
-              printf '\nLinux smoke attestation: %s\n' "${LINUX_ATTESTATION_URL}" >> release-notes.md
-            else
-              printf '\nLinux smoke passed; its receipt or attestation could not be retained.\n' >> release-notes.md
-              printf '::warning::Linux smoke passed, but its receipt or attestation evidence is unavailable.\n'
-            fi
-          fi
-          if [[ "${HAS_MACOS}" == true ]]; then
-            if [[ "${MACOS_RECEIPT_OUTCOME:-}" == success && "${MACOS_ATTESTATION_OUTCOME:-}" == success && -n "${MACOS_ATTESTATION_URL:-}" ]]; then
-              printf '\nmacOS smoke attestation: %s\n' "${MACOS_ATTESTATION_URL}" >> release-notes.md
-            else
-              printf '\nmacOS smoke passed; its receipt or attestation could not be retained.\n' >> release-notes.md
-              printf '::warning::macOS smoke passed, but its receipt or attestation evidence is unavailable.\n'
-            fi
           fi
           node --input-type=module > release-asset-list.txt <<'NODE'
           import fs from "node:fs/promises";

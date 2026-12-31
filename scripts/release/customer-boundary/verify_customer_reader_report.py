@@ -29,6 +29,13 @@ def verify(root, evidence, reading, run_id, commit, tooling, allowlist):
     for name in (inventory['package_file'], 'SHA256SUMS'):
         if inventory['texts'][name] != (root / name).read_text():
             raise ValueError('Release text differs: ' + name)
+    notes = evidence / 'release-notes.md'
+    if (notes.read_text() != inventory['texts'].get('release/release-notes.md') or
+            digest(notes) != identity.get('release_notes_sha256')):
+        raise ValueError('Frozen release notes are missing or differ from the checked inventory')
+    for name, checksum in inventory.get('retained_evidence', {}).items():
+        if digest(evidence / name) != checksum:
+            raise ValueError('Retained smoke evidence differs: ' + name)
     entries = json.loads(allowlist.read_text())['entries']
     for report, kind in ((check_a, 'A'), (reading, 'B')):
         if (report.get('check') != kind or report.get('clean') is not True or report.get('errors') or
