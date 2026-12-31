@@ -2,6 +2,8 @@ const $ = id => document.getElementById(id);
 let state, active, selected, viewIndex = 0, picture, strokes = [], stroke, undo = [], sequence = Promise.resolve(), rendering = 0;
 const canvas = $("sheet"), text = $("text");
 let renderReady = Promise.resolve(), ready = false;
+const pendingCommands = new Set();
+const settleCommands = () => Promise.all([...pendingCommands]);
 function setReady(value) {
   ready = value;
   for (const id of ["undo", "erase", "park", "cancel", "done", "send", "capture", "edit", "send-saved"]) $(id).disabled = !value;
@@ -17,6 +19,8 @@ setReady(false);
 function report(error) { $("error").textContent = String(error.message || error); }
 function command(input) {
   const result = sequence.then(() => window.notes.command(input));
+  pendingCommands.add(result);
+  result.then(() => pendingCommands.delete(result), () => pendingCommands.delete(result));
   sequence = result.catch(report);
   return result;
 }
@@ -46,6 +50,7 @@ function persist() { $("status").textContent = "Saving private draft…"; return
 function remember() { undo.push({ text: text.value, strokes: structuredClone(strokes) }); }
 let navigationLock;
 window.prepareNotesNavigation = async () => {
+  await settleCommands();
   await renderReady.catch(() => {});
   const lock = { id: active?.id, version: rendering, ready };
   if (active && ready) {
@@ -63,6 +68,7 @@ window.releaseNotesNavigation = opened => {
   if (!opened && lock && lock.id === active?.id && lock.version === rendering) setReady(lock.ready);
 };
 async function parkCurrent() {
+  await settleCommands();
   await renderReady.catch(() => {});
   if (!active) return;
   if (ready) finish();
@@ -177,7 +183,7 @@ $("capture").onclick = async () => {
 };
 $("edit").onclick = async () => { try { await awaitReady(); await display(await command({ action: "edit", id: selected.id, viewIndex }), true); selected = undefined; } catch (error) { report(error); } };
 $("send-saved").onclick = async () => { try { await awaitReady(); await display(await command({ action: "sendSaved", id: selected.id, viewIndex })); } catch (error) { report(error); } };
-$("retry").onclick = () => command({ action: "retry" }).then(data => display(data, !ready)).catch(report);
+$("retry").onclick = () => settleCommands().then(() => command({ action: "retry" })).then(data => display(data, !ready)).catch(report);
 window.notes.changed(data => { if (selected) selected = data.notes.find(note => note.id === selected.id) || selected; void display(data).catch(report); });
 command({ action: "read" }).then(data => display(data)).catch(report);
 

@@ -111,3 +111,11 @@ asking the renderer to flush recursively through its own in-flight command.
 If a transitional in-pane legacy drawing is already active, its pane Done
 control finishes that drawing through the original save path. The same pane
 entry control opens a new Notes composer when no legacy drawing is active.
+
+External navigation, private-draft/sidebar navigation and Retry also await
+in-flight renderer commands, including Done/Send and autosaves. A pending
+write's rejection aborts the waiting transition before ownership changes; the
+existing save handler restores the original buffer. External opens serialize
+in the controller, so a second request cannot bypass a first pending flush
+because input is temporarily unavailable. Requests already queued behind a
+failed external transition share its failure; a later explicit retry can proceed.

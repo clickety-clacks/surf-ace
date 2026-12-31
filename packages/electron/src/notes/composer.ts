@@ -21,6 +21,7 @@ export class NotesComposer {
   private window?: BrowserWindow;
   private active?: string;
   private quitting = false;
+  private opening?: Promise<void>;
   private paneFilter?: { windowRef: string; paneRef: string; entryId: string };
   constructor(private store: Store,
     private capture: (windowRef: string, paneRef: string) => Promise<CompletedAnnotationFrame>,
@@ -61,7 +62,21 @@ export class NotesComposer {
     this.refresh();
   }
   async open(action: string, windowRef: string, paneRef: string, preserveEditor = true) {
-    const contents = preserveEditor && this.window && !this.window.isDestroyed() ? this.window.webContents : undefined;
+    if (!preserveEditor) return this.openPrepared(action, windowRef, paneRef);
+    const previous = this.opening;
+    const operation = (async () => {
+      // Overlapping external requests share the earlier outcome. A failed flush
+      // must reject every request already waiting on that transition.
+      if (previous) await previous;
+      await this.openExternal(action, windowRef, paneRef);
+    })();
+    this.opening = operation;
+    const clear = () => { if (this.opening === operation) this.opening = undefined; };
+    operation.then(clear, clear);
+    return operation;
+  }
+  private async openExternal(action: string, windowRef: string, paneRef: string) {
+    const contents = this.window && !this.window.isDestroyed() ? this.window.webContents : undefined;
     // Pane/menu entry points must preserve renderer-only edits before changing ownership.
     // Internal currentView already flushed its own renderer before entering this command.
     if (contents) await contents.executeJavaScript("window.prepareNotesNavigation?.()");
