@@ -835,9 +835,23 @@ productExercise: try {
       assert(quietNote, "Done durably retains the Notes original while offline");
       assert.equal(quietNote.requestId, undefined, "Done never requests an agent");
       assert.equal(quietNote.revision.views[0].conversationRef, conversationRef);
-      const noteStatusText = async () => {
-        const overlay = await debugTarget(({ url, title }) =>
-          url.includes("/overlay.html?part=controls") && title === secondLabel);
+      // Controls are titled with the pane address once the display presents to
+      // the fleet; after an offline relaunch they are "Pending name", so callers
+      // there select this pane by its stable view ID instead.
+      const noteStatusText = async (paneTitle = secondLabel, paneView) => {
+        const matches = ({ url, title }) => url.includes("/overlay.html?part=controls") && title === paneTitle &&
+          (paneView === undefined || new URL(url).searchParams.get("pane") === paneView);
+        if (paneView !== undefined) {
+          const deadline = Date.now() + 30_000;
+          await until(async () => {
+            const targets = await targetList().catch(() => []);
+            if (targets.some(matches)) return true;
+            if (Date.now() > deadline) throw new Error(`No controls for pane ${paneView} titled ${JSON.stringify(paneTitle)}; controls: ` +
+              JSON.stringify(targets.filter(({ url }) => url.includes("/overlay.html?part=controls"))
+                .map(({ title, url }) => ({ title, pane: new URL(url).searchParams.get("pane") }))));
+          }, Boolean);
+        }
+        const overlay = await debugTarget(matches);
         try {
           return (await command(overlay.socket, "Runtime.evaluate", {
             returnByValue: true,
@@ -1256,7 +1270,9 @@ productExercise: try {
       }
       assertOriginalUnchanged(await localState());
       // The existing retry control retries synchronization, not an archive edit.
-      await pressOverlay(secondLabel, await noteStatusText());
+      // This display relaunched offline and has not presented, so its controls are "Pending name".
+      const offlinePaneView = await paneViewId(secondLabel);
+      await pressOverlay("Pending name", await noteStatusText("Pending name", offlinePaneView), offlinePaneView);
       assertOriginalUnchanged(await localState());
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
