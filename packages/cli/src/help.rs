@@ -2,6 +2,15 @@ use crate::wire::{browser_control_enabled, failure, Result};
 use serde_json::{json, Value};
 
 const COMMANDS: &[(&str, &str, &str)] = &[
+    ("notes list", "notes list [--state open|closed] [--status pending|accepted|answered|outstanding] [--unassigned] [--conversation-ref REFERENCE] [--responder-id ID]", "Find saved notes and outstanding or unassigned requests; reading leaves work untouched"),
+    ("notes get", "notes get NOTE_ID [--revision REVISION_ID]", "Read saved revisions, context and ink; download verified clean and marked assets"),
+    ("notes request", "notes request REQUEST_ID", "Read the exact sent revision and its verified assets, even after a later edit"),
+    ("notes accept", "notes accept REQUEST_ID [--responder-id ID] [--acceptance-id ID] [--accepting-conversation-ref REFERENCE]", "Record final ownership with a permanent acceptance ID and optional accepting provenance; session end does not release it; responder defaults to saved CLI identity"),
+    ("notes reply", "notes reply REQUEST_ID TEXT [--responder-id ID] [--reply-id ID] [--acceptance-id ID]", "Save and send an independently identified reply; answer the request without closing the note"),
+    ("notes wait", "notes wait [--state open|closed] [--status pending|outstanding] [--unassigned] [--conversation-ref REFERENCE] [--responder-id ID]", "Block for available work; reconnect and query again after connection loss; accept separately"),
+    ("notes pending", "notes pending", "Recover saved uncertain Notes operations in the selected fleet"),
+    ("notes retry", "notes retry OPERATION_ID", "Retry a saved accept or reply with its original identity and payload; obsolete retirement operations remain retained and are not transmitted"),
+    ("notes bridge", "notes bridge --tightbeam enabled", "Opt in to deduplicated direct Tightbeam wakes for durable pending routed requests; accepted work stays silent; requires the Tightbeam CLI"),
     ("list", "list", "Read the selected fleet directory"),
     ("fleet switch", "fleet switch --to URL --expect-fleet FLEET_ID", "Select another fleet after confirming its identity"),
     ("show", "show ADDRESS URL | show ADDRESS --html|--markdown|--pdf|--image|--video|--canvas FILE | show ADDRESS --terminal URL [--chat NAME] [--conversation-ref REFERENCE]", "Commit a website, authored file, or supported terminal target; the pane shows who pushed it as the --chat name and the --provider product name; a file show also sends the file's absolute path, which the display's Reload reads again"),
@@ -31,15 +40,51 @@ const COMMANDS: &[(&str, &str, &str)] = &[
 ];
 
 const BROWSER_COMMANDS: &[(&str, &str, &str)] = &[
-    ("snapshot", "snapshot ADDRESS [--interactive]", "Inspect the pane's current web page and return element refs"),
-    ("click", "click ADDRESS (@REF | X,Y)", "Click an element by ref or viewport point"),
-    ("type", "type ADDRESS [@REF] TEXT", "Type text key by key into a ref or the focused element"),
-    ("fill", "fill ADDRESS @REF TEXT", "Replace an editable element's value"),
-    ("press", "press ADDRESS KEY [@REF]", "Press a key or modifier combination"),
-    ("scroll", "scroll ADDRESS (up|down|left|right [POINTS] [@REF | --at X,Y] | @REF --into-view)", "Scroll the page, an element's scroller, or bring a ref into view"),
-    ("select", "select ADDRESS @REF VALUE...", "Select option values or labels in a <select> element"),
-    ("back", "back ADDRESS", "Navigate back in the page's session history"),
-    ("forward", "forward ADDRESS", "Navigate forward in the page's session history"),
+    (
+        "snapshot",
+        "snapshot ADDRESS [--interactive]",
+        "Inspect the pane's current web page and return element refs",
+    ),
+    (
+        "click",
+        "click ADDRESS (@REF | X,Y)",
+        "Click an element by ref or viewport point",
+    ),
+    (
+        "type",
+        "type ADDRESS [@REF] TEXT",
+        "Type text key by key into a ref or the focused element",
+    ),
+    (
+        "fill",
+        "fill ADDRESS @REF TEXT",
+        "Replace an editable element's value",
+    ),
+    (
+        "press",
+        "press ADDRESS KEY [@REF]",
+        "Press a key or modifier combination",
+    ),
+    (
+        "scroll",
+        "scroll ADDRESS (up|down|left|right [POINTS] [@REF | --at X,Y] | @REF --into-view)",
+        "Scroll the page, an element's scroller, or bring a ref into view",
+    ),
+    (
+        "select",
+        "select ADDRESS @REF VALUE...",
+        "Select option values or labels in a <select> element",
+    ),
+    (
+        "back",
+        "back ADDRESS",
+        "Navigate back in the page's session history",
+    ),
+    (
+        "forward",
+        "forward ADDRESS",
+        "Navigate forward in the page's session history",
+    ),
     ("reload", "reload ADDRESS", "Reload the current page"),
 ];
 
@@ -130,6 +175,30 @@ pub fn document(words: &[String]) -> Result<Value> {
                     "properties":{"v":{"const":1},"type":{"type":"string"}},
                 })
             };
+        }
+        if kind == "schema" {
+            let name = description["name"].as_str().unwrap_or("");
+            let (wire_type, required): (&str, &[&str]) = match name {
+                "notes list" => ("notes.listed", &["notes", "requests"]),
+                "notes get" | "notes request" => {
+                    ("notes.got", &["note", "revisions", "requests", "replies"])
+                }
+                "notes accept" | "notes reply" | "notes retry" => {
+                    ("notes.committed", &["receipt", "operationId"])
+                }
+                "notes wait" => ("notes.available", &["requests"]),
+                "notes pending" => ("notes.pending", &["operations"]),
+                _ => ("", &[]),
+            };
+            if !wire_type.is_empty() {
+                let mut fields = vec!["v", "type"];
+                fields.extend_from_slice(required);
+                description["resultSchema"] = json!({
+                    "type":"object", "required":fields,
+                    "properties":{"v":{"const":1}, "type":{"const":wire_type}},
+                    "description":"store-v1 Notes records; get/request add verified cleanImagePath and markedPreviewPath to each view, and legacy.cleanImagePath for preserved legacy captures. Errors use type:error; uncertain writes include operationId and recovery.",
+                });
+            }
         }
         return Ok(
             json!({"ok":true,"command":kind,"result":{"global":global,"command":description}}),

@@ -45,6 +45,54 @@ had already sent its request, the state is `unknown` and the message gives
 the `status` command that checks it. For `annotations ack` and `annotations
 retire` the message says how to check. `list` changes nothing; run it again.
 
+## Notes
+
+`notes list/get/accept/reply/wait` uses the shared
+[store-v1 contract](../protocol/notes-service.md). `notes request REQUEST_ID`
+retrieves the exact sent revision and verified clean/marked images. Accept and
+reply save a permanent operation before transmission; `notes pending` and
+`notes retry OPERATION_ID` recover uncertain writes without changing request,
+responder, reply identity or text. Wait reconnects within the original fleet. A permanent reply-ID content
+conflict is saved as a rejected result and excluded from pending; its original
+operation stays available. Uncertain writes and other retry intents are retained.
+Preserved legacy captures keep original context under `revision.legacy.record`
+and download the verified clean asset to `revision.legacy.cleanImagePath`,
+including older records with no ordinary view or marked preview. Request reads
+retain `viewId: null` and exact legacy revision attribution. Each acceptance
+mints a fresh permanent claim ID. An optional exact
+`--accepting-conversation-ref` records accepting provenance; it can differ from
+the captured route. Acceptance is final, including when that session ends. The
+bridge never releases an accepted claim or returns it to the unassigned queue.
+Default reply requires a confirmed own accept receipt for
+the current claim in this state root; it never adopts a foreign replacement
+from the service. Missing own acceptance returns notes_not_accepted before
+sending. Use --acceptance-id deliberately for cross-root use; a matching legacy
+ID-less owner remains compatible. Retries keep the original claim. Use the shipped guide and `help notes` for complete syntax.
+
+`notes bridge --tightbeam enabled` explicitly opts into the optional Tightbeam
+consumer. It uses only supported `tightbeam list` and `tightbeam wake --key`
+interfaces in the caller's existing CLI context, with no credentials or
+organization destinations embedded in Surf Ace. Other harnesses use list/wait.
+The bridge stores successful request dispositions in the selected state root,
+queries pending requests after reconnect, and keeps Notes change delivery
+responsive on its continuously serviced monitor connection. Each reconciliation
+round opens and closes its own command connection, so no unread socket idles
+between rounds. While routed pending work
+remains it also performs read-only destination lookup every 30 seconds (and unassigns confirmed retired routes);
+without that work it blocks on store changes with no periodic Tightbeam lookup.
+Use the same configured Tightbeam org/read principal with stable visibility
+of every exact destination. The lookup has no completeness proof and cannot
+distinguish hidden sessions from retired ones if that visibility changes.
+Lookup failure or unknown visibility cannot establish retirement. Lookup/transport failures keep work pending and retry with backoff.
+If acceptance wins a pending unassign race, the unapplied receipt leaves ownership
+unchanged and the bridge continues. A replayed receipt describes its original
+operation outcome; use list/get for current request ownership.
+Concurrent retirement can redirect a wake; the bridge attempts cancellation,
+records the readback, and unassigns the request. A structured disposition reports
+if the hint could not be recalled. Redirects never count as delivery to the
+captured conversation, and notifications contain no note contents. Keep that
+root and its controller identity stable across restarts.
+
 ## Exercise the CLI
 
 With Python 3 and `websockets==15.0.1` in an isolated environment:
@@ -75,3 +123,9 @@ PDF fixture. Review the PNGs alongside the observed test display.
 python3 packages/cli/exercise/guide.py --cli "$CLI" --state-root "$CONTROLLER_STATE" \
   --website "$PROTECTED_SITE" --pdf "$PDF_FIXTURE" --out "$EVIDENCE"
 ```
+
+Accepted work is silent and is excluded from bridge destination lookups and
+periodic reconciliation. Acceptance remains with its responder if the session
+ends. Saved retirement intents from older CLI builds are retained as evidence;
+`notes retry` refuses to transmit them. Normal accept/reply recovery still reuses
+the original saved identities and payload.

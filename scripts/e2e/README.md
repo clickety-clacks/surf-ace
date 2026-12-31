@@ -193,3 +193,61 @@ old-peer display fixture now requires pre-association alias request/reply
 history and checks the exact original IDs/revisions through both the old alias
 and new UUID after display restart and association; the check is not optional
 when aliases are absent.
+
+The CLI journey also exercises Notes through the real executable and a scripted
+store: quiet saved work versus a blocking Send wait, unassigned list filters,
+exact sent revision and verified image downloads after an edit, separate
+acceptance and reply, and recovery of a lost reply receipt with the original
+identity and text. Its job-owned fake `tightbeam` covers exact destination and
+stable wake key, quiet saves, missing/retired destinations, transport retry,
+unchanged-request deduplication, and reported redirection with cancellation and
+unassignment (including cancellation too late). It never invokes a live bridge.
+These assertions establish CLI/consumer behavior; service durability and display
+Save/Send behavior require their respective journeys.
+
+The same Notes journey reads preserved legacy drawings with empty `views`
+through both `get` and `request`: original context/record and exact sent revision,
+verified clean bytes, no invented geometry or marked preview, and rejection of a
+mismatched asset descriptor even after caching. These fixtures cover CLI reads,
+not legacy journal import or display migration.
+
+Notes scripted long polls race their event against socket closure and join both
+waiters; subprocess cleanup terminates, then kills and reaps an unresponsive
+child. To check only that fixture lifecycle (without a CLI build, product journey
+or live bridge), run `python3 packages/cli/exercise/notes_cleanup.py` with the
+journey's Python `websockets` dependency installed. It covers disconnect during
+long poll, preservation of an original assertion during server teardown,
+notification, cancellation and an unresponsive test-owned subprocess.
+
+The scripted Notes CLI fixture also checks blocking `notes.changes` at sequence
+zero (no repeated list or Tightbeam call on an empty store), and a previously
+notified pending request becoming unassigned without a Notes mutation or a
+second wake. After the production 30-second cadence, a failed authoritative
+lookup preserves the notified disposition; the next successful lookup observes
+absence and unassigns. A further cadence with no eligible routes stays quiet.
+Acceptance is final. The same fixture keeps an accepted request (with an exact
+accepting identity separate from capture and responder) in the bridge's store
+while its capture and accepting conversations retire: it is returned even by the
+bridge's pending-only query, yet causes no Tightbeam lookup, wake, unassignment,
+release or output, and stays unchanged across a further 30-second cadence. A
+pending Send whose destination has retired is unassigned once (`applied: true`,
+disposition `unassigned`). When acceptance commits first, for both a fresh route
+and one already notified, the route-only unassignment returns `applied: false`:
+the request's status, claim and prior unassigned value are unchanged, the bridge
+records disposition `unchanged`, issues no wake or repeat unassignment, and keeps
+running. A retirement intent saved by an older CLI build is
+retained byte-for-byte and `notes retry` refuses it (`notes_operation_unsupported`)
+without transmitting it.
+The accept fixture uses the service's explicit-claim receipt entity (acceptance ID),
+checks fresh claims and same-claim retry, and pins uncertain replies to that claim.
+A default reply from another state root with the same responder UUID has no
+confirmed claim of its own and is rejected before sending.
+The existing Notes budget remains 100 seconds. Reply-ID conflicts retain the original saved payload and leave the pending queue;
+accept/responder conflicts, lost replies and malformed receipts retain retry intent.
+
+
+The same pending-route fixture pings every idle bridge transport before a later
+Send and verifies one wake to the captured destination. It also pings after the
+last routed request drains, preserving the blocked feed and quiet scan assertions.
+This covers the serviced idle connection lifecycle, without a live heartbeat
+service or a release acceptance claim.
