@@ -137,9 +137,12 @@ accepting identity separate from capture and responder) in the bridge's store
 while its capture and accepting conversations retire: it is returned even by the
 bridge's pending-only query, yet causes no Tightbeam lookup, wake, unassignment,
 release or output, and stays unchanged across a further 30-second cadence. A
-pending Send whose destination has retired is unassigned once; when acceptance
-commits first, that route-only unassignment leaves the responder's claim intact
-and later scans stay silent. A retirement intent saved by an older CLI build is
+pending Send whose destination has retired is unassigned once (`applied: true`,
+disposition `unassigned`). When acceptance commits first, for both a fresh route
+and one already notified, the route-only unassignment returns `applied: false`:
+the request's status, claim and prior unassigned value are unchanged, the bridge
+records disposition `unchanged`, issues no wake or repeat unassignment, and keeps
+running. A retirement intent saved by an older CLI build is
 retained byte-for-byte and `notes retry` refuses it (`notes_operation_unsupported`)
 without transmitting it.
 The accept fixture uses the service's explicit-claim receipt entity (acceptance ID),

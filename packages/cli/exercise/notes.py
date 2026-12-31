@@ -37,6 +37,8 @@ DESTINATION = "agent:notes-example"
 FINAL_OWNER = {"status": "accepted", "acceptanceId": "final-claim",
                "responderId": "final-responder",
                "acceptingConversationRef": "agent:accepting-example"}
+# Pending routes whose destination retires just after a responder accepts.
+RACES = {"accept-race", "notified-race"}
 
 
 async def exercise_notes(binary, root, send, descriptor, transmit, png):
@@ -63,6 +65,7 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
     reads = []
     replies = []
     receipts = {}
+    unassign_applied = {}
     available = asyncio.Event()
     waiting = asyncio.Event()
     changed = asyncio.Event()
@@ -160,11 +163,15 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                             replies.append(dict(original, revisionId="sent"))
                         else:
                             row = next(r for r in requests if r["requestId"] == m["requestId"])
-                            if row["requestId"] == "accept-race":
-                                # Acceptance commits before this route-only unassign; the
-                                # service keeps that owner (PR345 receipt is ordinary).
+                            if row["requestId"] in RACES:
+                                # Acceptance commits before this route-only unassign. The
+                                # service mutates nothing and reports applied:false
+                                # (PR345 notes-service.md at 04c67320).
                                 row.update(FINAL_OWNER)
-                            row["unassigned"] = True
+                                unassign_applied[entity] = False
+                            else:
+                                row["unassigned"] = True
+                                unassign_applied[entity] = True
                             await unassigned.put(entity)
                     if operation == "accept" and drop_accept:
                         drop_accept = False
@@ -174,7 +181,12 @@ async def exercise_notes(binary, root, send, descriptor, transmit, png):
                         drop_reply = False
                         await socket.close()
                         return
-                    await reply("notes.committed", receipt={"operation": operation, "entityId": entity,
+                    receipt = {"operation": operation, "entityId": entity}
+                    if operation == "unassign":
+                        receipt.update(applied=unassign_applied[entity],
+                                       duplicate=sum(w["type"] == kind and w["requestId"] == m["requestId"]
+                                                 for w in writes) > 1)
+                    await reply("notes.committed", receipt={**receipt,
                                 "sequence": "1", "committedAt": 1})
                 else:
                     raise AssertionError(m)
@@ -372,7 +384,7 @@ else:
         env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ["PATH"], NOTES_FAKE_ROOT=str(root))
         accepted_row = dict(request, requestId="accepted-final", unassigned=False, **FINAL_OWNER)
         for mode in ("quiet", "accepted-only", "notify", "absent", "retired", "retry", "redirect",
-                     "redirect-delivered", "accept-race"):
+                     "redirect-delivered", "accept-race", "notified-race"):
             (root / "mode").write_text(mode)
             (root / "calls").write_text("")
             requests[:] = [] if mode == "quiet" else [dict(request, requestId=mode, status="pending", unassigned=False)]
@@ -439,6 +451,18 @@ else:
                 while not marker.exists():
                     assert time.monotonic() < deadline, ("no disposition", mode)
                     await asyncio.sleep(.02)
+                if mode == "notified-race":
+                    # Previously notified route: the destination retires after acceptance won.
+                    race_notified = json.loads(marker.read_text())
+                    assert race_notified["result"] == "notified"
+                    (root / "mode").write_text("absent")
+                    changed.set()
+                    assert await asyncio.wait_for(unassigned.get(), 5) == mode
+                    deadline = time.monotonic() + 5
+                    while json.loads(marker.read_text()).get("result") != "unchanged":
+                        assert time.monotonic() < deadline, "unapplied unassign not recorded"
+                        await asyncio.sleep(.02)
+                    assert json.loads(marker.read_text()) == dict(race_notified, result="unchanged")
                 if mode == "notify":
                     notified = json.loads(marker.read_text())
                     assert notified["destination"] == DESTINATION and notified["result"] == "notified"
@@ -495,17 +519,29 @@ else:
                 # Accepted work is never unassigned, released or woken by the bridge.
                 assert not any(m["requestId"] == "accepted-final" for m in writes)
                 assert not any(m["type"] == "notes.requeue" for m in writes)
-                if mode == "accept-race":
-                    # Acceptance won the race: one pending-route unassign, no retry,
-                    # and the responder's claim is untouched by this and later scans.
+                if mode in RACES:
+                    # Acceptance won the race: one route-only unassign answered applied:false.
+                    # Nothing changes, the disposition records "unchanged", no wake follows,
+                    # the bridge keeps running and later scans never repeat the unassign.
                     race = [m for m in writes if m["requestId"] == mode]
                     assert [m["type"] for m in race] == ["notes.unassign"]
+                    assert unassign_applied[mode] is False
                     owner = {k: requests[0][k] for k in FINAL_OWNER}
                     assert owner == FINAL_OWNER and requests[0]["revisionId"] == "sent"
-                    assert json.loads(marker.read_text())["result"] == "unassigned"
-                    assert [c for c in calls if c[0] == "list"] == [["list"]]
+                    assert requests[0]["unassigned"] is False
+                    final = json.loads(marker.read_text())
+                    if mode == "accept-race":
+                        assert final == {"requestId": mode, "destination": DESTINATION,
+                                         "authority": "agent:read-principal", "result": "unchanged"}
+                        assert [c for c in calls if c[0] == "list"] == [["list"]]
+                    else:
+                        assert final == dict(race_notified, result="unchanged")
                     assert not any(c[0] == "cancel-wake" for c in calls)
                     assert child.returncode is None
+                elif mode in {"absent", "retired", "redirect", "redirect-delivered"}:
+                    # Ordinary pending unassignment is applied:true.
+                    assert unassign_applied[mode] is True
+                    assert json.loads(marker.read_text())["result"] == "unassigned"
             finally:
                 await stop(child)
     print("CLI Notes consumption and fake bridge coverage passed")
