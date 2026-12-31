@@ -59,13 +59,11 @@ independently identified reply to the request and shows it on the note. A retry
 returns the same result. A later edit cannot change what was sent or erase a
 reply. Reading a note or feed entry leaves the request untouched.
 
-When the exact accepting conversation is confirmed retired before any reply,
-return the same request and its original sent revision to the visible
-unassigned queue. Another agent may accept and reply, with at most one current
-responder. Preserve acceptance and durable receipt history and the note's other replies.
-Leave work with an identifiable active accepting conversation untouched. A stale
-retry or retirement signal must not release a different current responder, and
-a concurrent reply must not be erased.
+Acceptance is final. Once an agent accepts a sent note, the request stays with
+that agent even if its accepting conversation ends before a reply. Surf Ace must
+not return an accepted request to the unassigned queue or replace its responder
+because a conversation retires. Preserve the original sent revision, acceptance
+and durable receipt history, and the note's replies.
 
 ## Fleet authority and retention
 
