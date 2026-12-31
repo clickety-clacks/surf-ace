@@ -83,3 +83,9 @@ historical format just to enable editing. Feed retention is unchanged.
 Composer edits retain historical source context without linking a new revision
 to the original legacy journal event. That event's existing immutable store
 association stays with its original saved material.
+
+Editing preserves the original view ID, clean image, context and origin; only
+the edited ink/preview and note text change in the child revision. For a note
+with multiple saved views, Edit saved view edits the selected capture and Send
+pins that selected view once when its durable request is created. Older queued
+requests retain their existing first-view default and original payload.

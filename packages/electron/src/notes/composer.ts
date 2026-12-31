@@ -12,8 +12,9 @@ export type NoteDraft = {
   frame: CompletedAnnotationFrame;
   text: string;
   parent?: LocalNote;
+  viewIndex?: number;
 };
-type Command = { action: string; id?: string; text?: string; strokes?: CompletedAnnotationFrame["strokes"]; preview?: string };
+type Command = { action: string; viewIndex?: number; id?: string; text?: string; strokes?: CompletedAnnotationFrame["strokes"]; preview?: string };
 
 /** Draft writes are installation transactions; the delivery driver never reads drafts. */
 export class NotesComposer {
@@ -130,13 +131,17 @@ export class NotesComposer {
       if (command.action === "sendSaved") {
         await this.transaction(state => {
           const saved = state.notes!.records.find(saved => saved.revision.revisionId === command.id)!;
-          saved.requestId ??= randomUUID();
+          if (!saved.requestId) {
+            saved.requestId = randomUUID();
+            saved.requestViewId = saved.revision.views[command.viewIndex ?? 0]?.viewId ?? null;
+          }
         });
         this.changed(); return this.snapshot();
       }
-      const view = note.revision.views[0];
+      const viewIndex = command.viewIndex ?? 0;
+      const view = note.revision.views[viewIndex];
       if (!view) throw new Error("Original legacy drawing remains available; editing needs its recovered portable view");
-      const draft: NoteDraft = { id: randomUUID(), text: note.revision.text ?? "", parent: structuredClone(note),
+      const draft: NoteDraft = { id: randomUUID(), text: note.revision.text ?? "", parent: structuredClone(note), viewIndex,
         source: { fleetId: note.fleetId, windowRef: String(view.origin.windowRef ?? ""), paneRef: String(view.origin.paneRef ?? ""),
           windowAssignment: view.origin.windowAssignment as AnnotationSource["windowAssignment"],
           paneAssignment: view.origin.paneAssignment as AnnotationSource["paneAssignment"] },
@@ -180,9 +185,14 @@ export class NotesComposer {
         if (draft.parent) {
           saved.revision.noteId = draft.parent.revision.noteId;
           saved.revision.parentRevisionId = draft.parent.revision.revisionId;
-          saved.revision.views.push(...structuredClone(draft.parent.revision.views.slice(1)));
+          const viewIndex = draft.viewIndex ?? 0;
+          const edited = saved.revision.views[0]!;
+          const originalViews = structuredClone(draft.parent.revision.views);
+          originalViews[viewIndex] = { ...originalViews[viewIndex]!, strokes: edited.strokes, markedPreview: edited.markedPreview };
+          saved.revision.views = originalViews;
           saved.assets = { ...draft.parent.assets, ...saved.assets };
         }
+        saved.requestViewId = saved.revision.views[draft.viewIndex ?? 0]?.viewId ?? null;
       }
       if (["done", "send", "cancel"].includes(command.action)) state.noteDrafts = state.noteDrafts!.filter(item => item.id !== draft.id);
     });

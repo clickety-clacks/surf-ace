@@ -519,7 +519,7 @@ export class Fleet {
           link: note => this.linkJournalCapture(connection, note),
           send: note => this.notesWrite(connection, "notes.send", {
             requestId: note.requestId, noteId: note.revision.noteId, revisionId: note.revision.revisionId,
-            viewId: note.revision.views[0]?.viewId ?? null }),
+            viewId: note.requestViewId !== undefined ? note.requestViewId : note.revision.views[0]?.viewId ?? null }),
           get: async note => {
             const reply = await connection.ask("notes.get", { noteId: note.revision.noteId });
             if (reply.type !== "notes.got") throw new Error("Expected Notes history");

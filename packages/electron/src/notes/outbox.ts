@@ -17,6 +17,7 @@ export type LocalNote = {
   revision: NotesRevision;
   assets: Record<string, string>;
   requestId?: string;
+  requestViewId?: string | null;
   saveReceipt?: NotesReceipt;
   sendReceipt?: NotesReceipt;
   history?: Pick<NotesGot, "requests" | "replies">;

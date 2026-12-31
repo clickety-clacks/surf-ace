@@ -175,9 +175,9 @@ function renderControls(state) {
   parts.fontSize.setAttribute("aria-expanded", String(!!state.fontSize));
   parts.actualSize.textContent = String(Math.round(state.scale * 100));
   parts.actualSize.setAttribute("aria-label", `Reset font size, ${Math.round(state.scale * 100)}%`);
-  icon(parts.draw, "draw", "New note");
+  icon(parts.draw, "draw", "New note on this view");
   parts.marker.hidden = !state.hasNotes;
-  parts.draw.title = "New note";
+  parts.draw.title = "New note on this view";
   parts.draw.setAttribute("aria-pressed", String(state.drawing));
   parts.done.hidden = !state.drawing;
   parts.send.hidden = !state.drawing;

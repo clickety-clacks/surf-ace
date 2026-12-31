@@ -93,8 +93,8 @@ for (const action of ["park", "cancel", "done", "send"]) $(action).onclick = asy
   try { finish(); const next = await command(payload(action)); selected = undefined; await display(next, true); $("error").textContent = ""; } catch (error) { report(error); }
 };
 $("capture").onclick = async () => { try { finish(); await command(payload("park")); await display(await command({ action: "currentView", id: active.id }), true); } catch (error) { report(error); } };
-$("edit").onclick = async () => { try { await display(await command({ action: "edit", id: selected.id }), true); selected = undefined; } catch (error) { report(error); } };
-$("send-saved").onclick = async () => { try { await display(await command({ action: "sendSaved", id: selected.id })); } catch (error) { report(error); } };
+$("edit").onclick = async () => { try { await display(await command({ action: "edit", id: selected.id, viewIndex }), true); selected = undefined; } catch (error) { report(error); } };
+$("send-saved").onclick = async () => { try { await display(await command({ action: "sendSaved", id: selected.id, viewIndex })); } catch (error) { report(error); } };
 $("retry").onclick = () => command({ action: "retry" }).then(data => display(data)).catch(report);
 window.notes.changed(data => { if (selected) selected = data.notes.find(note => note.id === selected.id) || selected; void display(data).catch(report); });
 command({ action: "read" }).then(data => display(data)).catch(report);
