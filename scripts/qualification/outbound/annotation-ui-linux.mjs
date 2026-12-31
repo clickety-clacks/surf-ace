@@ -196,12 +196,9 @@ async function clickDrawButton(chrome, xdo, window, selection, caption, profile,
           return [rect.x + rect.width / 2, rect.y + rect.height / 2, innerWidth, innerHeight];
         })()`);
         if (!pane || !control) return null;
-        const [x, y, width, height, scale] = pane;
-        const [buttonX, buttonY, overlayWidth, overlayHeight] = control;
-        // The overlay is centered at the pane bottom with an 8px inset.
-        return [Math.round((Math.round(x + (width - overlayWidth) / 2) + buttonX) * scale),
-                Math.round((y + height - 8 - overlayHeight + buttonY) * scale)];
+        return { pane, control };
       });
+      point = await locateOverlayButton(overlay, xdo, window, point, caption, failure);
       await pressOverlayButton(overlay, xdo, window, point, caption, failure);
     } finally {
       overlay.close();
@@ -215,8 +212,72 @@ async function clickDrawButton(chrome, xdo, window, selection, caption, profile,
 const overlayButton = caption => `[...document.querySelectorAll("button")].find(item => item.offsetParent && !item.disabled &&
   (${JSON.stringify(caption)} === "Draw" ? item.getAttribute("aria-label") === "Draw on pane" : item.textContent === "Done"))`;
 
-async function pressOverlayButton(overlay, xdo, window, point, caption, failure) {
-  const label = `${caption} control`;
+// The desktop places the controls at the pane bottom with an 8px inset,
+// centered, but moves them left (never right, never below the pane's left
+// inset) when they would reach the pane's identity mark. The mark's width is
+// not observable here, so the offset is measured: the left end of the
+// centered placement lies inside the controls for every allowed shift, the
+// host pointer is moved there, and the overlay's own pointer coordinates give
+// its actual origin. The button is then aimed at from that origin.
+async function locateOverlayButton(overlay, xdo, window, { pane, control }, caption, failure) {
+  const [x, y, width, height, scale] = pane;
+  const [buttonX, buttonY, overlayWidth, overlayHeight] = control;
+  const inset = 8;
+  const centered = Math.round(x + (width - overlayWidth) / 2);
+  const top = y + height - inset - overlayHeight;
+  // The probe is inside for every allowed shift only while the controls are
+  // wider than the shift range (centered origin down to the pane inset).
+  const range = centered - (x + inset);
+  const probe = [Math.round((centered + 4) * scale), Math.round((top + overlayHeight / 2) * scale)];
+  const approach = [probe[0] + Math.round(3 * scale), probe[1] + Math.round(2 * scale)];
+  const geometry = { pane, control, centered, top, range, approach, probe };
+  if (!(overlayWidth > range + 8 && overlayWidth > 8)) {
+    await failure(`${caption}-locate`, { ...geometry, reason: "controls narrower than their possible shift" });
+    throw new Error(`The ${caption} controls (${overlayWidth}px) are too narrow to locate inside a ${range}px shift range`);
+  }
+  const pointerEvents = async () => (await evaluate(overlay, "window.qualificationInput"))
+    .filter(event => event.type === "pointerover" || event.type === "pointermove");
+  // Each host move is made alone on a freshly cleared log, so its events can
+  // only come from that move; the second must differ from the first by the
+  // exact host displacement (host pixels / device scale), which ties both to
+  // the requested host positions before the origin is derived.
+  const moveTo = async (position, name) => {
+    await recordOverlayInput(overlay, caption);
+    await exec(xdo, ["mousemove", "--window", window, ...position.map(String)]);
+    return observeWhen(`the host pointer at the ${caption} ${name}`, async () => (await pointerEvents()).at(-1), 5_000);
+  };
+  let arrived, approached;
+  try {
+    approached = await moveTo(approach, "approach");
+    const expected = [(probe[0] - approach[0]) / scale, (probe[1] - approach[1]) / scale];
+    await recordOverlayInput(overlay, caption);
+    await exec(xdo, ["mousemove", "--window", window, ...probe.map(String)]);
+    arrived = await observeWhen(`the host pointer at the ${caption} probe`, async () =>
+      (await pointerEvents()).find(event => Math.abs(event.x - approached.x - expected[0]) <= 1 &&
+        Math.abs(event.y - approached.y - expected[1]) <= 1), 5_000);
+  } catch (error) {
+    await failure(`${caption}-locate`, { ...geometry, approached,
+      input: await bounded(() => evaluate(overlay, "window.qualificationInput")), geometry: await bounded(() => overlayGeometry(overlay, caption)) });
+    throw error;
+  }
+  const origin = [probe[0] / scale - arrived.x, probe[1] / scale - arrived.y];
+  const point = [Math.round((origin[0] + buttonX) * scale), Math.round((origin[1] + buttonY) * scale)];
+  const measured = { ...geometry, approached, arrived, origin, shift: centered - origin[0], point };
+  // Kept on success too: the measured placement of each control pressed.
+  if (failure.evidence) await bounded(() => writeFile(join(failure.evidence, `overlay-${caption}-geometry.json`),
+    JSON.stringify(measured, null, 2) + "\n"));
+  return Object.assign(point, { measured });
+}
+
+const overlayGeometry = (overlay, caption) => evaluate(overlay, `(() => {
+  const button = ${overlayButton(caption)};
+  const rect = button?.getBoundingClientRect();
+  return { innerWidth, innerHeight, devicePixelRatio, button: rect && [rect.x, rect.y, rect.width, rect.height],
+    buttons: [...document.querySelectorAll("button")].filter(item => item.offsetParent)
+      .map(item => item.getAttribute("aria-label") ?? item.textContent) };
+})()`);
+
+async function recordOverlayInput(overlay, caption) {
   // The listeners stay on the overlay page across presses, so the intended
   // button is replaced on every press rather than captured once.
   await evaluate(overlay, `(() => {
@@ -235,14 +296,13 @@ async function pressOverlayButton(overlay, xdo, window, point, caption, failure)
     }
     return true;
   })()`);
+}
+
+async function pressOverlayButton(overlay, xdo, window, point, caption, failure) {
+  const label = `${caption} control`;
+  await recordOverlayInput(overlay, caption);
   const input = () => evaluate(overlay, "window.qualificationInput");
-  const geometry = () => evaluate(overlay, `(() => {
-    const button = ${overlayButton(caption)};
-    const rect = button?.getBoundingClientRect();
-    return { innerWidth, innerHeight, devicePixelRatio, button: rect && [rect.x, rect.y, rect.width, rect.height],
-      buttons: [...document.querySelectorAll("button")].filter(item => item.offsetParent)
-        .map(item => item.getAttribute("aria-label") ?? item.textContent) };
-  })()`);
+  const geometry = () => overlayGeometry(overlay, caption);
   // Move first and require the host pointer to reach the intended button, so
   // a wrong target is reported with its measured geometry instead of clicking
   // blind. A pointer already resting there produces no motion event, so the
@@ -253,7 +313,7 @@ async function pressOverlayButton(overlay, xdo, window, point, caption, failure)
       await evaluate(overlay, `!!(${overlayButton(caption)})?.matches(":hover")`) ||
       (await input()).some(event => event.onTarget && (event.type === "pointerover" || event.type === "pointermove")), 5_000);
   } catch (error) {
-    await failure(`${caption}-pointer`, { point, input: await bounded(input), geometry: await bounded(geometry) });
+    await failure(`${caption}-pointer`, { point, measured: point.measured, input: await bounded(input), geometry: await bounded(geometry) });
     throw error;
   }
   await exec(xdo, ["click", "1"]);
@@ -261,7 +321,7 @@ async function pressOverlayButton(overlay, xdo, window, point, caption, failure)
     await observeWhen(`the ${label} to receive the host click`, async () => (await input())
       .some(event => event.onTarget && event.type === "click"), 5_000);
   } catch (error) {
-    await failure(`${caption}-click`, { point, input: await bounded(input), geometry: await bounded(geometry) });
+    await failure(`${caption}-click`, { point, measured: point.measured, input: await bounded(input), geometry: await bounded(geometry) });
     throw error;
   }
 }
@@ -376,6 +436,7 @@ async function main(phase, contextPath) {
     await bounded(() => screenshot(chrome, `${base}.png`));
     await bounded(() => copyFile(join(selection.profile, "outbound", "installation.json"), `${base}-installation.json`));
   };
+  failure.evidence = evidence;
   try {
     const savedBefore = selection.pane.drawings?.[target.entryId]?.eventId;
     if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, selection, phase, evidence, selection.profile, failure);
