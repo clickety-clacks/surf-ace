@@ -1632,17 +1632,18 @@ print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
     ...change,
   });
   const cliReadme = `${TIGHTBEAM_PLATFORM_ASSETS.linux.find((name) => name.startsWith("surf-ace-cli-"))}!/surf-ace-cli/README.md`;
+  const byQuote = (rows) => rows.map((row) => JSON.stringify(row)).sort();
   const pinned = runA(github());
-  assert.deepEqual(pinned.findings.map(({ file, quote, reason }) => [file, quote, reason]), [
+  assert.deepEqual(byQuote(pinned.findings.map(({ file, quote, reason }) => [file, quote, reason])), byQuote([
     [cliReadme, "tightbeam wake --session KEY --frobnicate", "Integration flag absent from pinned public command help: --frobnicate"],
     [cliReadme, "tightbeam sudo", "Integration command absent from pinned public release help"],
-  ]);
+  ]));
   const resolved = pinned.runtime_references.filter(({ reason }) => reason.includes("pinned public integration release"));
-  assert.deepEqual(resolved.map(({ quote, command }) => [quote, command]), [
+  assert.deepEqual(byQuote(resolved.map(({ quote, command }) => [quote, command])), byQuote([
     ["tightbeam wake --session KEY --prompt TEXT --class fyi", "wake"],
     ["tightbeam identity current", "identity current"],
     ["wake --after 30m", "wake"],
-  ]);
+  ]), "the same references resolve, in any scan order");
   for (const reference of resolved) {
     assert.equal(reference.release_tag, committed.release_tag);
     assert.equal(reference.commit, committed.commit);
