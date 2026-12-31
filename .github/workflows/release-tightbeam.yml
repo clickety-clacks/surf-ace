@@ -39,6 +39,10 @@ on:
       upgrade_first_artifact_id:
         description: Immutable complete artifact ID for the retained first redesign candidate
         type: string
+      upgrade_scenario_from_tooling:
+        description: Run the Linux packaged upgrade scenario from this verified tooling commit instead of the product commit.
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -1807,6 +1811,7 @@ jobs:
       second_run: ${{ github.run_id }}
       second_artifact_id: ${{ needs.assemble.outputs.candidate_artifact_id }}
       ui_driver: scripts/qualification/outbound/annotation-ui-linux.mjs
+      scenario_commit: ${{ inputs.upgrade_scenario_from_tooling && github.sha || '' }}
 
   upgrade-macos:
     if: >-

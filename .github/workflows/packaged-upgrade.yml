@@ -33,7 +33,10 @@ on:
         required: true
         type: string
       ui_driver:
-        description: Optional annotation UI driver path in the second product checkout
+        description: Optional annotation UI driver path in the scenario checkout
+        type: string
+      scenario_commit:
+        description: Optional full commit for the scenario checkout; empty uses second_commit
         type: string
   workflow_call:
     inputs:
@@ -59,6 +62,8 @@ on:
         required: true
         type: string
       ui_driver:
+        type: string
+      scenario_commit:
         type: string
     outputs:
       evidence_artifact_id:
@@ -86,19 +91,24 @@ jobs:
           SECOND_COMMIT: ${{ inputs.second_commit }}
           SECOND_RUN: ${{ inputs.second_run }}
           SECOND_ARTIFACT_ID: ${{ inputs.second_artifact_id }}
+          SCENARIO_COMMIT: ${{ inputs.scenario_commit }}
         shell: bash
         run: |
           [[ "$FIRST_COMMIT" =~ ^[a-f0-9]{40}$ && "$SECOND_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          [[ -z "$SCENARIO_COMMIT" || "$SCENARIO_COMMIT" =~ ^[a-f0-9]{40}$ ]]
           [[ "$FIRST_RUN" =~ ^[0-9]+$ && "$FIRST_ARTIFACT_ID" =~ ^[0-9]+$ ]]
           [[ "$SECOND_RUN" =~ ^[0-9]+$ && "$SECOND_ARTIFACT_ID" =~ ^[0-9]+$ ]]
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check out the second candidate's exact scenario
+      # The scenario is the second candidate's own unless the caller pins a
+      # separately reviewed tooling commit; the candidates are verified by
+      # their manifests and commits either way.
+      - name: Check out the exact scenario
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ inputs.second_commit }}
+          ref: ${{ inputs.scenario_commit || inputs.second_commit }}
           path: scenario-source
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -147,13 +157,15 @@ jobs:
           SECOND_RUN: ${{ inputs.second_run }}
           SECOND_ARTIFACT_ID: ${{ inputs.second_artifact_id }}
           UI_DRIVER: ${{ inputs.ui_driver }}
+          SCENARIO_COMMIT: ${{ inputs.scenario_commit || inputs.second_commit }}
+          SCENARIO_SOURCE: ${{ inputs.scenario_commit && 'pinned' || 'second' }}
         shell: bash
         run: |
           set -euo pipefail
           first=(candidates/first/surf-ace-*-manifest.json)
           second=(candidates/second/surf-ace-*-manifest.json)
           [[ "${#first[@]}" = 1 && "${#second[@]}" = 1 ]]
-          test "$(git -C scenario-source rev-parse HEAD)" = "$SECOND_COMMIT"
+          test "$(git -C scenario-source rev-parse HEAD)" = "$SCENARIO_COMMIT"
           if [[ -n "$UI_DRIVER" ]]; then
             export SURF_ACE_QUALIFICATION_UI="$PWD/scenario-source/$UI_DRIVER"
             test -x "$SURF_ACE_QUALIFICATION_UI"
@@ -181,6 +193,7 @@ jobs:
             attempt: env.GITHUB_RUN_ATTEMPT,
             first: { run: env.FIRST_RUN, artifactId: env.FIRST_ARTIFACT_ID, ...first },
             second: { run: env.SECOND_RUN, artifactId: env.SECOND_ARTIFACT_ID, ...second },
+            scenario: { commit: env.SCENARIO_COMMIT, source: env.SCENARIO_SOURCE },
             result,
           }, null, 2) + "\n");
           NODE

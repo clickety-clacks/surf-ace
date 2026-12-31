@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -11,8 +11,8 @@ const exec = promisify(execFile);
 const readJson = async path => JSON.parse(await readFile(path, "utf8"));
 const phases = new Set(["seed-first", "save-first-offline", "observe-upgrade-offline"]);
 
-async function observeWhen(description, read) {
-  const deadline = AbortSignal.timeout(30_000);
+async function observeWhen(description, read, timeout = 30_000) {
+  const deadline = AbortSignal.timeout(timeout);
   while (!deadline.aborted) {
     const value = await read(deadline);
     if (value) return value;
@@ -148,7 +148,7 @@ function drawingControl({ windowViewId, paneViewId }) {
   })()`;
 }
 
-async function clickDrawButton(chrome, xdo, window, selection, caption, profile) {
+async function clickDrawButton(chrome, xdo, window, selection, caption, profile, failure) {
   let point;
   if (chrome.legacy) {
     point = await observeWhen(`the ${caption} drawing control`, () => evaluate(chrome, `(() => {
@@ -180,11 +180,65 @@ async function clickDrawButton(chrome, xdo, window, selection, caption, profile)
         return [Math.round((Math.round(x + (width - overlayWidth) / 2) + buttonX) * scale),
                 Math.round((y + height - 8 - overlayHeight + buttonY) * scale)];
       });
+      await pressOverlayButton(overlay, xdo, window, point, caption, failure);
     } finally {
       overlay.close();
     }
+    return;
   }
   await exec(xdo, ["mousemove", "--window", window, ...point.map(String), "click", "1"]);
+}
+
+// Test-side observation of the overlay page's own input events; product code is unchanged.
+const overlayButton = caption => `[...document.querySelectorAll("button")].find(item => item.offsetParent && !item.disabled &&
+  (${JSON.stringify(caption)} === "Draw" ? item.getAttribute("aria-label") === "Draw on pane" : item.textContent === "Done"))`;
+
+async function pressOverlayButton(overlay, xdo, window, point, caption, failure) {
+  const label = `${caption} control`;
+  await evaluate(overlay, `(() => {
+    window.qualificationInput = [];
+    if (window.qualificationListening) return true;
+    window.qualificationListening = true;
+    for (const type of ["pointerover", "pointermove", "pointerdown", "pointerup", "click"]) {
+      addEventListener(type, event => {
+        if (type === "pointermove" && window.qualificationInput.at(-1)?.type === "pointermove") window.qualificationInput.pop();
+        const button = event.target.closest?.("button");
+        window.qualificationInput.push({ type, x: event.clientX, y: event.clientY,
+          button: button ? button.getAttribute("aria-label") ?? button.textContent : null,
+          onTarget: !!button && button === ${overlayButton(caption)} });
+      }, { capture: true });
+    }
+    return true;
+  })()`);
+  const input = () => evaluate(overlay, "window.qualificationInput");
+  const geometry = () => evaluate(overlay, `(() => {
+    const button = ${overlayButton(caption)};
+    const rect = button?.getBoundingClientRect();
+    return { innerWidth, innerHeight, devicePixelRatio, button: rect && [rect.x, rect.y, rect.width, rect.height],
+      buttons: [...document.querySelectorAll("button")].filter(item => item.offsetParent)
+        .map(item => item.getAttribute("aria-label") ?? item.textContent) };
+  })()`);
+  // Move first and require the host pointer to reach the intended button, so
+  // a wrong target is reported with its measured geometry instead of clicking
+  // blind. A pointer already resting there produces no motion event, so the
+  // button's hover state also counts.
+  await exec(xdo, ["mousemove", "--window", window, ...point.map(String)]);
+  try {
+    await observeWhen(`the host pointer over the ${label}`, async () =>
+      await evaluate(overlay, `!!(${overlayButton(caption)})?.matches(":hover")`) ||
+      (await input()).some(event => event.onTarget && (event.type === "pointerover" || event.type === "pointermove")), 5_000);
+  } catch (error) {
+    await failure(`${caption}-pointer`, { point, input: await input().catch(String), geometry: await geometry().catch(String) });
+    throw error;
+  }
+  await exec(xdo, ["click", "1"]);
+  try {
+    await observeWhen(`the ${label} to receive the host click`, async () => (await input())
+      .some(event => event.onTarget && event.type === "click"), 5_000);
+  } catch (error) {
+    await failure(`${caption}-click`, { point, input: await input().catch(String), geometry: await geometry().catch(String) });
+    throw error;
+  }
 }
 
 async function screenshot(chrome, path) {
@@ -192,8 +246,16 @@ async function screenshot(chrome, path) {
   await writeFile(path, Buffer.from(data, "base64"));
 }
 
-async function draw(chrome, xdo, window, selection, phase, evidence, profile) {
-  await clickDrawButton(chrome, xdo, window, selection, "Draw", profile);
+// The chrome's own drawing record for the pane: completed strokes and the
+// stroke still in progress (completed only on pointerup or pointercancel).
+const drawingState = ({ paneViewId }) => `(() => {
+  const drawing = drawings.get(${JSON.stringify(paneViewId)});
+  return drawing ? { strokes: drawing.strokes.map(stroke => stroke.points.length),
+    inProgress: drawing.stroke ? drawing.stroke.points.length : 0 } : { closed: true };
+})()`;
+
+async function draw(chrome, xdo, window, selection, phase, evidence, profile, failure) {
+  await clickDrawButton(chrome, xdo, window, selection, "Draw", profile, failure);
   const offset = phase === "seed-first" ? 0 : 1;
   const points = await observeWhen("the actual drawing canvas", () => evaluate(chrome, `(() => {
     const canvas = document.querySelector(".drawing");
@@ -204,11 +266,48 @@ async function draw(chrome, xdo, window, selection, phase, evidence, profile) {
       Math.round((rect.y + rect.height * (y + ${offset} * 0.18)) * devicePixelRatio)
     ]);
   })()`));
-  await exec(xdo, ["mousemove", "--window", window, ...points[0].map(String), "mousedown", "1",
-    "mousemove", "--window", window, ...points[1].map(String),
-    "mousemove", "--window", window, ...points[2].map(String), "mouseup", "1"]);
+  if (chrome.legacy) {
+    await exec(xdo, ["mousemove", "--window", window, ...points[0].map(String), "mousedown", "1",
+      "mousemove", "--window", window, ...points[1].map(String),
+      "mousemove", "--window", window, ...points[2].map(String), "mouseup", "1"]);
+  } else {
+    // The same host gesture, paced by what the pane's drawing has received:
+    // Done sends only completed strokes, so the stroke must be completed first.
+    const state = () => evaluate(chrome, drawingState(selection));
+    const before = await observeWhen("the open drawing for the intended pane", async () => {
+      const value = await state();
+      return !value.closed && value;
+    }, 10_000);
+    const step = async (name, args, reached) => {
+      await exec(xdo, args);
+      try {
+        return await observeWhen(`the drawing to receive ${name}`, async () => {
+          const value = await state();
+          return reached(value) && value;
+        }, 10_000);
+      } catch (error) {
+        await failure(`gesture-${name}`, { points, before, drawing: await state().catch(String) });
+        throw error;
+      }
+    };
+    await step("pointerdown", ["mousemove", "--window", window, ...points[0].map(String), "mousedown", "1"],
+      value => value.inProgress >= 1);
+    await step("pointer moves", ["mousemove", "--window", window, ...points[1].map(String),
+      "mousemove", "--window", window, ...points[2].map(String)], value => value.inProgress >= 2);
+    await step("pointerup", ["mouseup", "1"], value => !value.inProgress &&
+      value.strokes.length === before.strokes.length + 1 && value.strokes.at(-1) >= 2);
+  }
   await screenshot(chrome, join(evidence, "drawing-gesture.png"));
-  await clickDrawButton(chrome, xdo, window, selection, "Done", profile);
+  await clickDrawButton(chrome, xdo, window, selection, "Done", profile, failure);
+  if (!chrome.legacy) {
+    try {
+      await observeWhen("Done to close the drawing in the intended pane",
+        async () => (await evaluate(chrome, drawingState(selection))).closed, 10_000);
+    } catch (error) {
+      await failure("done-closure", { drawing: await evaluate(chrome, drawingState(selection)).catch(String) });
+      throw error;
+    }
+  }
 }
 
 async function main(phase, contextPath) {
@@ -243,9 +342,17 @@ async function main(phase, contextPath) {
   await exec(xdo, ["windowraise", window, "windowfocus", "--sync", window]);
 
   const chrome = await connectChrome(selection.profile, selection);
+  // Bounded fixture evidence for a failed step: what the driver observed, a
+  // chrome screenshot and the profile's installation file at that moment.
+  const failure = async (name, details) => {
+    const base = join(evidence, `input-failure-${name}`);
+    await writeFile(`${base}.json`, JSON.stringify({ phase, step: name, ...details }, null, 2) + "\n").catch(() => {});
+    await Promise.race([screenshot(chrome, `${base}.png`), delay(5_000)]).catch(() => {});
+    await copyFile(join(selection.profile, "outbound", "installation.json"), `${base}-installation.json`).catch(() => {});
+  };
   try {
     const savedBefore = selection.pane.drawings?.[target.entryId]?.eventId;
-    if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, selection, phase, evidence, selection.profile);
+    if (phase !== "observe-upgrade-offline") await draw(chrome, xdo, window, selection, phase, evidence, selection.profile, failure);
     const saved = await observeWhen("Done to commit the drawing in the original pane", async () => {
       const state = await installation(selection.profile);
       const located = state && findSource(state, target);
@@ -255,6 +362,10 @@ async function main(phase, contextPath) {
         window.pending.some(item => item.kind === "frame_commit" && item.paneRef === selection.pane.ref &&
           item.sourceEventId === drawing.eventId));
       return { frame: drawing.frame, pending };
+    }).catch(async error => {
+      await failure("commit", { savedBefore,
+        drawing: chrome.legacy ? "legacy" : await evaluate(chrome, drawingState(selection)).catch(String) });
+      throw error;
     });
     assert.ok(saved.frame.strokes.some(stroke => stroke.points.length >= 2), "Committed drawing has no pointer stroke");
     if (phase !== "seed-first") assert.ok(saved.pending, "The offline frame is missing its pending delivery intent");
