@@ -164,6 +164,10 @@ export class NotesComposer {
         if (!draft.frame.image && command.preview) draft.frame.image = command.preview;
         const saved = saveNote(state.notes ??= emptyNotes(), draft.frame, draft.source, draft.origin,
           command.action === "send", draft.text);
+        // Composer revisions are independent of the legacy journal. Historical
+        // source context is preserved, but its event must never be rebound to an edit.
+        saved.savePrepared = true;
+        saved.journalLinked = true;
         if (draft.parent) {
           saved.revision.noteId = draft.parent.revision.noteId;
           saved.revision.parentRevisionId = draft.parent.revision.revisionId;

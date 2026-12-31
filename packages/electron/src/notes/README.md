@@ -79,3 +79,7 @@ when the service has not yet recovered a portable revision. A legacy record
 without a portable view remains readable and retryable while its existing
 migration recovers the exact store revision; it is never rendered into a new
 historical format just to enable editing. Feed retention is unchanged.
+
+Composer edits retain historical source context without linking a new revision
+to the original legacy journal event. That event's existing immutable store
+association stays with its original saved material.
