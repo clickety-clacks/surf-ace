@@ -1236,7 +1236,7 @@ async function customerCandidate(t, { cliGuide, appGuide }) {
 
 function customerScript(name, args, env = {}) {
   const result = spawnSync("python3", [path.join(customerBoundary, name), ...args], {
-    encoding: "utf8", env: { ...process.env, ...env },
+    encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...env },
   });
   assert.equal(result.error, undefined);
   return result;
@@ -1276,7 +1276,7 @@ async function prepareHandoff(workspace, runId, change = () => {}) {
     TOOLING_TAG: TIGHTBEAM_TOOLING_TAG, HAS_LINUX: "true", HAS_MACOS: "true", IOS_TEST_STATE: "passed",
   });
   const written = spawnSync("python3", ["-c", writer], { cwd: room, encoding: "utf8", env: {
-    ...process.env, ...values, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: tooling,
+    ...process.env, PYTHONDONTWRITEBYTECODE: "1", ...values, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: tooling,
     GITHUB_REPOSITORY: "clickety-clacks/surf-ace" } });
   assert.equal(written.status, 0, written.stderr);
   const artifact = (name) => ({ expired: false, name, workflow_run: { id: Number(runId), head_sha: tooling } });
@@ -1302,7 +1302,7 @@ def get(route):
 print(json.dumps(verify(json.load(open("qualification.json")), "${runId}", "901", sys.argv[2],
     "clickety-clacks/surf-ace", sys.argv[3], sys.argv[4], sys.argv[5], get)))
 `, customerBoundary, TIGHTBEAM.candidateCommit, tooling, TIGHTBEAM.sourceTag, TIGHTBEAM_TOOLING_TAG],
-  { cwd: room, encoding: "utf8" });
+  { cwd: room, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
   return { status: result.status, stderr: result.stderr, exported: result.status === 0 ? JSON.parse(result.stdout) : null };
 }
 
