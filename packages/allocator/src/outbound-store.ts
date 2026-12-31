@@ -148,6 +148,7 @@ type Writer =
 export class FleetStore {
   private readonly witness: Witness;
   private readonly ended = new AbortController();
+  private readonly notesListeners = new Set<() => void>();
   private writer: Writer = { state: 'starting' };
   private head?: StoreHead;
   private queue: Promise<unknown> = Promise.resolve();
@@ -158,6 +159,16 @@ export class FleetStore {
 
   constructor(private readonly options: StoreOptions) {
     this.witness = new Witness(options.witnessURL, error => this.lose(error));
+  }
+
+  onNotesChanged(listener: () => void): () => void {
+    this.notesListeners.add(listener);
+    return () => { this.notesListeners.delete(listener); };
+  }
+
+  /** Publish only after the witnessed Notes/journal write has returned. */
+  notifyNotesChanged(): void {
+    for (const listener of this.notesListeners) listener();
   }
 
   get ownsFleet(): boolean {
@@ -196,6 +207,7 @@ export class FleetStore {
   async close(): Promise<void> {
     const writer = this.writer;
     this.writer = { state: 'stopping' };
+    this.notesListeners.clear();
     this.ended.abort();
     const primary = writer.state === 'owning' ? writer.primary : undefined;
     await Promise.all([primary?.end(), this.witness.close(), this.recovery]);

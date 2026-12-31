@@ -88,6 +88,57 @@
     },
     {
       "$ref": "#/$defs/AnnotationRetired"
+    },
+    {
+      "$ref": "#/$defs/NotesSave"
+    },
+    {
+      "$ref": "#/$defs/NotesSend"
+    },
+    {
+      "$ref": "#/$defs/NotesAccept"
+    },
+    {
+      "$ref": "#/$defs/NotesReplyWrite"
+    },
+    {
+      "$ref": "#/$defs/NotesClose"
+    },
+    {
+      "$ref": "#/$defs/NotesUnassign"
+    },
+    {
+      "$ref": "#/$defs/NotesList"
+    },
+    {
+      "$ref": "#/$defs/NotesListed"
+    },
+    {
+      "$ref": "#/$defs/NotesGet"
+    },
+    {
+      "$ref": "#/$defs/NotesGot"
+    },
+    {
+      "$ref": "#/$defs/NotesAssetGet"
+    },
+    {
+      "$ref": "#/$defs/NotesAssetResult"
+    },
+    {
+      "$ref": "#/$defs/NotesCommitted"
+    },
+    {
+      "$ref": "#/$defs/NotesWait"
+    },
+    {
+      "$ref": "#/$defs/NotesAvailable"
+    },
+    {
+      "$ref": "#/$defs/NotesChanges"
+    },
+    {
+      "$ref": "#/$defs/NotesChanged"
     }
   ],
   "$defs": {
@@ -181,6 +232,14 @@
         },
         "binaryParts": {
           "const": true
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "store-v1"
+            ]
+          }
         }
       },
       "required": [
@@ -4155,6 +4214,9 @@
         },
         "record": {
           "$ref": "#/$defs/ProducerRecord"
+        },
+        "notesRevision": {
+          "$ref": "#/$defs/NotesRevisionLink"
         }
       },
       "required": [
@@ -4190,6 +4252,14 @@
         },
         "committedAt": {
           "type": "string"
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -5230,6 +5300,1294 @@
       },
       "required": [
         "ref"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAsset": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "byteLength": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "sha256",
+        "byteLength",
+        "mediaType"
+      ],
+      "additionalProperties": false
+    },
+    "NotesView": {
+      "type": "object",
+      "properties": {
+        "viewId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "formatVersion": {
+          "const": 1
+        },
+        "coordinateSpace": {
+          "const": "viewport-points"
+        },
+        "viewport": {
+          "$ref": "#/$defs/Viewport"
+        },
+        "presentationRevision": {
+          "type": "integer"
+        },
+        "cleanImage": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "markedPreview": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "strokes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JournalStroke"
+          }
+        },
+        "origin": {
+          "type": "object"
+        },
+        "context": {
+          "type": "object"
+        },
+        "conversationRef": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "viewId",
+        "formatVersion",
+        "coordinateSpace",
+        "viewport",
+        "presentationRevision",
+        "cleanImage",
+        "markedPreview",
+        "strokes",
+        "origin",
+        "context"
+      ],
+      "additionalProperties": false
+    },
+    "NotesRevision": {
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parentRevisionId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "savedAt": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesView"
+          }
+        },
+        "legacy": {
+          "$ref": "#/$defs/NotesLegacy"
+        }
+      },
+      "required": [
+        "noteId",
+        "revisionId",
+        "parentRevisionId",
+        "savedAt",
+        "views"
+      ],
+      "additionalProperties": false
+    },
+    "NotesSummary": {
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "latestRevisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "integer"
+        },
+        "closedAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "canonicalNoteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summaryMemberId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "noteId",
+        "latestRevisionId",
+        "state",
+        "createdAt",
+        "updatedAt",
+        "closedAt"
+      ],
+      "additionalProperties": false
+    },
+    "NotesRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "conversationRef": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unassigned": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "accepted",
+            "answered"
+          ]
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "responderId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptedAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptingConversationRef": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "noteId",
+        "revisionId",
+        "viewId",
+        "conversationRef",
+        "unassigned",
+        "status",
+        "createdAt",
+        "responderId",
+        "acceptedAt"
+      ],
+      "additionalProperties": false
+    },
+    "NotesReply": {
+      "type": "object",
+      "properties": {
+        "replyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "replyId",
+        "requestId",
+        "noteId",
+        "revisionId",
+        "responderId",
+        "text",
+        "createdAt"
+      ],
+      "additionalProperties": false
+    },
+    "NotesFilter": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "accepted",
+            "answered",
+            "outstanding"
+          ]
+        },
+        "unassigned": {
+          "type": "boolean"
+        },
+        "conversationRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "legacyFrameId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "NotesReceipt": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "entityId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "committedAt": {
+          "type": "integer"
+        },
+        "sequence": {
+          "type": "string"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "applied": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "operation",
+        "entityId",
+        "committedAt",
+        "sequence",
+        "duplicate"
+      ],
+      "additionalProperties": false
+    },
+    "NotesSave": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.save"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "$ref": "#/$defs/NotesRevision"
+        },
+        "uploads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Blob"
+          }
+        },
+        "journalSource": {
+          "$ref": "#/$defs/NotesJournalSource"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "NotesSend": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.send"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "requestId",
+        "noteId",
+        "revisionId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAccept": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.accept"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptingConversationRef": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "requestId",
+        "responderId"
+      ],
+      "additionalProperties": false,
+      "dependentRequired": {
+        "acceptingConversationRef": [
+          "acceptanceId"
+        ]
+      }
+    },
+    "NotesReplyWrite": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.reply"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "replyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string"
+        },
+        "acceptanceId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "replyId",
+        "requestId",
+        "responderId",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "NotesClose": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.close"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "operationId",
+        "noteId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesUnassign": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.unassign"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesList": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.list"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "filter": {
+          "$ref": "#/$defs/NotesFilter"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "NotesListed": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.listed"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesSummary"
+          }
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesRequest"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "notes",
+        "requests"
+      ],
+      "additionalProperties": false
+    },
+    "NotesGet": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.get"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "noteId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesGot": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.got"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "$ref": "#/$defs/NotesSummary"
+        },
+        "revisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesRevision"
+          }
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesRequest"
+          }
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesReply"
+          }
+        },
+        "acceptances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesAcceptance"
+          }
+        },
+        "journalRecords": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesJournalMaterial"
+          }
+        },
+        "family": {
+          "$ref": "#/$defs/NotesSummary"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesSummary"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "note",
+        "revisions",
+        "requests",
+        "replies"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAssetGet": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.asset.get"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset": {
+          "$ref": "#/$defs/NotesAsset"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "asset"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAssetResult": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.asset"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "asset": {
+          "$ref": "#/$defs/Blob"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "asset"
+      ],
+      "additionalProperties": false
+    },
+    "NotesCommitted": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.committed"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "receipt": {
+          "$ref": "#/$defs/NotesReceipt"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "receipt"
+      ],
+      "additionalProperties": false
+    },
+    "NotesWait": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.wait"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "filter": {
+          "$ref": "#/$defs/NotesFilter"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAvailable": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.available"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesRequest"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "requests"
+      ],
+      "additionalProperties": false
+    },
+    "NotesChanges": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.changes"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "after": {
+          "type": "string"
+        },
+        "wait": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "NotesChanged": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "notes.changed"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesSummary"
+          }
+        }
+      },
+      "required": [
+        "v",
+        "type",
+        "id",
+        "sequence",
+        "reset",
+        "notes"
+      ],
+      "additionalProperties": false
+    },
+    "NotesLegacy": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "type": "object"
+        },
+        "installationId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committedAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanImage": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "conversationRef": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "record",
+        "windowId",
+        "paneId",
+        "cleanImage"
+      ],
+      "additionalProperties": false
+    },
+    "NotesAcceptance": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptanceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "responderId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptingConversationRef": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acceptedAt": {
+          "type": "integer"
+        },
+        "retiredAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "requestId",
+        "noteId",
+        "revisionId",
+        "acceptanceId",
+        "responderId",
+        "acceptingConversationRef",
+        "acceptedAt",
+        "retiredAt"
+      ],
+      "additionalProperties": false
+    },
+    "NotesJournalSource": {
+      "type": "object",
+      "properties": {
+        "installationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceEpoch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceEventId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "installationId",
+        "sourceEpoch",
+        "sourceEventId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesRevisionLink": {
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "noteId",
+        "revisionId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesJournalMaterial": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "type": "object"
+        },
+        "installationId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committedAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanImage": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "conversationRef": {
+          "type": "string"
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "record",
+        "windowId",
+        "paneId",
+        "cleanImage",
+        "noteId",
+        "revisionId",
+        "viewId"
       ],
       "additionalProperties": false
     }

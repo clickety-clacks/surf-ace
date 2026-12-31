@@ -65,6 +65,7 @@ export function peerCapabilities(value: unknown): Capabilities {
     contentKinds: array(fields.contentKinds).map(text) as Capabilities['contentKinds'],
     annotations: array(fields.annotations).map(text) as Capabilities['annotations'],
     binaryParts: fields.binaryParts,
+    ...(fields.notes === undefined ? {} : { notes: array(fields.notes).map(text) as Capabilities['notes'] }),
   };
 }
 

@@ -13,6 +13,7 @@ export type Capabilities = {
   contentKinds: Array<ContentKind>;
   annotations: Array<"append" | "consume">;
   binaryParts: true;
+  notes?: Array<"store-v1">;
 };
 
 export type SavedAssignment = {
@@ -898,6 +899,7 @@ export type AnnotationAppend = {
   type: "annotation.append";
   id: string;
   record: ProducerRecord;
+  notesRevision?: NotesRevisionLink;
 };
 
 export type AnnotationAppended = {
@@ -908,6 +910,8 @@ export type AnnotationAppended = {
   cursor: Cursor;
   duplicate: boolean;
   committedAt: string;
+  noteId?: string;
+  revisionId?: string;
 };
 
 export type AnnotationWatch = {
@@ -1142,4 +1146,283 @@ export type RejectedAssignmentDetails = {
   ref: string;
 };
 
-export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired;
+export type NotesAsset = {
+  sha256: string;
+  byteLength: string;
+  mediaType: string;
+};
+
+export type NotesView = {
+  viewId: string;
+  formatVersion: 1;
+  coordinateSpace: "viewport-points";
+  viewport: Viewport;
+  presentationRevision: number;
+  cleanImage: NotesAsset;
+  markedPreview: NotesAsset;
+  strokes: Array<JournalStroke>;
+  origin: Record<string, unknown>;
+  context: Record<string, unknown>;
+  conversationRef?: string;
+};
+
+export type NotesRevision = {
+  noteId: string;
+  revisionId: string;
+  parentRevisionId: string | null;
+  savedAt: number;
+  text?: string;
+  views: Array<NotesView>;
+  legacy?: NotesLegacy;
+};
+
+export type NotesSummary = {
+  noteId: string;
+  latestRevisionId: string;
+  state: "open" | "closed";
+  createdAt: number;
+  updatedAt: number;
+  closedAt: number | null;
+  aliases?: Array<string>;
+  canonicalNoteId?: string;
+  summaryMemberId?: string;
+};
+
+export type NotesRequest = {
+  requestId: string;
+  noteId: string;
+  revisionId: string;
+  viewId: string | null;
+  conversationRef: string | null;
+  unassigned: boolean;
+  status: "pending" | "accepted" | "answered";
+  createdAt: number;
+  responderId: string | null;
+  acceptedAt: number | null;
+  acceptanceId?: string | null;
+  acceptingConversationRef?: string | null;
+};
+
+export type NotesReply = {
+  replyId: string;
+  requestId: string;
+  noteId: string;
+  revisionId: string;
+  responderId: string;
+  text: string;
+  createdAt: number;
+  acceptanceId?: string | null;
+};
+
+export type NotesFilter = {
+  state?: "open" | "closed";
+  status?: "pending" | "accepted" | "answered" | "outstanding";
+  unassigned?: boolean;
+  conversationRef?: string;
+  responderId?: string;
+  legacyFrameId?: string;
+};
+
+export type NotesReceipt = {
+  operation: string;
+  entityId: string;
+  committedAt: number;
+  sequence: string;
+  duplicate: boolean;
+  applied?: boolean;
+};
+
+export type NotesSave = {
+  v: 1;
+  type: "notes.save";
+  id: string;
+  revision: NotesRevision;
+  uploads?: Array<Blob>;
+  journalSource?: NotesJournalSource;
+};
+
+export type NotesSend = {
+  v: 1;
+  type: "notes.send";
+  id: string;
+  requestId: string;
+  noteId: string;
+  revisionId: string;
+  viewId: string | null;
+};
+
+export type NotesAccept = {
+  v: 1;
+  type: "notes.accept";
+  id: string;
+  requestId: string;
+  responderId: string;
+  acceptanceId?: string;
+  acceptingConversationRef?: string;
+};
+
+export type NotesReplyWrite = {
+  v: 1;
+  type: "notes.reply";
+  id: string;
+  replyId: string;
+  requestId: string;
+  responderId: string;
+  text: string;
+  acceptanceId?: string;
+};
+
+export type NotesClose = {
+  v: 1;
+  type: "notes.close";
+  id: string;
+  operationId: string;
+  noteId: string;
+};
+
+export type NotesUnassign = {
+  v: 1;
+  type: "notes.unassign";
+  id: string;
+  requestId: string;
+};
+
+export type NotesList = {
+  v: 1;
+  type: "notes.list";
+  id: string;
+  filter?: NotesFilter;
+};
+
+export type NotesListed = {
+  v: 1;
+  type: "notes.listed";
+  id: string;
+  notes: Array<NotesSummary>;
+  requests: Array<NotesRequest>;
+};
+
+export type NotesGet = {
+  v: 1;
+  type: "notes.get";
+  id: string;
+  noteId: string;
+  revisionId?: string;
+};
+
+export type NotesGot = {
+  v: 1;
+  type: "notes.got";
+  id: string;
+  note: NotesSummary;
+  revisions: Array<NotesRevision>;
+  requests: Array<NotesRequest>;
+  replies: Array<NotesReply>;
+  acceptances?: Array<NotesAcceptance>;
+  journalRecords?: Array<NotesJournalMaterial>;
+  family?: NotesSummary;
+  members?: Array<NotesSummary>;
+};
+
+export type NotesAssetGet = {
+  v: 1;
+  type: "notes.asset.get";
+  id: string;
+  asset: NotesAsset;
+};
+
+export type NotesAssetResult = {
+  v: 1;
+  type: "notes.asset";
+  id: string;
+  asset: Blob;
+};
+
+export type NotesCommitted = {
+  v: 1;
+  type: "notes.committed";
+  id: string;
+  receipt: NotesReceipt;
+};
+
+export type NotesWait = {
+  v: 1;
+  type: "notes.wait";
+  id: string;
+  filter?: NotesFilter;
+};
+
+export type NotesAvailable = {
+  v: 1;
+  type: "notes.available";
+  id: string;
+  requests: Array<NotesRequest>;
+};
+
+export type NotesChanges = {
+  v: 1;
+  type: "notes.changes";
+  id: string;
+  after: string;
+  wait?: boolean;
+};
+
+export type NotesChanged = {
+  v: 1;
+  type: "notes.changed";
+  id: string;
+  sequence: string;
+  reset: boolean;
+  notes: Array<NotesSummary>;
+};
+
+export type NotesLegacy = {
+  record: Record<string, unknown>;
+  installationId?: string | null;
+  sourceId?: string | null;
+  windowId: string | null;
+  paneId: string | null;
+  committedAt?: number | null;
+  cleanImage: NotesAsset;
+  conversationRef?: string;
+};
+
+export type NotesAcceptance = {
+  requestId: string;
+  noteId: string;
+  revisionId: string;
+  acceptanceId: string | null;
+  responderId: string;
+  acceptingConversationRef: string | null;
+  acceptedAt: number;
+  retiredAt: number | null;
+};
+
+export type NotesJournalSource = {
+  installationId: string;
+  sourceEpoch: string;
+  sourceEventId: string;
+  viewId: string | null;
+};
+
+export type NotesRevisionLink = {
+  noteId: string;
+  revisionId: string;
+  viewId: string | null;
+};
+
+export type NotesJournalMaterial = {
+  record: Record<string, unknown>;
+  installationId?: string | null;
+  sourceId?: string | null;
+  windowId: string | null;
+  paneId: string | null;
+  committedAt?: number | null;
+  cleanImage: NotesAsset;
+  conversationRef?: string;
+  noteId: string;
+  revisionId: string;
+  viewId: string | null;
+};
+
+export type OutboundMessage = Hello | Welcome | Announce | Assign | Confirm | Confirmed | List | Directory | Invoke | Status | Result | ErrorReply | TransferReady | TransferComplete | TransferAbort | AnnotationAppend | AnnotationAppended | AnnotationWatch | AnnotationResume | AnnotationWatching | AnnotationRecord | AnnotationHistoryGap | AnnotationAck | AnnotationGapAck | AnnotationAcked | AnnotationLeaseReplaced | AnnotationConsumerRetired | AnnotationRetire | AnnotationRetired | NotesSave | NotesSend | NotesAccept | NotesReplyWrite | NotesClose | NotesUnassign | NotesList | NotesListed | NotesGet | NotesGot | NotesAssetGet | NotesAssetResult | NotesCommitted | NotesWait | NotesAvailable | NotesChanges | NotesChanged;

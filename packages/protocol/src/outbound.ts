@@ -70,3 +70,8 @@ export function decodeTransferPart(bytes: Uint8Array): TransferPart {
     payload: bytes.subarray(TRANSFER_HEADER_BYTES),
   };
 }
+
+/** Same identity for journal backfill, original-source retries and local migration. */
+export function legacyNoteId(installationId: string, sourceEpoch: string, sourceEventId: string): string {
+  return `legacy:${JSON.stringify([installationId, sourceEpoch, sourceEventId])}`;
+}
