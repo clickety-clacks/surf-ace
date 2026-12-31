@@ -177,6 +177,36 @@ seeded case is not selected by the basic three-journey Apple adapter and remains
 uncompiled/unexecuted until release qualification explicitly selects it using
 the existing UI-test procedure in `packages/ios/README.md`.
 
+Step 3 of the Notes redesign extends two existing Apple Resize UI journeys
+through the pane's Notes marker and composer sheet. After its Step 1/2 offline
+Send and relaunch assertions, `testOutboundRotationBackgroundAndOfflineDone`
+checks that recent notes still list the earlier saved drawing, then exercises a
+Blank sheet with ink and Cancel, and a new note on the view with ink, stroke
+erase, Erase ink, Undo and typed text. Ink is checked by counting composer-ink
+pixels in the canvas. Park and Cancel add no saved revision; the parked draft
+resumes after relaunch with its text and ink. Quiet Done saves on device with no
+Send-pending, accepted or answered state. The pane marker then reads Saved
+notes and reopens that saved view with its replies section. Edit saved view opens the saved text and ink as a separate child
+revision with the same capture URL context; its Send stays Send pending (or
+visibly retryable) through Retry sync and relaunch, while the original revision
+keeps its text and stays unsent. The Step 2 saved view's pending Send is
+rechecked after that relaunch. `testOutboundBrowserLinkBackToEarlierURL` parks a
+note on the first card, follows the in-page link, and requires the resumed draft
+to report the new pane view while keeping its text and ink. Park and open
+current view starts a separate empty draft. Quiet Done then saves the original
+capture, before the existing Browser Back assertions run.
+
+These are authored assertions written against PR 352 source
+`9a798a6d6259e3ef3bea1ac4037115ff58f1e72e`; they are not compiled or executed
+evidence. Limits: the Resize UI target builds for iPhone and iPad only, so
+Vision Pro blank-sheet and composer behavior is not covered by this journey.
+Offline coverage cannot observe fleet receipt, agent acceptance or replies.
+Request identity is not visible in the UI, so the journey checks a stable saved
+revision and pending status rather than the request ID. Composer notes hold one
+view, so the multi-view picker and per-view Send are not reached. The browser fixture has
+no responder. Recent fleet-fetched saved views, reply display and the readback
+of a sent child through the service still need a fleet journey with a responder.
+
 The existing receipt/order recovery phase also injects the agreed
 `notes_link_pending` response before forwarding the first explicitly linked
 frame. It requires the display to retry the same frame, epoch, event, sequence
