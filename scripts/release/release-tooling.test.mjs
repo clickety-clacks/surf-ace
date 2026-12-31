@@ -676,8 +676,16 @@ test("Tightbeam manifest assembles the hosted assets including the exact skill b
   const manifest = JSON.parse(await fs.readFile(result.manifestPath, "utf8"));
   assert.equal(manifest.toolchains.xcode, "27.0");
   assert.equal(manifest.toolchains.iosXcode, "27.3");
-  assert.deepEqual(manifest.iosXCTest, iosXCTest);
-  assert.deepEqual(manifest.commands.tests.filter((command) => command.startsWith("xcodebuild test ")),
+  const provenance = JSON.parse(await fs.readFile(path.join(outputDir, ".receipts/build-provenance.json"), "utf8"));
+  assert.equal(provenance.manifestSha256, await sha256(result.manifestPath));
+  assert.deepEqual(provenance.iosXCTest, iosXCTest);
+  assert.equal(manifest.iosXCTest, undefined);
+  assert.equal(manifest.commands, undefined);
+  assert.equal(manifest.acceptance.status, undefined);
+  assert.equal(manifest.acceptance.publicationEligible, undefined);
+  assert.equal(manifest.toolchains.macosRunner, undefined);
+  assert.equal(provenance.toolchains.macosRunner, TOOLCHAINS.macosRunner);
+  assert.deepEqual(provenance.commands.tests.filter((command) => command.startsWith("xcodebuild test ")),
     Object.values(iosXCTest).map(({ command }) => command));
   assert.deepEqual(result.files, TIGHTBEAM_PUBLIC_FILES);
   assert.deepEqual(manifest.assets.map(({ name }) => name), TIGHTBEAM.assets);

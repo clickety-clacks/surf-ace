@@ -275,3 +275,14 @@ or flags block. Desktop inventories continue using their packaged CLI help.
 The pinned public-source README is included as context for B; Apple A checks
 the archived guide rather than source-context installation paths. Run Check B
 over this same inventory with the existing off-CI reader command.
+
+The desktop public manifest retains format version 2, source and tooling commits
+and tags, asset sizes and hashes, dependency and lockfile digests, operating-skill
+identity, schema digests and toolchain versions. Build/test commands, simulator
+and XCTest details, hosted runner labels and pre-publication approval status are
+retained in the candidate's `.receipts/build-provenance.json`, bound to the
+manifest SHA-256, rather than published in the manifest. Existing qualification,
+upgrade and smoke receipts remain CI evidence. Qualification freezes notes and
+smoke evidence without rewriting the candidate manifest; publication verifies
+its digest against the checked inventory and uploads those exact manifest bytes.
+The publisher's explicit release asset list excludes `.receipts`.

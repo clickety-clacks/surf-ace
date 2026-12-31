@@ -498,32 +498,18 @@ export async function writeTightbeamManifest({
   const appliance = assetDetails.find(({ name }) => name === SURF_ACE_APPLIANCE_ASSET);
   const appliancePackage = appliance ? await readApplianceProvenance(source, output, appliance) : undefined;
   const manifestPath = path.join(output, TIGHTBEAM.manifest);
+  const { macosRunner, ...publicToolchains } = TOOLCHAINS;
   await writeCanonicalJson(manifestPath, {
     acceptance: {
       displaySession: "display-to-fleet-service",
       clientOperations: TIGHTBEAM_ROUTING.clientOperations,
-      publicationEligible: false,
       fleetServiceResponsibilities: TIGHTBEAM_ROUTING.fleetServiceResponsibilities,
-      status: "pending-separate-smoke-and-operator-approval",
     },
     assets: assetDetails,
     ...(appliancePackage ? { appliancePackage } : {}),
     channel: TIGHTBEAM.channel,
     checksums: Object.fromEntries(assetDetails.map(({ name, sha256: digest }) => [name, digest])),
     components: selectedComponents,
-    commands: qualification ? {
-      build: qualificationBuildCommands,
-      tests: [],
-    } : {
-      build: tightbeamBuildCommands(selectedComponents),
-      tests: iosXCTest
-        ? [
-          ...TIGHTBEAM_TEST_COMMANDS.filter((command) => !command.startsWith("xcodebuild test ")),
-          ...Object.values(iosXCTest).map(({ command }) => command),
-        ]
-        : TIGHTBEAM_TEST_COMMANDS,
-    },
-    ...(iosXCTest ? { iosXCTest } : {}),
     dependencyInventory: { cargo: cargoDependencies, node: nodeDependencies },
     formatVersion: 2,
     lockfiles: {
@@ -547,9 +533,35 @@ export async function writeTightbeamManifest({
       rust: TOOLCHAINS.rust,
       ...(selectedComponents.includes("linux") ? { linuxRustTarget: TOOLCHAINS.linuxRustTarget } : {}),
       ...(selectedComponents.includes("macos") ? { macosRustTarget: TOOLCHAINS.macosRustTarget } : {}),
-    } : TOOLCHAINS,
+    } : publicToolchains,
     tooling: qualification ? { commit: toolingCommit } : { commit: toolingCommit, tag: TIGHTBEAM_TOOLING_TAG },
     version: TIGHTBEAM.version,
+  });
+  // Detailed build and qualification provenance stays with the retained CI
+  // candidate receipts, outside the explicit public asset list.
+  await fs.mkdir(path.join(output, ".receipts"), { recursive: true });
+  await writeCanonicalJson(path.join(output, ".receipts/build-provenance.json"), {
+    source: { commit: TIGHTBEAM.candidateCommit },
+    tooling: { commit: toolingCommit },
+    manifestSha256: await sha256(manifestPath),
+    acceptance: {
+      publicationEligible: false,
+      status: "pending-separate-smoke-and-operator-approval",
+    },
+    commands: qualification ? {
+      build: qualificationBuildCommands,
+      tests: [],
+    } : {
+      build: tightbeamBuildCommands(selectedComponents),
+      tests: iosXCTest
+        ? [
+          ...TIGHTBEAM_TEST_COMMANDS.filter((command) => !command.startsWith("xcodebuild test ")),
+          ...Object.values(iosXCTest).map(({ command }) => command),
+        ]
+        : TIGHTBEAM_TEST_COMMANDS,
+    },
+    ...(iosXCTest ? { iosXCTest } : {}),
+    toolchains: TOOLCHAINS,
   });
   const checksumNames = [...assetNames, TIGHTBEAM.manifest].sort();
   const lines = [];
