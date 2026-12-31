@@ -35,8 +35,8 @@ trap 'exit 143' TERM
 for cluster in primary witness; do
   pg_ctl -D "$proof/$cluster" -l "$proof/$cluster.log" -w start
 done
-for database in fleet other stale; do createdb -h 127.0.0.1 -p "$primary_port" "$database"; done
-for database in pin other_pin; do createdb -h 127.0.0.1 -p "$witness_port" "$database"; done
+for database in fleet other stale retention; do createdb -h 127.0.0.1 -p "$primary_port" "$database"; done
+for database in pin other_pin retention_pin; do createdb -h 127.0.0.1 -p "$witness_port" "$database"; done
 cat > "$proof/primary-control" <<'CONTROL'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -51,6 +51,8 @@ export WITNESS_DATABASE_URL="postgresql://127.0.0.1:$witness_port/pin"
 export SECOND_DATABASE_URL="postgresql://127.0.0.1:$primary_port/other"
 export SECOND_WITNESS_DATABASE_URL="postgresql://127.0.0.1:$witness_port/other_pin"
 export STALE_DATABASE_URL="postgresql://127.0.0.1:$primary_port/stale"
+export RETENTION_DATABASE_URL="postgresql://127.0.0.1:$primary_port/retention"
+export RETENTION_WITNESS_DATABASE_URL="postgresql://127.0.0.1:$witness_port/retention_pin"
 export EXERCISE_STORE_CONTROL="$proof/primary-control"
 node exercise-outbound.mjs > "$proof/exercise.out" 2> "$proof/exercise.trace"
 cat "$proof/exercise.out"
