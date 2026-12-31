@@ -1,0 +1,110 @@
+# Customer-boundary release checks
+
+These checks implement the approved release-only customer boundary: references
+must resolve for the customer, and an outside reader must flag text that assumes
+the author's organization. They add no pull-request protection or installed
+agent guidance.
+
+The existing standalone release workflow retains its separate immutable product
+and tooling tags, native duplicate-build comparisons, Linux/macOS tests, iOS
+tests, smoke and paired upgrade gates. Assembly inventories the final manifest
+and asset bytes, including regular tar/zip members and packed Electron ASAR
+files. It records skipped binary and third-party files with reasons. The public
+README comes from the pinned product checkout; CLI help comes from executables
+in the native built archives, captured by the existing build lanes. No product
+checkout file substitutes for a packaged operating skill.
+
+Check A checks explicit CLI commands and flags against captured packaged help,
+relative links and paths against package entries, named skills/roles/rules,
+public HTTP links without authentication and internal record identifiers. Example
+URLs and parameterized paths are recorded or recognized as examples, not fetched
+from the release runner. Unresolved references block; rewrite them or obtain the
+product owner's explicit exact file/passage approval in
+`scripts/release/customer-boundary/allowlist.json`. It starts empty. An approver
+string is evidence of an approval, not an approval service: the release owner
+must establish that the product owner actually approved the entry.
+
+Check A is a mechanical parser, not a proof that every semantic reference in
+arbitrary prose was recognized. Check B reads all inventoried package-owned text
+and flags organizational assumptions, including those with no broken reference.
+The inventory is retained with clean or blocked Check A evidence for 90 days.
+Blocked A also retains the candidate, but fails assembly and therefore publication.
+
+## Off-CI handoff without rebuilding
+
+For a release dispatch, reserve an owner-controlled report URL and supply it as
+`customer_reader_report_url`. Use the ordinary release inputs, including the
+existing `publish_release`, smoke and upgrade inputs. Do not modify a running
+release to adopt these checks.
+
+Download `customer-boundary-attempt-N` and the candidate from that exact run.
+Run Check B outside CI using the existing signed-in blank-reader recipe as an
+explicit command. The command receives a prompt on stdin and emits JSON on
+stdout. Its authentication must work with a fresh empty HOME; use the existing
+signed-in reader adapter, not a copied organization configuration. It must supply
+an isolated model with the provided system prompt, no settings, tools, MCP,
+slash commands, persisted sessions or organization context. A compatible Claude
+invocation uses `--bare -p --system-prompt`, empty `--setting-sources`,
+`--strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools ''`,
+`--disable-slash-commands --no-session-persistence`. The adapter owns authentication
+only; model credentials never enter CI.
+
+```sh
+# Set CUSTOMER_READER_BLANK_TERMS privately to a JSON array of organization-only
+# terms. Set READER_COMMAND to the existing isolated signed-in reader adapter.
+python3 scripts/release/customer-boundary/check_customer_reader.py inventory.json \
+  --reader-command "$READER_COMMAND" --model "$READER_MODEL" \
+  --output check-b.json
+```
+
+Each call uses a new empty working directory and HOME/XDG locations. A blankness
+probe must report no tools or known private terms before product text is read.
+The only product context is the public README, package inventory, and text being
+read. Findings retain exact file, quote, reason, quote validation and any exact
+approval. Failed attempts retry once; rejected findings survive a clean retry.
+Reports bind the inventory digest, manifest digest, every asset digest, product
+and tooling identity and original assembly run/attempt. Retain blocked reports
+as well as clean reports with release-owner evidence. A stand-in reader verifies
+wiring only and cannot clear a real release.
+
+Put the resulting full JSON at the reserved URL. If publication has already
+failed while waiting for it, rerun **only the failed publish job** in that same
+Actions run; do not rerun successful assembly or build jobs. Publisher downloads
+the same candidate artifact ID and inventory, validates both reports against all
+published manifest assets and rechecks approvals from immutable tooling. Missing,
+blocked, incomplete or stale evidence fails publication. The evidence artifact ID comes from the same assembly job as the candidate artifact ID. Report transport uses the release
+owner's existing trust, and does not authenticate model authorship. Retained
+publication evidence contains the complete supplied reader report.
+
+The existing publisher's final manifest, asset checksums, upgrade receipts,
+smoke receipts and publication remain in place. Release notes generated by that
+publisher and late smoke-attestation URLs are not part of the built package
+inventory; these checks do not claim to have read them.
+
+## Apple embedded copy and remaining seam
+
+`packages/ios/project.yml` and `SurfAce.xcodeproj/project.pbxproj` invoke
+`packages/ios/scripts/embed-operating-skill.sh` after the app build. That script
+copies the canonical skill into `SurfAceOperatingSkill/SKILL.md`, compares source
+and copied SHA-256, then embeds `manifest.json` with app version/build, skill
+SHA-256 and Cloud build, workflow, commit, scheme, action and platform identity.
+The existing release-tooling test exercises these byte and identity assertions.
+This establishes build-time copying; it does not establish what a processed
+TestFlight build actually contains.
+
+The repository has no Xcode Cloud workflow definition or post-archive delivery
+hook for **SurfAce Internal Testflight**. The standalone workflow explicitly
+excludes the iOS app and merely asks the owner to record the exact Cloud run,
+processed build and embedded skill identity. Its iOS simulator test lanes cannot
+prove a TestFlight archive's bytes or enforce a Cloud distribution gate.
+No live Cloud settings were inspected or changed by this change.
+
+The smallest enforceable Apple seam is a post-archive, pre-distribution check in
+that actual Cloud workflow: read back SKILL.md and manifest.json from the archived
+.app, hash and compare them to the pinned product skill and Cloud identity,
+inventory that exact copy for A/B, then permit distribution only with clean
+reports identifying that archive/build. Off-CI B requires either a separate
+manual promotion of the same processed build or an already available approval
+pause; that needs workflow evidence and release-owner approval. Until that seam
+is confirmed, the standalone gate does not claim to gate TestFlight. Keep this
+gap separate; do not replace existing Apple checks or alter live Cloud settings.

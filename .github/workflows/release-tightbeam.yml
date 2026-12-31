@@ -30,6 +30,9 @@ on:
         required: true
         type: boolean
         default: false
+      customer_reader_report_url:
+        description: Reserved owner-controlled Check B report URL; rerun only publisher after the off-CI read.
+        type: string
       upgrade_first_commit:
         description: Full product commit of the retained first redesign candidate
         type: string
@@ -1590,6 +1593,7 @@ jobs:
       - summarize-ios-tests
     outputs:
       candidate_artifact_id: ${{ steps.candidate.outputs.artifact-id }}
+      customer_boundary_artifact_id: ${{ steps.customer-evidence.outputs.artifact-id }}
       has_linux: ${{ steps.select.outputs.has_linux }}
       has_macos: ${{ steps.select.outputs.has_macos }}
       components: ${{ steps.select.outputs.components }}
@@ -1785,6 +1789,32 @@ jobs:
             --version "${PRODUCT_VERSION}" \
             --components "${COMPONENTS}" \
             --target "${LINUX_RUST_TARGET}"
+      - name: Download packaged native CLI help for the customer inventory
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: tightbeam-cli-help-*
+          path: build/customer-help
+      - name: Inventory built customer surfaces and run Check A
+        id: customer-boundary
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p build/customer-boundary
+          python3 tooling/scripts/release/customer-boundary/customer_boundary.py \
+            --payload build/release/tightbeam --readme source/README.md \
+            --helps build/customer-help --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/customer-boundary/inventory.json
+          python3 tooling/scripts/release/customer-boundary/check_customer_references.py \
+            build/customer-boundary/inventory.json --output build/customer-boundary/check-a.json
+      - name: Retain clean or blocked customer-boundary inventory and Check A
+        id: customer-evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: customer-boundary-attempt-${{ github.run_attempt }}
+          path: build/customer-boundary
+          retention-days: 90
+          if-no-files-found: error
       - name: Retain the smoke-approved release candidate
         id: candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -1794,6 +1824,9 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+      - name: Require Check A on the retained candidate
+        if: steps.customer-boundary.outcome != 'success'
+        run: exit 1
 
   upgrade-linux:
     if: >-
@@ -1899,6 +1932,29 @@ jobs:
           artifact-ids: ${{ env.CANDIDATE_ARTIFACT_ID }}
           merge-multiple: true
           path: release
+      - name: Download customer-boundary evidence from candidate assembly
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.customer_boundary_artifact_id }}
+          merge-multiple: true
+          path: customer-evidence
+      - name: Require clean Check B for the exact candidate without rebuilding
+        env:
+          REPORT_URL: ${{ inputs.customer_reader_report_url }}
+        run: |
+          set -euo pipefail
+          python3 tooling/scripts/release/customer-boundary/verify_customer_reader_report.py \
+            --payload release --evidence customer-evidence --report-url "$REPORT_URL" \
+            --run-id "$GITHUB_RUN_ID" --source-commit "$PRODUCT_COMMIT" --tooling-commit "$GITHUB_SHA" \
+            --allowlist tooling/scripts/release/customer-boundary/allowlist.json --output customer-reader-verification.json
+      - name: Retain clean or blocked Check B publication evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: customer-reader-publication-attempt-${{ github.run_attempt }}
+          path: customer-reader-verification.json
+          retention-days: 90
+          if-no-files-found: warn
       - name: Download the paired Linux evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
