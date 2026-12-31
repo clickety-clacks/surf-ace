@@ -654,6 +654,14 @@ productExercise: try {
         evaluate(`void toggleDrawing(${JSON.stringify(await paneViewId(paneLabel))})`);
       // The Notes composer is its own window. Drive it with real pointer and
       // text input; its persisted state is the installation file.
+      // The composer's own state for bounded diagnostics.
+      const composerProbe = `({ ready, active: active?.id ?? null, selected: selected?.id ?? null,
+        text: document.getElementById("text").value, status: document.getElementById("status").textContent,
+        error: document.getElementById("error").textContent, replies: document.getElementById("replies").textContent,
+        picture: picture ? [picture.naturalWidth, picture.naturalHeight] : null,
+        drafts: [...document.querySelectorAll("#drafts button")].map(button => button.textContent),
+        recent: [...document.querySelectorAll("#recent button")].map(button => button.textContent),
+        clicks: window.e2eListClicks ?? null })`;
       async function composer() {
         const { socket } = await debugTarget(({ url }) => url.endsWith("/notes.html"));
         const run = async (expression) => (await command(socket, "Runtime.evaluate",
@@ -670,6 +678,48 @@ productExercise: try {
           })()`), Boolean);
           await mouse("mousePressed", x, y, 1);
           await mouse("mouseReleased", x, y, 0);
+        };
+        // Draft and Recent notes buttons are rebuilt on every composer state
+        // update; a press whose release lands on a rebuilt button produces no
+        // click. Verify each list click by its list and position (stable across
+        // a rebuild) and press again only when no click arrived; a click on
+        // another entry fails at once.
+        const listClick = async (list, index, what) => {
+          await run(`(() => {
+            if (window.e2eListClicks) return true;
+            window.e2eListClicks = [];
+            addEventListener("click", event => {
+              const button = event.target.closest?.("#drafts button, #recent button");
+              if (button) window.e2eListClicks.push({ list: button.parentElement.id,
+                index: [...button.parentElement.children].indexOf(button), text: button.textContent });
+            }, { capture: true });
+            return true;
+          })()`);
+          const presses = [];
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            const target = await until(() => run(`(() => {
+              const index = ${index};
+              const node = document.querySelectorAll("#${list} button")[index];
+              if (index < 0 || !node || node.disabled || !node.offsetParent) return;
+              node.scrollIntoView({ block: "center" });
+              const rect = node.getBoundingClientRect();
+              return { index, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: node.textContent,
+                seen: window.e2eListClicks.length };
+            })()`), Boolean);
+            await mouse("mousePressed", target.x, target.y, 1);
+            await mouse("mouseReleased", target.x, target.y, 0);
+            const deadline = Date.now() + 2_000;
+            let clicks = [];
+            while (Date.now() < deadline) {
+              clicks = await run(`window.e2eListClicks.slice(${target.seen})`);
+              if (clicks.length) break;
+              await pause(40);
+            }
+            presses.push({ target, clicks });
+            if (clicks.some(click => click.list === list && click.index === target.index)) return;
+            if (clicks.length) throw new Error(`The ${what} press reached another composer entry: ${JSON.stringify(presses)}`);
+          }
+          throw new Error(`The ${what} press never produced a click in 3 presses: ${JSON.stringify(presses)}`);
         };
         // A bounded read: its own CDP ID and listener, removed on reply or
         // timeout, so a late reply can never answer another request (command()
@@ -700,10 +750,10 @@ productExercise: try {
           run,
           probe,
           press: (id) => click(`() => document.getElementById(${JSON.stringify(id)})`),
-          openSaved: (revisionId) => click(`() => document.querySelectorAll("#recent button")[
-            state.notes.findIndex(note => note.id === ${JSON.stringify(revisionId)})]`),
-          resume: (draftId) => click(`() => document.querySelectorAll("#drafts button")[
-            state.drafts.findIndex(draft => draft.id === ${JSON.stringify(draftId)})]`),
+          openSaved: (revisionId) => listClick("recent",
+            `state.notes.findIndex(note => note.id === ${JSON.stringify(revisionId)})`, "saved view"),
+          resume: (draftId) => listClick("drafts",
+            `state.drafts.findIndex(draft => draft.id === ${JSON.stringify(draftId)})`, "draft resume"),
           async type(value) {
             await click(`() => document.getElementById("text")`);
             await command(socket, "Input.insertText", { text: value });
@@ -1729,7 +1779,10 @@ productExercise: try {
         // a stalled step reports itself, the composer windows the desktop
         // exposes and the private drafts on disk, instead of waiting until the
         // job is canceled. The diagnostic is printed when the limit passes.
-        const relaunchStep = async (what, operation, timeout = 60_000) => {
+        // The same bound names later composer stages too; observe() adds the
+        // composer's own state to the evidence when a composer is open.
+        const relaunchStep = async (what, operation, timeout = 60_000,
+          stage = "After the composer relaunch", observe = () => notes?.probe(composerProbe, 5_000)) => {
           // The deadline is latched before any evidence is collected: once it
           // passes, a late result cannot resume the journey.
           let timer;
@@ -1745,16 +1798,21 @@ productExercise: try {
               (async () => {
                 const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
                 const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5_000) });
-                return (await response.json()).map(({ type, title, url }) => ({ type, title, page: new URL(url).pathname + new URL(url).search }));
+                // One unparseable target URL must not hide the others.
+                return (await response.json()).map(({ type, title, url }) => {
+                  try { return { type, title, page: new URL(url).pathname + new URL(url).search }; }
+                  catch { return { type, title, url: String(url) }; }
+                });
               })().catch(error => `unavailable: ${error}`),
               (async () => draftsOf(await localState()).map(draft => ({ id: draft.id, text: draft.text,
                 strokes: draft.frame?.strokes?.length })))().catch(error => `unavailable: ${error}`),
-            ]).then(([targets, drafts]) => ({ targets, drafts })),
+              Promise.resolve().then(observe).catch(error => `unavailable: ${error}`),
+            ]).then(([targets, drafts, composerState]) => ({ targets, drafts, composer: composerState ?? null })),
             pause(10_000).then(() => "evidence collection did not finish within 10000ms"),
           ]).catch(error => `evidence collection failed: ${error}`);
           let detail;
           try { detail = JSON.stringify(evidence); } catch (error) { detail = `unserializable evidence: ${error}`; }
-          const error = new Error(`After the composer relaunch, ${what} did not finish within ${timeout}ms: ${detail}`);
+          const error = new Error(`${stage}, ${what} did not finish within ${timeout}ms: ${detail}`);
           console.error(error.message);
           throw error;
         };
@@ -1977,28 +2035,35 @@ productExercise: try {
           .find(note => note.revision.text === pendingText);
         assert.equal(retried.requestId, undefined, "The retried Done stays quiet");
         assert.deepEqual(retried.revision.views[0].strokes.map(stroke => stroke.strokeId), pendingStrokes);
-        await pressOverlay(secondLabel, "Recent notes");
-        await until(() => notes.run(`document.getElementById("tools").hidden &&
-          state.notes.some(note => note.id === ${JSON.stringify(retried.revision.revisionId)})`), Boolean);
+        // From the retried Done to the saved view's repaint each wait is named
+        // and bounded with the composer's own state, like the relaunch steps.
+        const savedStep = (what, operation) => relaunchStep(what, operation, 60_000, "In the saved view journey");
+        await savedStep("Recent notes after the retried Done", () => pressOverlay(secondLabel, "Recent notes"));
+        await savedStep("the retried note in Recent notes", () => until(() => notes.run(`document.getElementById("tools").hidden &&
+          state.notes.some(note => note.id === ${JSON.stringify(retried.revision.revisionId)})`), Boolean));
 
         responder = new WS(address);
-        await once(responder, "open");
         try {
-          await exchange("hello", { role: "agent", controllerId: "e2e-notes-composer",
+          await savedStep("the responder connection", () => once(responder, "open"));
+          await savedStep("the responder hello", () => exchange("hello", { role: "agent", controllerId: "e2e-notes-composer",
             fleetId: null, build: { version: "0.0.0-e2e", commit: process.env.SURF_ACE_BUILD_COMMIT ?? "display-journey", platform: "e2e" },
-            capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+            capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } }));
           for (const quiet of [saved, blankSaved]) {
-            const history = await exchange("notes.get", { noteId: quiet.revision.noteId });
+            const history = await savedStep("a quiet note's fleet history", () => exchange("notes.get", { noteId: quiet.revision.noteId }));
             assert(history.revisions.some(revision => revision.revisionId === quiet.revision.revisionId),
               "Done is durable in the fleet store");
             assert.deepEqual(history.requests, [], "Composer Done never wakes anyone");
           }
 
           // Recent notes reopens a saved view together with its replies.
-          await notes.openSaved(pendingSend.revision.revisionId);
-          await until(() => notes.run('document.getElementById("replies").textContent'),
-            value => value?.includes("The captured view is understood."));
+          await savedStep("opening the answered saved view", () => notes.openSaved(pendingSend.revision.revisionId));
+          await savedStep("the saved view's replies", () => until(() => notes.run('document.getElementById("replies").textContent'),
+            value => value?.includes("The captured view is understood.")));
           assert(await notes.run('document.getElementById("text").readOnly && !document.getElementById("saved-actions").hidden'));
+          // The viewer writes the replies before it decodes the clean image and
+          // marks the same saved view ready only after painting it.
+          await savedStep("the saved view's repaint", () => until(() => notes.run(`ready &&
+            selected?.id === ${JSON.stringify(pendingSend.revision.revisionId)} && !active`), Boolean));
           assert(await notes.run("picture?.naturalWidth > 0"), "The saved view repaints from its own clean image");
 
           // Explicit Send from the pane marker, offline, then retry.
