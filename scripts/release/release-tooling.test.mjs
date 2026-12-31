@@ -1524,6 +1524,14 @@ else:
   const acceptedEvent = await transport(JSON.stringify(privateReport));
   assert.equal(acceptedEvent.status, 0, acceptedEvent.stdout + acceptedEvent.stderr);
   assert.deepEqual(acceptedEvent.receipt.reader_report, cleanProjection);
+  // Documented owner handoff: the projection file made privately from the full report is
+  // submitted byte-for-byte as the dispatch input; the public receipt keeps exactly those bytes.
+  const submittedProjection = await fs.readFile(projectionFile, "utf8");
+  assert.ok(!submittedProjection.includes(marker), "the owner's handoff file holds no private reader material");
+  const documentedEvent = await transport(submittedProjection);
+  assert.equal(documentedEvent.status, 0, documentedEvent.stdout + documentedEvent.stderr);
+  assert.equal(`${JSON.stringify(documentedEvent.receipt.reader_report)}\n`, submittedProjection,
+    "public evidence preserves the exact checked projection bytes");
   for (const [label, json, url] of [
     ["missing", "", ""],
     ["malformed", `{${marker}`, ""],
@@ -1552,6 +1560,21 @@ else:
   assert.equal(refused.status, 1);
   assert.match(refused.errors.join("\n"), /Check B publication evidence refused/);
   assert.equal(refused.reader_report, undefined, "blocked raw B stays private");
+  // A blocked report carrying private explanations is refused before handoff, and through the
+  // actual workflow step, without echoing any of it.
+  const blockedPrivate = { ...blockedB.report, reader_command: ["private-reader", `--token=${marker}`],
+    findings: blockedB.report.findings.map((finding) => ({ ...finding, reason: marker })) };
+  await fs.writeFile(privateReportPath, JSON.stringify(blockedPrivate));
+  await fs.rm(projectionFile, { force: true });
+  const blockedProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(blockedProjection.status, 1, "a blocked report never becomes a public projection");
+  assert.ok(!(blockedProjection.stdout + blockedProjection.stderr).includes(marker));
+  await assert.rejects(fs.access(projectionFile), { code: "ENOENT" }, "no handoff file is written for blocked B");
+  const blockedEvent = await transport(JSON.stringify(blockedPrivate));
+  assert.equal(blockedEvent.status, 1);
+  assert.deepEqual(blockedEvent.receipt, { clean: false,
+    errors: ["Check B publication evidence refused; inspect full evidence privately."] });
   const approvals = path.join(workspace, "approved.json");
   await fs.writeFile(approvals, JSON.stringify({ entries: [{ file: blockedB.report.findings[0].file, quote: flagged,
     reason: "Fixture approval", approved_by: "product owner" }] }));
