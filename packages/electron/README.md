@@ -35,8 +35,12 @@ controls float at the bottom center: Browser Back, Browser Forward and Browser
 Reload for a web page; Back and Forward when that history exists, beside who
 pushed the content ("{chat} — {provider}"); Reload when the visible entry
 was shown from a file; Font Size; the drawing control; and
-Expand or Restore when the window is split. In a narrow pane the controls wrap,
-and open controls that would reach the name sit above it.
+Expand or Restore when the window is split. Blank sheet and Recent notes keep
+full text where it fits; when the fixed controls would otherwise wrap, they use
+bundled file and notebook icons with the same accessible names and tooltips.
+The targets remain at least 44×44, and provenance yields the remaining width.
+Panes too small even for those compact controls still wrap at pill boundaries;
+open controls that would reach the name sit above it.
 Font Size opens Decrease, Increase and Reset, which shows the percentage.
 Cmd on macOS, or Ctrl elsewhere, with +, - and 0 does the same for the pane
 with the keyboard. Each pane keeps its own scale, from 50% to 225%, for web
