@@ -8,9 +8,10 @@ Apple TV is unsupported in this release.
 
 ## Use the CLI
 
-Use the [Surf Ace skill](./integrations/tightbeam/skills/surf-ace/SKILL.md) from
-the same release as the CLI. The CLI discovers the fleet service on the local
-network. If multicast is unavailable, supply its URL at runtime:
+For a packaged CLI, download the Surf Ace skill listed in the manifest for
+the same release. When browsing the repository, see the [skill source](https://github.com/clickety-clacks/surf-ace/blob/main/integrations/tightbeam/skills/surf-ace/SKILL.md).
+The CLI discovers the fleet service on the local network. If multicast is
+unavailable, supply its URL at runtime:
 
 ```sh
 export SURF_ACE_URL='ws://<service-host>:<port>/ws'
@@ -41,9 +42,10 @@ Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
 
 ## Upgrade
 
-The first outbound release begins with fresh service and client state. When
-upgrading between outbound builds, keep both databases and the display and
-CLI profiles. Stop the serving process before replacing its executable, and
-follow the operations guide to restart it. The new build restores the same
+A new installation starts with empty service and client state. When you
+follow an upgrade path documented for your release, keep both service
+databases and your display and CLI profiles. Stop the serving process before
+replacing its executable, then follow the operations guide to restart it.
+The new build restores the same
 fleet identities, pane addresses, layout, content, history, and pending
 annotation deliveries.
