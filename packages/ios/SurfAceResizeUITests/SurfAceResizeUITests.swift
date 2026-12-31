@@ -173,7 +173,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         XCTAssertEqual(app.textViews.matching(identifier: "notes-text").firstMatch.value as? String, noteText)
         let baseline = inkPixelCount(canvas)
-        drawStroke(on: canvas)
+        try drawStroke(on: canvas)
         waitForInk(canvas, "Ink on the selected saved view") { $0 > baseline + self.minimumInk }
         app.buttons["notes-done"].tap()
         XCTAssertTrue(status.waitForExistence(timeout: 15))
@@ -324,14 +324,14 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
-    func testOutboundBrowserLinkBackToEarlierURL() {
+    func testOutboundBrowserLinkBackToEarlierURL() throws {
         let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
         app.launch()
         let next = app.links["Open next card"].firstMatch
         XCTAssertTrue(next.waitForExistence(timeout: 15))
         // specs/notes.md Step 3: a note captured on the first card keeps that
         // capture while the user follows a link in the same pane.
-        let firstCardDraft = beginPrivateNoteBeforePaneNavigation(app)
+        let firstCardDraft = try beginPrivateNoteBeforePaneNavigation(app)
         next.tap()
         let linkToFirst = app.links["Visit first card as a link"].firstMatch
         XCTAssertTrue(linkToFirst.waitForExistence(timeout: 15))
@@ -656,7 +656,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 15), "Blank sheet opens the composer")
         XCTAssertFalse(app.staticTexts[newPaneViewMessage].exists)
         let blankBaseline = inkPixelCount(canvas)
-        drawStroke(on: canvas)
+        try drawStroke(on: canvas)
         waitForInk(canvas, "Blank sheet accepts ink") { $0 > blankBaseline + self.minimumInk }
         attachRecoveryScreenshot("Notes blank sheet with ink")
         composerButton(app, "Cancel").tap()
@@ -671,11 +671,11 @@ final class SurfAceResizeUITests: XCTestCase {
         let undo = composerButton(app, "Undo")
         XCTAssertFalse(undo.isEnabled, "A fresh note starts empty even on a previously marked view")
         let baseline = inkPixelCount(canvas)
-        drawStroke(on: canvas)
+        try drawStroke(on: canvas)
         waitForInk(canvas, "Composer ink is drawn on the captured view") { $0 > baseline + self.minimumInk }
         XCTAssertTrue(undo.isEnabled)
         composerButton(app, "Erase stroke").tap()
-        drag(on: canvas, from: CGVector(dx: 0.45, dy: 0.05), to: CGVector(dx: 0.45, dy: 0.95))
+        try drag(on: canvas, from: CGVector(dx: 0.45, dy: 0.05), to: CGVector(dx: 0.45, dy: 0.95))
         waitForInk(canvas, "Erase stroke removes the crossed stroke") { $0 <= baseline + self.minimumInk }
         composerButton(app, "Draw").tap()
         undo.tap()
@@ -688,7 +688,7 @@ final class SurfAceResizeUITests: XCTestCase {
         text.tap()
         text.typeText(offlineDraftPrefix)
         XCTAssertEqual(text.value as? String, offlineDraftPrefix)
-        dismissComposerKeyboard(app)
+        try dismissComposerKeyboard(app)
         let firstInk = inkPixelCount(canvas)
         attachRecoveryScreenshot("Notes composer with typed text and ink")
 
@@ -706,8 +706,8 @@ final class SurfAceResizeUITests: XCTestCase {
         text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
         text.typeText(offlineDraftSuffix)
         XCTAssertEqual(text.value as? String, offlineNoteText)
-        dismissComposerKeyboard(app)
-        drag(on: canvas, from: CGVector(dx: 0.2, dy: 0.8), to: CGVector(dx: 0.7, dy: 0.85))
+        try dismissComposerKeyboard(app)
+        try drag(on: canvas, from: CGVector(dx: 0.2, dy: 0.8), to: CGVector(dx: 0.7, dy: 0.85))
         waitForInk(canvas, "A second stroke is added after reopening") { $0 > firstInk + self.minimumInk }
         let newestInk = inkPixelCount(canvas)
         closeNotes(app)
@@ -776,7 +776,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[newPaneViewMessage].exists)
         text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
         text.typeText(revisionSuffix)
-        dismissComposerKeyboard(app)
+        try dismissComposerKeyboard(app)
         app.buttons["notes-send"].tap()
         XCTAssertTrue(status.waitForExistence(timeout: 15))
         assertSendRetained(status)
@@ -816,7 +816,7 @@ final class SurfAceResizeUITests: XCTestCase {
 
     // Parks a note captured on the pane's current page and returns its draft identifier.
     @MainActor
-    private func beginPrivateNoteBeforePaneNavigation(_ app: XCUIApplication) -> String {
+    private func beginPrivateNoteBeforePaneNavigation(_ app: XCUIApplication) throws -> String {
         openNotes(app)
         let priorDrafts = noteIdentifiers(app, prefix: "notes-resume-")
         let priorSaved = noteIdentifiers(app, prefix: "notes-saved-")
@@ -824,12 +824,12 @@ final class SurfAceResizeUITests: XCTestCase {
         let canvas = app.descendants(matching: .any).matching(identifier: "notes-canvas").firstMatch
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         let baseline = inkPixelCount(canvas)
-        drawStroke(on: canvas)
+        try drawStroke(on: canvas)
         waitForInk(canvas, "Ink on the first card capture") { $0 > baseline + self.minimumInk }
         let text = app.textViews.matching(identifier: "notes-text").firstMatch
         text.tap()
         text.typeText(paneNoteText)
-        dismissComposerKeyboard(app)
+        try dismissComposerKeyboard(app)
         composerButton(app, "Park").tap()
         XCTAssertTrue(app.buttons["notes-new"].waitForExistence(timeout: 15))
         let parked = noteIdentifiers(app, prefix: "notes-resume-").subtracting(priorDrafts)
@@ -984,7 +984,7 @@ final class SurfAceResizeUITests: XCTestCase {
     // Hides the software keyboard and waits until it is absent or wholly off screen, so
     // later canvas gestures cannot land on keys. A hardware-keyboard simulator shows none.
     @MainActor
-    private func dismissComposerKeyboard(_ app: XCUIApplication) {
+    private func dismissComposerKeyboard(_ app: XCUIApplication) throws {
         // Let the keyboard settle: absent, off screen, or with its hide key fully visible.
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let presence = self.keyboardPresence(app)
@@ -1009,8 +1009,9 @@ final class SurfAceResizeUITests: XCTestCase {
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             self.keyboardPresence(app).clear
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed,
-                       "The software keyboard must be absent or off screen before drawing: \(keyboardPresence(app))")
+        guard XCTWaiter.wait(for: [hidden], timeout: 10) == .completed else {
+            throw stopInput("The software keyboard must be absent or off screen before drawing: \(keyboardPresence(app))")
+        }
     }
 
     @MainActor private var surfAce: XCUIApplication { XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce") }
@@ -1038,13 +1039,28 @@ final class SurfAceResizeUITests: XCTestCase {
         return usable(rect) ? rect : .zero
     }
 
+    // Thrown after a recorded failure so no further input reaches the app. XCTest keeps
+    // running after a failed assertion by default, so a bare assertion would not stop a gesture.
+    private struct NotesInputStopped: Error, CustomStringConvertible {
+        let description: String
+    }
+
     @MainActor
-    private func drag(on canvas: XCUIElement, from start: CGVector, to end: CGVector) {
+    private func stopInput(_ reason: String) -> NotesInputStopped {
+        XCTFail(reason)
+        return NotesInputStopped(description: reason)
+    }
+
+    @MainActor
+    private func drag(on canvas: XCUIElement, from start: CGVector, to end: CGVector) throws {
         let keyboard = keyboardPresence(surfAce)
-        XCTAssertTrue(keyboard.clear, "Draw only when the keyboard is absent or off screen: \(keyboard)")
+        guard keyboard.clear else {
+            throw stopInput("Draw only when the keyboard is absent or off screen: \(keyboard)")
+        }
         let rect = visibleCanvasRect(canvas)
-        XCTAssertGreaterThanOrEqual(rect.height, 120, "The composer must show enough canvas to draw: \(rect)")
-        XCTAssertGreaterThanOrEqual(rect.width, 120, "The composer must show enough canvas to draw: \(rect)")
+        guard rect.height >= 120, rect.width >= 120 else {
+            throw stopInput("The composer must show enough canvas to draw: \(rect)")
+        }
         let app = surfAce
         func point(_ v: CGVector) -> XCUICoordinate {
             screenCoordinate(app, CGPoint(x: rect.minX + v.dx * rect.width, y: rect.minY + v.dy * rect.height))
@@ -1053,8 +1069,8 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     @MainActor
-    private func drawStroke(on canvas: XCUIElement) {
-        drag(on: canvas, from: CGVector(dx: 0.2, dy: 0.3), to: CGVector(dx: 0.7, dy: 0.6))
+    private func drawStroke(on canvas: XCUIElement) throws {
+        try drag(on: canvas, from: CGVector(dx: 0.2, dy: 0.3), to: CGVector(dx: 0.7, dy: 0.6))
     }
 
     @MainActor
