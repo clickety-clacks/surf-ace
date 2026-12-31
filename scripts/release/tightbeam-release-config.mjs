@@ -31,7 +31,7 @@ export const TOOLCHAINS = Object.freeze({
   linuxRustTarget: "x86_64-unknown-linux-gnu",
   macosRustTarget: "aarch64-apple-darwin",
   xcode: "27.0",
-  iosXcode: "27.2",
+  iosXcode: "27.3",
 });
 
 export const TIGHTBEAM = Object.freeze({

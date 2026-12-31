@@ -50,8 +50,8 @@ Other writes:
 | `notes.send {requestId,noteId,revisionId,viewId}` | Creates a request tied to that exact saved revision and captured view; `viewId: null` is for a revision with no captured view. Identity: requestId. |
 | `notes.accept {requestId,responderId}` | Records one responder. Same responder retries return the same receipt; a different responder receives a conflict. |
 | `notes.reply {replyId,requestId,responderId,text}` | Adds an immutable reply, attributed to the request's exact revision and accepted responder. Identity: replyId. The request becomes answered; the note stays open. |
-| `notes.close {operationId,noteId}` | Explicitly closes a note; retention starts at the first closure. Identity: operationId. |
-| `notes.unassign {requestId}` | A bridge records that a captured conversation has retired. Preserves the captured reference and puts outstanding work in the unassigned queue. Identity: requestId. |
+| `notes.close {operationId,noteId}` | Explicitly closes the canonical listed item and its open linked originals; an older original addressed separately closes only itself. Retention follows the last close. Identity: operationId. |
+| `notes.unassign {requestId}` | Routes a still-pending request to unassigned after its captured destination retires; preserves provenance. Accepted/answered work is a durable no-op. Identity: requestId; receipt includes applied. |
 
 Every write returns `notes.committed {receipt}`. The receipt identifies the
 operation and entity, original commit time and store sequence. `operation` is
@@ -150,54 +150,152 @@ relax the legacy journal's consumer/retention rules in this service chunk;
 local preservation evidence and the consumer transition still belong to the
 coordinated migration before those rules can change.
 
-## Accepted-responder retirement
+## Final acceptance ownership
 
-Capture routing and acceptance ownership are separate. New acceptors mint a
-permanent `acceptanceId` for each ownership claim and retain it across retries:
+Acceptance is final. Once accepted, the request stays with that responder even
+if its accepting conversation ends before a reply. The service and optional
+bridge do not reclaim it or return it to the pending/unassigned queue. There is
+no accepted-retirement operation in the shared protocol; the draft-only
+`notes.requeue` message is unsupported and returns `invalid_message` without
+changing any claim, history, receipt or feed sequence.
+
+Capture routing and acceptance identity are separate. Acceptors may retain an
+explicit permanent claim ID across retries:
 
 ```
 notes.accept {requestId, responderId, acceptanceId?, acceptingConversationRef?}
 notes.reply {replyId, requestId, responderId, acceptanceId?, text}
 ```
 
-`acceptingConversationRef` is the exact optional harness-independent conversation
-that accepted the work. It is never inferred from the captured view's reference
-or the CLI's stable responder UUID. Legacy acceptors may omit the new fields;
-an unknown accepting conversation cannot be treated as confirmed retired.
-Requests expose the current `acceptanceId` and `acceptingConversationRef` (null
-when absent). `notes.get` also returns acceptance history, including retirement
-timestamps. Replies identify their acceptance when it has an explicit ID.
+`acceptingConversationRef` is optional provenance for the exact accepting
+conversation; it is never inferred from the capture or used to revoke ownership.
+Declaring it requires a non-null permanent acceptanceId. Legacy ID-less acceptors
+keep their existing behavior. Replies under an explicit claim identify that same
+acceptanceId. The original responder, request, sent revision and replies remain
+intact across edits, reconnects and conversation retirement. Explicit accept
+receipts use `entityId: acceptanceId`; legacy ID-less receipts use requestId.
+Their original receipts and any historical acceptance metadata remain readable;
+retries never reinstall or replace ownership.
 
-A bridge that has positively confirmed retirement of that exact accepting
-conversation submits:
+The bridge examines only pending requests for a missing or retired captured
+destination. `notes.unassign {requestId}` uses the serial witnessed writer to
+compare current request status. If it is still pending, it sets unassigned and
+returns `notes.committed` with `operation: "unassign"`, `entityId: requestId`,
+`applied: true`. If accept has already won the race, or the request is answered,
+it returns a durable `applied: false` receipt without changing the request,
+acceptance, original route or replies, advancing the feed or notifying readers.
+Missing requests keep the existing notes_not_found behavior.
 
-```
-notes.requeue {retirementId, requestId, acceptanceId, responderId,
-               acceptingConversationRef, retired: true}
-```
+A retry returns the original unassign receipt, including its applied value. A
+pending unassignment that committed before acceptance can therefore replay
+`applied: true` after acceptance, but that retry makes no state change and is not
+a report of current status. Query the request for its current ownership. An
+accepted request stays silent in the bridge: no accepting-session lifecycle
+lookup, retirement inference or release is needed.
 
-`retirementId` is a permanent operation ID minted by the detecting consumer and
-retained across retries. `acceptanceId` is the current ID from the request, or
-null for a legacy acceptance. The service atomically compares the full current
-acceptance tuple and requires the request still to be unanswered. A matching
-retirement clears only current ownership, retains the captured route and exact
-sent revision, marks the request pending/unassigned, and preserves acceptance,
-receipt and reply history. One responder can then acquire it with a fresh
-acceptanceId. New explicit acceptances require that same ID on reply, so a stale
-reply cannot attach to a later claim by the same responder.
+## Explicit journal association and migration aliases
 
-The durable receipt has `operation: "requeue"`, `entityId: retirementId` and
-`applied: true` if it released the matching acceptance. A mismatched acceptance,
-an already answered request, or an expired request returns `applied: false`
-without changing request state or advancing the derived feed. Repeating the
-same operation returns its original outcome and cannot release a replacement
-responder. A stale accept retry returns its original acceptance receipt and
-never reinstalls that ownership. Existing accept receipts are never deleted.
+New dual-delivered captures save the Notes revision first, using optional
+`notes.save.journalSource {installationId,sourceEpoch,sourceEventId,viewId}`.
+The immutable revision still contains the display-minted permanent UUIDs. The
+source tuple is the original completed frame event, and viewId identifies that
+revision's captured view (null only for an original legacy representation).
+The save and source binding commit atomically. Reuse the exact save payload on
+retry, including its optional association; do not retrofit fields onto an
+already queued original save operation.
 
-A reply that commits first prevents retirement release; a release that commits
-first prevents the old claim from adding a reply. Both use the ordinary
-serialized witnessed writer. Active acceptors and existing replies are untouched.
-Lifecycle observation belongs to the optional bridge: observe the accepting
-conversation even when the Notes feed is quiet, distinguish lookup failure from
-confirmed retirement, and call requeue only for the latter. Retiring a captured
-route alone still uses notes.unassign and does not revoke another acceptor.
+The subsequent `annotation.append` may carry optional
+`notesRevision {noteId,revisionId,viewId}` alongside `record`. This explicit link
+is outside the original canonical record and source sequence. The service
+requires the revision already to be durable, verifies the original capture,
+and remembers one revision link per original source event. The journal retains
+its canonical fields, dedupe and receipt identity. A retry may omit the new
+link and still receives the remembered note/revision IDs. The service imports
+an independent legacy note only when no explicit binding exists.
+
+If an older peer has already receipted the journal event, retain the original
+source event and local captured bytes until the Notes association is durable.
+After upgrade, save the UUID revision and replay that same original journal
+event with its link. An original Notes save queued without journalSource must
+first be retried unchanged; its linked journal retry then establishes the
+association. An already-backfilled legacy ID remains a readable alias, with
+its original immutable revisions, sent request identities and replies intact.
+It is not a second item in list/feed projections. `NotesSummary.canonicalNoteId`
+and `aliases` expose this equivalence; get accepts every retained ID, keeps the
+requested noteId and that original member's own state in `note`, and returns the
+family's original revisions and histories without rewriting their IDs. `members`
+exposes each retained original's own summary; `family` is the coalesced list/feed
+summary. A legacy alias that never had its own stored history resolves to the
+member named by its original source binding. A link never substitutes current
+pane pixels or context for original saved data.
+
+`notes.list {filter:{legacyFrameId}}` supports saved-local reconciliation when
+an old frame's original service/source-event metadata is unavailable. It finds
+candidates by original frame identity; retrieve and compare their original
+capture/context before importing. An ID or URL alone does not prove pixel
+identity. Unknown `NotesLegacy.installationId`, `sourceId` and `committedAt` may
+be omitted or null. Never invent a service identity, receipt time or geometry.
+Keep raw original bytes and fields, and retain an ambiguous or failed local
+record for retry instead of silently discarding or merging it.
+
+Aliasing coalesces note-level list/feed rows only. Requests remain in every
+applicable list/wait/get projection under their original noteId, revisionId and
+requestId, including pending and accepted alias work. Acceptances and replies
+keep those original identities. Editing or sending against a retained original
+ID uses that member's own revision history. If get returns an older member's
+revision, Send must use that revision's original `noteId` and `revisionId`, not
+combine the canonical summary's noteId with the older revisionId. For example,
+a revision returned as `{noteId: L, revisionId: R}` is sent with
+`notes.send {requestId: Q, noteId: L, revisionId: R, viewId: V}` even when list
+projects it under canonical U. Combining U with R returns `notes_not_found`
+without creating a request or receipt; the original revision and its ID remain
+readable. Edits likewise identify a parent in the addressed member's history.
+
+Explicit Close addressed to the canonical item shown in list/feed closes every
+still-open retained member at that operation's time, preserving every previous
+close time. Close addressed separately to an older original affects only that
+original. Both keep ordinary requests answerable and add no close eligibility
+gate. Linking itself never closes any member.
+
+A family list/feed summary is open while any retained member is open. It uses
+the canonical member's latest revision; `summaryMemberId` names that member.
+If only another member remains, choose the most recently updated retained
+member, breaking ties by noteId. The summary's createdAt is the earliest member
+creation and updatedAt is the latest member update. closedAt is null while any
+member is open, otherwise the latest member closure. All retained member data,
+including original assets and request/reply history, remains until 30 days after
+the last member closes. Linking preserves each member's own closure state; an
+already-closed or expired historical alias never closes a distinct open note.
+Open notes are never automatically deleted.
+
+Links and alias identity metadata survive history expiry so old delivery retries
+cannot create another legacy copy. An explicit linked retry matching that
+remembered tuple returns the original journal receipt even after the revision
+expires; omitting the link also returns the remembered IDs. The first durable
+binding wins. A different note/revision/view tuple returns `notes_conflict`
+without mutation or another journal record. Retain the original work and surface
+this permanent association conflict for reconciliation, rather than replacing it
+with a source gap.
+
+An append whose target revision is not durable returns `notes_link_pending`.
+This is retryable: retain the unchanged original append ID, record, source event
+and sequence, then retry after Notes save succeeds. It is never a record-specific
+rejection or a reason to emit a source gap. New dual-delivered captures therefore
+save Notes before the linked append; pre-upgrade pending journal deliveries keep
+their original append-first migration path. Alias projection changes produce a
+feed reset when needed. Existing journal reader/retention policy remains
+unchanged until the separate preservation transition is established.
+
+`notes.get.journalRecords` returns original source projections and provenance for
+linked captures as well as legacy revisions. Records are readable independently
+of the journal feed, keep their original fields/geometry and point to verified
+clean assets. They are attached to authoritative Notes and expire with those
+notes; they are not a permanent per-frame archive. Material already present in
+an immutable legacy revision is reused rather than copied again. Source receipt
+identity metadata alone remains after expiry for safe old-source retries.
+
+Startup backfill reuses original retained journal records. If an older Notes
+projection has a different derived shape, a still-retained body must match its
+original record and clean asset. If the body has already expired, retain the
+original save receipt and add only missing source identity metadata; never
+reconstruct or reopen that expired original merely to compare a derived digest.

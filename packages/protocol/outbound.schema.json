@@ -139,9 +139,6 @@
     },
     {
       "$ref": "#/$defs/NotesChanged"
-    },
-    {
-      "$ref": "#/$defs/NotesRequeue"
     }
   ],
   "$defs": {
@@ -4217,6 +4214,9 @@
         },
         "record": {
           "$ref": "#/$defs/ProducerRecord"
+        },
+        "notesRevision": {
+          "$ref": "#/$defs/NotesRevisionLink"
         }
       },
       "required": [
@@ -5461,6 +5461,21 @@
               "type": "null"
             }
           ]
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "canonicalNoteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summaryMemberId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -5660,6 +5675,10 @@
         "responderId": {
           "type": "string",
           "minLength": 1
+        },
+        "legacyFrameId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [],
@@ -5719,6 +5738,9 @@
           "items": {
             "$ref": "#/$defs/Blob"
           }
+        },
+        "journalSource": {
+          "$ref": "#/$defs/NotesJournalSource"
         }
       },
       "required": [
@@ -5814,7 +5836,12 @@
         "requestId",
         "responderId"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "acceptingConversationRef": [
+          "acceptanceId"
+        ]
+      }
     },
     "NotesReplyWrite": {
       "type": "object",
@@ -6045,6 +6072,21 @@
           "items": {
             "$ref": "#/$defs/NotesAcceptance"
           }
+        },
+        "journalRecords": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesJournalMaterial"
+          }
+        },
+        "family": {
+          "$ref": "#/$defs/NotesSummary"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NotesSummary"
+          }
         }
       },
       "required": [
@@ -6256,10 +6298,26 @@
           "type": "object"
         },
         "installationId": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "sourceId": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "windowId": {
           "oneOf": [
@@ -6282,7 +6340,14 @@
           ]
         },
         "committedAt": {
-          "type": "integer"
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "cleanImage": {
           "$ref": "#/$defs/NotesAsset"
@@ -6293,11 +6358,8 @@
       },
       "required": [
         "record",
-        "installationId",
-        "sourceId",
         "windowId",
         "paneId",
-        "committedAt",
         "cleanImage"
       ],
       "additionalProperties": false
@@ -6369,28 +6431,78 @@
       ],
       "additionalProperties": false
     },
-    "NotesRequeue": {
+    "NotesJournalSource": {
       "type": "object",
       "properties": {
-        "v": {
-          "const": 1
-        },
-        "type": {
-          "const": "notes.requeue"
-        },
-        "id": {
+        "installationId": {
           "type": "string",
           "minLength": 1
         },
-        "retirementId": {
+        "sourceEpoch": {
           "type": "string",
           "minLength": 1
         },
-        "requestId": {
+        "sourceEventId": {
           "type": "string",
           "minLength": 1
         },
-        "acceptanceId": {
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "installationId",
+        "sourceEpoch",
+        "sourceEventId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesRevisionLink": {
+      "type": "object",
+      "properties": {
+        "noteId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revisionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "noteId",
+        "revisionId",
+        "viewId"
+      ],
+      "additionalProperties": false
+    },
+    "NotesJournalMaterial": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "type": "object"
+        },
+        "installationId": {
           "oneOf": [
             {
               "type": "string",
@@ -6401,28 +6513,81 @@
             }
           ]
         },
-        "responderId": {
+        "sourceId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "windowId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paneId": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "committedAt": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanImage": {
+          "$ref": "#/$defs/NotesAsset"
+        },
+        "conversationRef": {
+          "type": "string"
+        },
+        "noteId": {
           "type": "string",
           "minLength": 1
         },
-        "acceptingConversationRef": {
+        "revisionId": {
           "type": "string",
           "minLength": 1
         },
-        "retired": {
-          "const": true
+        "viewId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
-        "v",
-        "type",
-        "id",
-        "retirementId",
-        "requestId",
-        "acceptanceId",
-        "responderId",
-        "acceptingConversationRef",
-        "retired"
+        "record",
+        "windowId",
+        "paneId",
+        "cleanImage",
+        "noteId",
+        "revisionId",
+        "viewId"
       ],
       "additionalProperties": false
     }

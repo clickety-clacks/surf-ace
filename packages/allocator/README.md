@@ -17,8 +17,13 @@ it is distinct from transfer completion and responder acceptance.
 
 Save/Done creates no request or wake. Only Send creates work for `notes.wait`
 consumers. The optional harness bridge consumes routed pending requests,
-resolves the captured conversation reference and records retired destinations
-with `notes.unassign`; bridge and CLI implementation are separate components.
+resolves the captured conversation reference for pending work and records retired
+destinations with `notes.unassign`. Acceptance is final, including when the
+accepting conversation ends. Pending-only unassignment is serialized against
+acceptance; an already accepted or answered request returns a durable
+`applied: false` receipt and keeps its original ownership/history. Explicit claim
+IDs and optional accepting provenance remain, but there is no retirement requeue
+operation or accepted-session lifecycle observation.
 
 `fleet.sql` initializes the Notes tables alongside fleet state. Revisions,
 original image blobs and request/reply history are authoritative; the coalesced
@@ -26,6 +31,14 @@ Notes change feed has no reader acknowledgements or unread retention barrier.
 Closed notes expire after 30 days on store maintenance/access, while open notes
 are never automatically deleted. Minimal receipt tombstones prevent a late
 retry from resurrecting an expired note or duplicating a request/reply.
+
+New dual-delivered captures explicitly bind their original journal source to
+the offline-minted Notes revision. `notes.save.journalSource` commits the binding
+with the capture; `annotation.append.notesRevision` preserves the original event
+and sequence outside its canonical payload. Old backfilled IDs remain readable
+aliases with immutable history while list/feed expose one canonical note. The
+shared contract describes older-peer retries, frame candidate lookup and unknown
+legacy provenance; clients must preserve original local bytes and operations.
 
 Retained completed annotation frames are copied before startup compaction,
 one image at a time. New completed frames are preserved in the same witnessed
