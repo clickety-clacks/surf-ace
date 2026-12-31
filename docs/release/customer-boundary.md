@@ -97,12 +97,50 @@ and tooling identity and original assembly run/attempt. Retain blocked reports
 as well as clean reports with release-owner evidence. A stand-in reader verifies
 wiring only and cannot clear a real release.
 
-Put the resulting full JSON at an owner-controlled report URL. Dispatch the same
-immutable tooling tag with `phase=publish-prepared`, the same product tag/commit,
-`prepared_run_id`, `qualification_artifact_id` and `customer_reader_report_url`.
-Prepare jobs are skipped in this phase. No reserved URL or failed-job retry is
-needed. There is one publication path: the existing publisher, now entered only
-by publish-prepared.
+Submit Check B directly with `customer_reader_report_json`; no public report host
+or model credential is needed. Retain the full original report with release-owner
+evidence. For the dispatch copy, remove only the duplicate `skipped_files` list:
+the qualified inventory already retains every skipped file and reason. All
+findings, errors, blankness, read coverage and candidate identity fields stay
+unchanged and go through the same verifier.
+
+```sh
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+report = json.loads(Path("check-b.json").read_text())
+report.pop("skipped_files", None)
+Path("check-b-dispatch.json").write_text(json.dumps(report, separators=(",", ":")))
+PYTHON
+
+gh workflow run release-tightbeam.yml --ref "$TOOLING_TAG" \
+  -f phase=publish-prepared \
+  -f product_tag="$PRODUCT_TAG" -f tooling_tag="$TOOLING_TAG" \
+  -f product_commit="$PRODUCT_COMMIT" -f prepared_run_id="$PREPARED_RUN_ID" \
+  -f qualification_artifact_id="$QUALIFICATION_ARTIFACT_ID" \
+  -F customer_reader_report_json=@check-b-dispatch.json
+```
+
+Alternatively, an already authorized owner-controlled report URL can be supplied
+as `customer_reader_report_url`. Supply exactly one transport; missing or
+ambiguous inputs are refused, as are malformed or mismatched reports. Input data
+enters the workflow through environment variables and quoted arguments, never
+shell source. Both transports feed the exact same evidence verifier.
+
+GitHub documents a [65,535-character limit for workflow-dispatch inputs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
+Representative size evidence from the 17-surface published v0.3.12 inventory and
+a protocol stand-in reader (not a real model verdict): the full pretty report
+was 658,095 bytes because it repeated 3,136 skip rows. Removing only
+`skipped_files` and compacting JSON produced 2,148 ASCII characters; a sample
+complete dispatch request with the other release inputs was 2,614 characters.
+Measure the actual dispatch copy because paths, retries and findings vary. This
+is size evidence, not a new application limit or release acceptance.
+
+The same immutable tooling tag must be used for prepare and publish-prepared.
+Integrate this transport support before choosing that tooling tag and preparing;
+a successful prepare pins its tooling SHA. The independently selected product
+commit can stay the same. Prepare jobs remain skipped during publish-prepared,
+and there is still one publication path: the existing publisher.
 
 Before using the handoff, publication checks GitHub's prepare-run workflow,
 immutable tooling commit, exact successful qualification attempt and retained

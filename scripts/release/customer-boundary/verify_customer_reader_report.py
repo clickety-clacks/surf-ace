@@ -59,13 +59,20 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('payload', 'evidence', 'allowlist', 'output'):
         p.add_argument('--' + name, required=True, type=Path)
-    for name in ('report-url', 'run-id', 'source-commit', 'tooling-commit'):
+    p.add_argument('--report-json', default='')
+    p.add_argument('--report-url', default='')
+    for name in ('run-id', 'source-commit', 'tooling-commit'):
         p.add_argument('--' + name, required=True)
     a = p.parse_args()
     result = dict(clean=False, errors=[])
     try:
-        with urllib.request.urlopen(a.report_url, timeout=60) as response:
-            raw = response.read()
+        if bool(a.report_json) == bool(a.report_url):
+            raise ValueError('Provide exactly one Check B report: --report-json or --report-url')
+        if a.report_json:
+            raw = a.report_json
+        else:
+            with urllib.request.urlopen(a.report_url, timeout=60) as response:
+                raw = response.read()
         reading = json.loads(raw)
         # Keep the complete supplied clean/blocked report for release-owner evidence.
         result['reader_report'] = reading

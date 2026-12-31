@@ -1362,10 +1362,12 @@ else:
   };
   const committedAllowlist = path.join(customerBoundary, "allowlist.json");
   assert.deepEqual(JSON.parse(await fs.readFile(committedAllowlist, "utf8")).entries, [], "the exact-approval allowlist ships empty");
-  const publish = async (candidate, evidence, reportPath, { runId = "7001", tooling = "b".repeat(40), allowlist = committedAllowlist } = {}) => {
+  const publish = async (candidate, evidence, reportPath, { runId = "7001", tooling = "b".repeat(40), allowlist = committedAllowlist, reportJson, reportUrl } = {}) => {
     const output = path.join(workspace, `publish-${Math.random().toString(16).slice(2)}.json`);
     const result = customerScript("verify_customer_reader_report.py", [
-      "--payload", candidate.outputDir, "--evidence", evidence, "--report-url", `file://${reportPath}`,
+      "--payload", candidate.outputDir, "--evidence", evidence,
+      ...(reportJson !== undefined ? ["--report-json", reportJson] : []),
+      ...(reportUrl !== undefined ? ["--report-url", reportUrl] : reportJson === undefined ? ["--report-url", `file://${reportPath}`] : []),
       "--run-id", runId, "--source-commit", TIGHTBEAM.candidateCommit, "--tooling-commit", tooling,
       "--allowlist", allowlist, "--output", output,
     ]);
@@ -1448,6 +1450,50 @@ else:
   assert.deepEqual(retried.reader_report, cleanB.report, "publication evidence retains the exact supplied report");
   assert.deepEqual(await candidateDigests(clean.outputDir), before, "publication used the bytes A and B read");
   assert.equal(JSON.parse(await fs.readFile(assembled.inventory, "utf8")).candidate_identity.run_attempt, "1");
+
+  // The release owner can submit the same B evidence inline, without hosting a URL.
+  const inlineReport = { ...cleanB.report };
+  delete inlineReport.skipped_files; // The exact qualified inventory already retains this duplicate list.
+  const inlineJson = JSON.stringify(inlineReport);
+  const inline = await publish(clean, assembled.evidence, undefined, { reportJson: inlineJson });
+  assert.equal(inline.status, 0, JSON.stringify(inline.errors));
+  assert.deepEqual(inline.reader_report, inlineReport);
+  for (const [label, options] of [
+    ["missing", { reportJson: "", reportUrl: "" }],
+    ["malformed", { reportJson: "{broken JSON" }],
+    ["both transports", { reportJson: inlineJson, reportUrl: `file://${ownerReport}` }],
+    ["mismatched candidate", { reportJson: JSON.stringify({ ...inlineReport, inventory_sha256: "0".repeat(64) }) }],
+    ["blocked", { reportJson: JSON.stringify({ ...inlineReport, clean: false }) }],
+  ]) {
+    const refusedInline = await publish(clean, assembled.evidence, undefined, options);
+    assert.equal(refusedInline.status, 1, label);
+    assert.equal(refusedInline.clean, false, label);
+    assert.ok(refusedInline.errors.length > 0, `${label} evidence is retained`);
+  }
+
+  // Execute the actual workflow shell with report data delivered only by env.
+  const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
+  const stepStart = workflow.indexOf("      - name: Require clean Check B for the exact candidate without rebuilding\n");
+  const runStart = workflow.indexOf("        run: |\n", stepStart) + "        run: |\n".length;
+  const runEnd = workflow.indexOf("      - name:", runStart);
+  const transportScript = workflow.slice(runStart, runEnd).replace(/^ {10}/gm, "");
+  assert.ok(!transportScript.includes("${{ inputs."), "input expressions never become shell code");
+  const transportRoom = await temporary(t);
+  for (const [name, target] of [["tooling", repository], ["release", clean.outputDir], ["customer-evidence", assembled.evidence]]) {
+    await fs.symlink(target, path.join(transportRoom, name), "dir");
+  }
+  const marker = path.join(transportRoom, "report-was-shell-code");
+  const quotedReport = { ...inlineReport, transport_probe: `quotes '\" and $(touch ${marker}) and \`shell text\`\nsecond line` };
+  const transport = spawnSync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", transportScript], {
+    cwd: transportRoom, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
+      REPORT_JSON: JSON.stringify(quotedReport), REPORT_URL: "", PREPARED_RUN_ID: "7001",
+      PRODUCT_COMMIT: TIGHTBEAM.candidateCommit, GITHUB_SHA: "b".repeat(40) },
+  });
+  assert.equal(transport.status, 0, transport.stdout + transport.stderr);
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(transportRoom, "customer-reader-verification.json"), "utf8")).reader_report,
+    quotedReport, "shell metacharacters arrive as exact report data");
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  assert.deepEqual(await candidateDigests(clean.outputDir), before, "inline transport leaves candidate bytes untouched");
 
   // Blocked B: an exact reader finding blocks; only an exact approval entry clears it.
   const flagged = "Use `surf-ace list` to see panes.";
@@ -1566,6 +1612,7 @@ test("customer release journey: assembly retains A evidence and the publisher re
   assert.ok(publish.indexOf("- name: Verify prepared run and export its qualified artifact identities") <
     publish.indexOf("- name: Download customer-boundary evidence from candidate assembly"), "the handoff is verified before evidence is used");
   assert.match(job("qualify"), /CUSTOMER_BOUNDARY_ARTIFACT_ID: \$\{\{ needs\.assemble\.outputs\.customer_boundary_artifact_id \}\}/);
+  assert.match(publish, /REPORT_JSON: \$\{\{ inputs\.customer_reader_report_json \}\}/);
   assert.match(publish, /REPORT_URL: \$\{\{ inputs\.customer_reader_report_url \}\}/);
   assert.match(publish, /--allowlist tooling\/scripts\/release\/customer-boundary\/allowlist\.json/);
 });
