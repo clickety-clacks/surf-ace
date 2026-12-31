@@ -7940,13 +7940,16 @@ extension SurfAceRuntime {
         try await adapter.outboundEdit { state in
             var records = state.outbound?.localNotes ?? []
             guard records.contains(where: { $0.revisionId == note.revisionId }) else { throw CancellationError() }
+            let priorRequestId = note.history?["requests"]?.fleetArray?.compactMap(\.fleetObject).last(where: {
+                $0["revisionId"]?.fleetString == note.revisionId && $0["viewId"]?.fleetString == viewId
+            })?["requestId"]?.fleetString
             if let index = records.firstIndex(where: { $0.revisionId == note.revisionId && $0.viewId == viewId }) {
-                records[index].requestId = records[index].requestId ?? UUID().uuidString.lowercased()
+                records[index].requestId = records[index].requestId ?? priorRequestId ?? UUID().uuidString.lowercased()
             } else {
                 var request = note
                 request.localId = UUID().uuidString.lowercased()
                 request.requestViewId = viewId
-                request.requestId = UUID().uuidString.lowercased()
+                request.requestId = priorRequestId ?? UUID().uuidString.lowercased()
                 request.sendReceipt = nil
                 request.journalLinked = true
                 records.append(request)
