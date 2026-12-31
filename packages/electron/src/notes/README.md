@@ -89,3 +89,12 @@ the edited ink/preview and note text change in the child revision. For a note
 with multiple saved views, Edit saved view edits the selected capture and Send
 pins that selected view once when its durable request is created. Older queued
 requests retain their existing first-view default and original payload.
+
+The renderer waits for the current draft's image to decode and paint, and for a
+blank sheet's clean image to commit locally, before allowing text/ink or
+Done/Send. Those actions await that specific render, so an older canvas cannot
+supply a new draft's marked preview. Failed decode or clean-image persistence
+keeps the private original and offers Retry; it never writes a stale preview.
+Note new view first preserves current edits without parking the active draft.
+A replacement capture/save failure leaves that original active in both the
+controller and renderer, with its private edits and recoverable error intact.
