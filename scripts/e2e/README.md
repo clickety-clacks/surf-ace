@@ -159,7 +159,9 @@ the isolated Ops allocation and cleanup procedure above.
 The association readback assertions also consume `notes.get.journalRecords` on
 source revision `8daed44f075278a9dc1bab4c77cc0aad6d5f6e74`: the display's original
 linked frame must remain queryable with the same epoch/event/sequence, geometry,
-ink, context and clean-image identity. This covers material produced through the
+ink, context and clean-image identity. Its raw record must equal the display's
+original append (only the transfer lease removed), and its source, window and pane
+IDs must equal the public journal event's projected source. This covers material produced through the
 display journey; it does not substitute for historical raw-import or old-peer
 upgrade coverage. The compatible service/display pair remains pending until
 the service's distinct linked-revision-not-durable response matches the consumer.

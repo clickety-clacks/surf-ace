@@ -1145,8 +1145,12 @@ productExercise: try {
         const originalMaterial = savedHistory.journalRecords?.find(material =>
           material.record.sourceEventId === queued.sourceEventId && material.revisionId === migratedIdentity);
         assert(originalMaterial, "Store readback retains the display's linked original journal material");
-        assert.deepEqual(canonicalWireRecord(originalMaterial.record), canonicalWireRecord(portableEvent.record),
-          "Store recovery returns original source epoch/event/sequence, frame geometry, ink and context");
+        // The store keeps the display's raw append (window/pane refs and
+        // assignments); the public journal event projects that source.
+        assert.deepEqual(canonicalWireRecord(originalMaterial.record), canonicalWireRecord(frameAttempts()[0].record),
+          "Store recovery returns the original append: source epoch/event/sequence, frame geometry, ink and context");
+        assert.deepEqual({ sourceId: originalMaterial.sourceId, windowId: originalMaterial.windowId, paneId: originalMaterial.paneId },
+          portableEvent.record.source, "Store recovery identifies the same public source as the journal event");
         assert.deepEqual(originalMaterial.cleanImage, migratedNote.revision.views[0].cleanImage,
           "Store recovery retains the original clean image identity");
         assert.equal(originalMaterial.viewId, migratedNote.revision.views[0].viewId);
