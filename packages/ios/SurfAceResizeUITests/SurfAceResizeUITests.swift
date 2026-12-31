@@ -1031,7 +1031,9 @@ final class SurfAceResizeUITests: XCTestCase {
     @MainActor
     private func waitForInk(_ canvas: XCUIElement, _ message: String, _ condition: @escaping (Int) -> Bool) {
         let observed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            condition(self.inkPixelCount(canvas))
+            // An unreadable capture never satisfies a wait; the wait then fails.
+            guard let count = self.inkPixels(canvas) else { return false }
+            return condition(count)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 10), .completed, message)
     }
@@ -1040,13 +1042,23 @@ final class SurfAceResizeUITests: XCTestCase {
     // screen capture, so a canvas clipped by the sheet never yields an empty element image.
     @MainActor
     private func inkPixelCount(_ element: XCUIElement) -> Int {
+        guard let count = inkPixels(element) else {
+            XCTFail("The visible canvas region could not be captured: \(visibleCanvasRect(element))")
+            return 0
+        }
+        return count
+    }
+
+    // nil when no visible canvas region or screen capture is available.
+    @MainActor
+    private func inkPixels(_ element: XCUIElement) -> Int? {
         let rect = visibleCanvasRect(element)
-        guard rect.width >= 1, rect.height >= 1 else { return 0 }
+        guard rect.width >= 1, rect.height >= 1 else { return nil }
         let screen = XCUIScreen.main.screenshot().image
         let scale = screen.scale
         let pixelsRect = CGRect(x: rect.minX * scale, y: rect.minY * scale,
                                 width: rect.width * scale, height: rect.height * scale).integral
-        guard let image = screen.cgImage?.cropping(to: pixelsRect) else { return 0 }
+        guard let image = screen.cgImage?.cropping(to: pixelsRect) else { return nil }
         let width = image.width, height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
@@ -1056,7 +1068,7 @@ final class SurfAceResizeUITests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard rendered else { return 0 }
+        guard rendered else { return nil }
         var count = 0
         for index in stride(from: 0, to: pixels.count, by: 4)
         where abs(Int(pixels[index]) - 242) <= 28 && abs(Int(pixels[index + 1]) - 101) <= 28 &&
