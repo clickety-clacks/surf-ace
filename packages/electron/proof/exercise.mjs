@@ -684,8 +684,21 @@ productExercise: try {
         // click must arrive on the intended list position for the intended
         // entry (identified through the composer's own state at click time).
         // A missing or misplaced click fails at once with both recorded.
+        // Every DevTools call in a list press is bounded (15s overall to find
+        // the entry, 2s for the click to arrive); an unanswered call fails the
+        // press with what was observed instead of waiting for the job deadline.
         const listClick = async (list, entries, id, what) => {
-          await run(`(() => {
+          const deadline = Date.now() + 15_000;
+          const left = () => Math.max(1, deadline - Date.now());
+          const fail = (reason, details) => {
+            throw new Error(`The ${what} press ${reason}: ${JSON.stringify(details)}`);
+          };
+          const read = async (expression, ms, step) => {
+            const reply = await probe(expression, ms);
+            if (reply.cdp !== "ok") fail(`could not ${step}`, reply);
+            return reply.value;
+          };
+          await read(`(() => {
             if (window.e2eListClicks) return true;
             window.e2eListClicks = [];
             addEventListener("click", event => {
@@ -697,34 +710,44 @@ productExercise: try {
                 id: (list === "drafts" ? state.drafts : state.notes)[index]?.id ?? null });
             }, { capture: true });
             return true;
-          })()`);
-          const target = await until(() => run(`(() => {
-            const index = ${entries}.findIndex(entry => entry.id === ${JSON.stringify(id)});
-            const node = document.querySelectorAll("#${list} button")[index];
-            if (index < 0 || !node || node.disabled || !node.offsetParent) return;
-            node.scrollIntoView({ block: "center" });
-            const rect = node.getBoundingClientRect();
-            return { list: "${list}", index, id: ${JSON.stringify(id)}, text: node.textContent,
-              x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, seen: window.e2eListClicks.length };
-          })()`), Boolean);
-          await mouse("mousePressed", target.x, target.y, 1);
-          await mouse("mouseReleased", target.x, target.y, 0);
-          const deadline = Date.now() + 2_000;
+          })()`, left(), "observe clicks");
+          let target;
+          while (!target) {
+            target = await read(`(() => {
+              const index = ${entries}.findIndex(entry => entry.id === ${JSON.stringify(id)});
+              const node = document.querySelectorAll("#${list} button")[index];
+              if (index < 0 || !node || node.disabled || !node.offsetParent) return null;
+              node.scrollIntoView({ block: "center" });
+              const rect = node.getBoundingClientRect();
+              return { list: "${list}", index, id: ${JSON.stringify(id)}, text: node.textContent,
+                x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, seen: window.e2eListClicks.length };
+            })()`, left(), "find the entry");
+            if (!target && Date.now() >= deadline) fail("found no enabled entry within 15000ms", { list, id });
+            if (!target) await pause(40);
+          }
+          for (const [type, buttons] of [["mousePressed", 1], ["mouseReleased", 0]]) {
+            const reply = await within("Input.dispatchMouseEvent",
+              { type, x: target.x, y: target.y, button: "left", buttons, clickCount: 1 }, 5_000);
+            if (reply.cdp !== "ok") fail(`could not dispatch ${type}`, { intended: target, reply });
+          }
+          const arrival = Date.now() + 2_000;
           let clicks = [];
-          while (Date.now() < deadline) {
-            clicks = await run(`window.e2eListClicks.slice(${target.seen})`);
+          while (Date.now() < arrival) {
+            const reply = await probe(`window.e2eListClicks.slice(${target.seen})`, Math.max(1, arrival - Date.now()));
+            if (reply.cdp === "ok") clicks = reply.value;
             if (clicks.length) break;
             await pause(40);
           }
           if (clicks.some(click => click.list === list && click.index === target.index && click.id === id)) return;
-          throw new Error(`The ${what} press ${clicks.length ? "clicked another entry" : "produced no click within 2000ms"}: ` +
-            JSON.stringify({ intended: target, observed: clicks }));
+          fail(clicks.length ? "clicked another entry" : "produced no click within 2000ms", { intended: target, observed: clicks });
         };
         // A bounded read: its own CDP ID and listener, removed on reply or
         // timeout, so a late reply can never answer another request (command()
         // reuses ID 1 and waits indefinitely).
         let probeId = 2_000_000;
-        const probe = (expression, ms) => new Promise((resolve) => {
+        const probe = (expression, ms) => within("Runtime.evaluate", { expression, returnByValue: true }, ms);
+        // Any DevTools call under a bound, with the same isolation as probe.
+        const within = (method, params, ms) => new Promise((resolve) => {
           const id = ++probeId;
           const finish = (value) => {
             clearTimeout(timer);
@@ -737,12 +760,12 @@ productExercise: try {
             if (response.error) finish({ cdp: "error", error: response.error.message });
             else if (response.result.exceptionDetails) finish({ cdp: "exception",
               error: response.result.exceptionDetails.exception?.description ?? response.result.exceptionDetails.text });
-            else finish({ cdp: "ok", value: response.result.result.value });
+            else finish({ cdp: "ok", value: response.result.result?.value });
           };
           const timer = setTimeout(() => finish({ cdp: "no response" }), Math.max(ms, 1));
           socket.addEventListener("message", reply);
           try {
-            socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+            socket.send(JSON.stringify({ id, method, params }));
           } catch (error) { finish({ cdp: "send failed", error: String(error) }); }
         });
         return {
@@ -2056,12 +2079,14 @@ productExercise: try {
           await savedStep("opening the answered saved view", () => notes.openSaved(pendingSend.revision.revisionId));
           await savedStep("the saved view's replies", () => until(() => notes.run('document.getElementById("replies").textContent'),
             value => value?.includes("The captured view is understood.")));
-          assert(await notes.run('document.getElementById("text").readOnly && !document.getElementById("saved-actions").hidden'));
+          assert(await savedStep("the saved view's read-only state",
+            () => notes.run('document.getElementById("text").readOnly && !document.getElementById("saved-actions").hidden')));
           // The viewer writes the replies before it decodes the clean image and
           // marks the same saved view ready only after painting it.
           await savedStep("the saved view's repaint", () => until(() => notes.run(`ready &&
             selected?.id === ${JSON.stringify(pendingSend.revision.revisionId)} && !active`), Boolean));
-          assert(await notes.run("picture?.naturalWidth > 0"), "The saved view repaints from its own clean image");
+          assert(await savedStep("the saved view's picture read", () => notes.run("picture?.naturalWidth > 0")),
+            "The saved view repaints from its own clean image");
 
           // Explicit Send from the pane marker, offline, then retry.
           partitioned = true;
