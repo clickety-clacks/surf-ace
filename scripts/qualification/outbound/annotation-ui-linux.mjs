@@ -11,15 +11,23 @@ const exec = promisify(execFile);
 const readJson = async path => JSON.parse(await readFile(path, "utf8"));
 const phases = new Set(["seed-first", "save-first-offline", "observe-upgrade-offline"]);
 
+// The deadline bounds each read too: a read still pending when it passes
+// ends the wait (CDP calls are separately bounded and release their listeners).
 async function observeWhen(description, read, timeout = 30_000) {
   const deadline = AbortSignal.timeout(timeout);
+  const expired = new Promise(resolve => deadline.addEventListener("abort", () => resolve(undefined), { once: true }));
   while (!deadline.aborted) {
-    const value = await read(deadline);
+    const value = await Promise.race([Promise.resolve().then(() => read(deadline)), expired]);
     if (value) return value;
-    await delay(75);
+    if (deadline.aborted) break;
+    await Promise.race([delay(75), expired]);
   }
   throw new Error(`Timed out waiting for ${description}`);
 }
+
+// Diagnostic reads never throw and never outlast their bound.
+const bounded = (work, ms = 5_000) => Promise.race([Promise.resolve().then(work),
+  delay(ms).then(() => `unavailable: no result within ${ms}ms`)]).catch(error => `unavailable: ${error}`);
 
 function findPane(tree, ref) {
   if ("ref" in tree) return tree.ref === ref ? tree : undefined;
@@ -50,16 +58,25 @@ async function installation(profile) {
 
 function openDevtools(url) {
   const socket = new WebSocket(url);
+  let nextId = 0;
   const target = {
     close: () => socket.close(),
     opened: new Promise((resolve, reject) => {
       socket.addEventListener("open", resolve, { once: true });
       socket.addEventListener("error", reject, { once: true });
     }),
-    async call(method, params = {}) {
+    // Each call has its own ID and a bound; its listeners are removed on
+    // reply, close or timeout, so a late reply cannot answer a later call.
+    async call(method, params = {}, timeout = 15_000) {
       return new Promise((resolve, reject) => {
+        const id = ++nextId;
         const controller = new AbortController();
         const options = { signal: controller.signal };
+        const timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`Chromium DevTools did not answer ${method} within ${timeout}ms`));
+        }, timeout);
+        controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
         const fail = () => {
           controller.abort();
           reject(new Error(`Chromium DevTools closed during ${method}`));
@@ -68,12 +85,17 @@ function openDevtools(url) {
         socket.addEventListener("close", fail, options);
         socket.addEventListener("message", ({ data }) => {
           const reply = JSON.parse(data);
-          if (reply.id !== 1) return;
+          if (reply.id !== id) return;
           controller.abort();
           if (reply.error) reject(new Error(reply.error.message));
           else resolve(reply.result);
         }, options);
-        socket.send(JSON.stringify({ id: 1, method, params }));
+        try {
+          socket.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          controller.abort();
+          reject(error);
+        }
       });
     },
   };
@@ -195,8 +217,11 @@ const overlayButton = caption => `[...document.querySelectorAll("button")].find(
 
 async function pressOverlayButton(overlay, xdo, window, point, caption, failure) {
   const label = `${caption} control`;
+  // The listeners stay on the overlay page across presses, so the intended
+  // button is replaced on every press rather than captured once.
   await evaluate(overlay, `(() => {
     window.qualificationInput = [];
+    window.qualificationTarget = () => ${overlayButton(caption)};
     if (window.qualificationListening) return true;
     window.qualificationListening = true;
     for (const type of ["pointerover", "pointermove", "pointerdown", "pointerup", "click"]) {
@@ -205,7 +230,7 @@ async function pressOverlayButton(overlay, xdo, window, point, caption, failure)
         const button = event.target.closest?.("button");
         window.qualificationInput.push({ type, x: event.clientX, y: event.clientY,
           button: button ? button.getAttribute("aria-label") ?? button.textContent : null,
-          onTarget: !!button && button === ${overlayButton(caption)} });
+          onTarget: !!button && button === window.qualificationTarget?.() });
       }, { capture: true });
     }
     return true;
@@ -228,7 +253,7 @@ async function pressOverlayButton(overlay, xdo, window, point, caption, failure)
       await evaluate(overlay, `!!(${overlayButton(caption)})?.matches(":hover")`) ||
       (await input()).some(event => event.onTarget && (event.type === "pointerover" || event.type === "pointermove")), 5_000);
   } catch (error) {
-    await failure(`${caption}-pointer`, { point, input: await input().catch(String), geometry: await geometry().catch(String) });
+    await failure(`${caption}-pointer`, { point, input: await bounded(input), geometry: await bounded(geometry) });
     throw error;
   }
   await exec(xdo, ["click", "1"]);
@@ -236,7 +261,7 @@ async function pressOverlayButton(overlay, xdo, window, point, caption, failure)
     await observeWhen(`the ${label} to receive the host click`, async () => (await input())
       .some(event => event.onTarget && event.type === "click"), 5_000);
   } catch (error) {
-    await failure(`${caption}-click`, { point, input: await input().catch(String), geometry: await geometry().catch(String) });
+    await failure(`${caption}-click`, { point, input: await bounded(input), geometry: await bounded(geometry) });
     throw error;
   }
 }
@@ -286,7 +311,7 @@ async function draw(chrome, xdo, window, selection, phase, evidence, profile, fa
           return reached(value) && value;
         }, 10_000);
       } catch (error) {
-        await failure(`gesture-${name}`, { points, before, drawing: await state().catch(String) });
+        await failure(`gesture-${name}`, { points, before, drawing: await bounded(state) });
         throw error;
       }
     };
@@ -304,7 +329,7 @@ async function draw(chrome, xdo, window, selection, phase, evidence, profile, fa
       await observeWhen("Done to close the drawing in the intended pane",
         async () => (await evaluate(chrome, drawingState(selection))).closed, 10_000);
     } catch (error) {
-      await failure("done-closure", { drawing: await evaluate(chrome, drawingState(selection)).catch(String) });
+      await failure("done-closure", { drawing: await bounded(() => evaluate(chrome, drawingState(selection))) });
       throw error;
     }
   }
@@ -344,11 +369,12 @@ async function main(phase, contextPath) {
   const chrome = await connectChrome(selection.profile, selection);
   // Bounded fixture evidence for a failed step: what the driver observed, a
   // chrome screenshot and the profile's installation file at that moment.
+  // Never throws, so the caller's named failure is the one reported.
   const failure = async (name, details) => {
     const base = join(evidence, `input-failure-${name}`);
-    await writeFile(`${base}.json`, JSON.stringify({ phase, step: name, ...details }, null, 2) + "\n").catch(() => {});
-    await Promise.race([screenshot(chrome, `${base}.png`), delay(5_000)]).catch(() => {});
-    await copyFile(join(selection.profile, "outbound", "installation.json"), `${base}-installation.json`).catch(() => {});
+    await bounded(() => writeFile(`${base}.json`, JSON.stringify({ phase, step: name, ...details }, null, 2) + "\n"));
+    await bounded(() => screenshot(chrome, `${base}.png`));
+    await bounded(() => copyFile(join(selection.profile, "outbound", "installation.json"), `${base}-installation.json`));
   };
   try {
     const savedBefore = selection.pane.drawings?.[target.entryId]?.eventId;
@@ -364,7 +390,7 @@ async function main(phase, contextPath) {
       return { frame: drawing.frame, pending };
     }).catch(async error => {
       await failure("commit", { savedBefore,
-        drawing: chrome.legacy ? "legacy" : await evaluate(chrome, drawingState(selection)).catch(String) });
+        drawing: chrome.legacy ? "legacy" : await bounded(() => evaluate(chrome, drawingState(selection))) });
       throw error;
     });
     assert.ok(saved.frame.strokes.some(stroke => stroke.points.length >= 2), "Committed drawing has no pointer stroke");
