@@ -659,8 +659,8 @@ private struct SurfAceNotesPanel: View {
 
     private func save(_ draft: SurfAceComposerDraft, send: Bool) {
         run {
-            try await runtime.saveComposer(draft.id, send: send)
-            savedRevisionId = draft.revisionId; savedViewId = draft.viewId; draftId = nil
+            savedRevisionId = try await runtime.saveComposer(draft.id, send: send)
+            savedViewId = draft.viewId; draftId = nil
         }
     }
 

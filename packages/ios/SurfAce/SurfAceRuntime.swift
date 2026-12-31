@@ -7792,12 +7792,12 @@ extension SurfAceRuntime {
         return draft.id
     }
 
-    func saveComposer(_ id: String, send: Bool) async throws {
+    func saveComposer(_ id: String, send: Bool) async throws -> String {
         let job = enqueueComposer(id) { try await self.commitComposer(id, send: send) }
-        try await job.value
+        return try await job.value
     }
 
-    private func commitComposer(_ id: String, send: Bool) async throws {
+    private func commitComposer(_ id: String, send: Bool) async throws -> String {
         guard let edited = composerDraft(id) else { throw CancellationError() }
         // Persist private bytes before rendering or touching either delivery outbox.
         let draft = try await persistComposer(edited)
@@ -7865,6 +7865,7 @@ extension SurfAceRuntime {
         }
         projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
         outboundAnnotationDelivery.wake(); retryNotesSync()
+        return draft.revisionId
     }
 
     private func composerFrame(_ draft: SurfAceComposerDraft) throws -> CompletedAnnotationFrame {
