@@ -1639,14 +1639,34 @@ productExercise: try {
         const recordsBeforePending = await outboxIds();
         const heldStaging = profileStore + ".new";
         let pendingStrokes;
+        // Observe the composer's own Notes command seam from the test side:
+        // each command's action, payload and settlement. Product code is unchanged.
+        assert(await notes.run(`(() => {
+          if (typeof command !== "function") return false;
+          const send = command;
+          window.e2eCommands = [];
+          command = input => {
+            const entry = { action: input.action, text: input.text, strokes: input.strokes?.length, settled: false };
+            window.e2eCommands.push(entry);
+            const result = send(input);
+            result.then(() => { entry.settled = "resolved"; }, () => { entry.settled = "rejected"; });
+            return result;
+          };
+          return true;
+        })()`), "The composer sends Notes commands through its command seam");
+        const commandLog = () => notes.run("structuredClone(window.e2eCommands)");
         await mkdir(heldStaging);
         try {
           await notes.type(" with unsaved edits");
           await notes.ink();
           await until(() => notes.run('document.getElementById("error").textContent'), value => /EISDIR/.test(value ?? ""));
           pendingStrokes = await until(() => notes.run("strokes.map(stroke => stroke.strokeId)"), ids => ids?.length === 1);
-          // Drain every text/ink autosave against the failing directory before
-          // installing the FIFO, so only Done's write can be held by it.
+          // Keep the failing directory until the text and ink autosaves have
+          // both been rejected and nothing else is outstanding, so the FIFO
+          // can only hold Done's write.
+          await until(commandLog, log => log.every(entry => entry.settled) &&
+            log.some(entry => entry.action === "update" && entry.text === pendingText && entry.strokes === 0 && entry.settled === "rejected") &&
+            log.some(entry => entry.action === "update" && entry.text === pendingText && entry.strokes === 1 && entry.settled === "rejected"));
           await until(() => notes.run("Promise.allSettled([...pendingCommands]).then(() => pendingCommands.size)"),
             size => size === 0);
           assert.deepEqual(await draftById(pendingDone.id), persistedPending, "The newest edits are only in the composer");
@@ -1661,17 +1681,25 @@ productExercise: try {
             return true;
           })()`), "The composer prepares external navigation");
           await notes.press("done");
-          // Done is the composer's only pending command, and its Store write is held on the FIFO.
+          // Done is the composer's only outstanding command, and its Store write is held on the FIFO.
+          const doneSent = await until(commandLog, log => log.filter(entry => !entry.settled).length === 1 &&
+            log.find(entry => !entry.settled)?.action === "done");
+          const doneEntry = doneSent.findIndex(entry => !entry.settled);
+          assert.equal(doneSent[doneEntry].text, pendingText, "Done carries the latest text");
+          assert.equal(doneSent[doneEntry].strokes, 1, "Done carries the latest ink");
           await until(() => notes.run('pendingCommands.size === 1 && document.getElementById("done").disabled'), Boolean);
           const taskDir = `/proc/${desktop.pid}/task`;
           await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
             readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
           (waits) => waits.includes("wait_for_partner"));
-          assert(await notes.run("pendingCommands.size === 1"), "Done is still pending when navigation starts");
+          const atBarrier = await commandLog();
+          assert.deepEqual(atBarrier.filter(entry => !entry.settled).map(entry => entry.action), ["done"],
+            "Done's held write is the only outstanding command when navigation starts");
           await pressOverlay(secondLabel, "Recent notes");
           await until(() => notes.run("window.e2eNavigationRequested === true"), Boolean);
           // Release the held Done writer into a closed pipe: that write fails.
           await (await openFile(heldStaging, "r")).close();
+          await until(commandLog, log => log[doneEntry]?.settled === "rejected");
           await until(() => notes.run('document.getElementById("error").textContent'), value => /EPIPE/.test(value ?? ""));
         } finally {
           await rm(heldStaging, { recursive: true, force: true });
