@@ -1961,21 +1961,45 @@ productExercise: try {
       // outcome and canvas readiness at the boundary that failed.
       const offlinePaneId = JSON.stringify(offlinePane.blankEntryId);
       let lastOfflineProbe, lastOfflineToggle;
-      const offlineCdp = async (expression, awaitPromise = false, ms = 5_000) => {
-        const reply = await Promise.race([command(chrome, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise }),
-          pause(ms).then(() => ({ noResponse: true }))]);
-        if (reply.noResponse) return { cdp: "no response" };
-        if (reply.exceptionDetails) return { cdp: "exception", error: reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text };
-        return { cdp: "ok", value: reply.result.value };
-      };
+      // Each request has its own CDP ID and its listener is removed on reply or
+      // timeout, so a late reply to an earlier probe can never answer a later
+      // probe or the toggle (command() reuses ID 1).
+      let offlineRequestId = 1_000_000;
+      const offlineCdp = (expression, awaitPromise = false, ms = 5_000) => new Promise((resolve) => {
+        const id = ++offlineRequestId;
+        const socket = chrome;
+        const finish = (value) => {
+          clearTimeout(timer);
+          socket.removeEventListener("message", reply);
+          resolve(value);
+        };
+        const reply = ({ data }) => {
+          const response = JSON.parse(data);
+          if (response.id !== id) return;
+          if (response.error) finish({ cdp: "error", error: response.error.message });
+          else if (response.result.exceptionDetails) finish({ cdp: "exception",
+            error: response.result.exceptionDetails.exception?.description ?? response.result.exceptionDetails.text });
+          else finish({ cdp: "ok", value: response.result.result.value });
+        };
+        const timer = setTimeout(() => finish({ cdp: "no response" }), ms);
+        socket.addEventListener("message", reply);
+        try {
+          socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise } }));
+        } catch (error) { finish({ cdp: "send failed", error: String(error) }); }
+      });
       async function offlineReady(what, ready, ms = 30_000) {
         const deadline = Date.now() + ms;
         for (;;) {
           lastOfflineProbe = await offlineCdp(`({ title: document.title, readyState: document.readyState,
             toggle: typeof toggleDrawing, pane: typeof rects === "object" && rects.has(${offlinePaneId}),
             drawings: typeof drawings === "object" ? drawings.size : null, toggling: typeof toggling === "object" ? toggling.size : null,
-            canvas: !!document.querySelector("canvas.drawing") })`);
-          if (lastOfflineProbe.cdp === "ok" && ready(lastOfflineProbe.value)) return;
+            canvas: (() => {
+              const canvas = document.querySelector("canvas.drawing");
+              if (!canvas) return null;
+              const rect = canvas.getBoundingClientRect();
+              return { stroke: [rect.x + 45, rect.y + 125], width: rect.width, height: rect.height };
+            })() })`);
+          if (lastOfflineProbe.cdp === "ok" && ready(lastOfflineProbe.value)) return lastOfflineProbe.value;
           if (Date.now() > deadline) throw new Error(`Offline window: ${what} not reached: ` + JSON.stringify({
             selected: { id: newChrome.target.id, title: newChrome.target.title, url: newChrome.target.url },
             paneViewId: offlinePane.blankEntryId, probe: lastOfflineProbe, toggle: lastOfflineToggle }));
@@ -1989,8 +2013,8 @@ productExercise: try {
           selected: { id: newChrome.target.id, url: newChrome.target.url }, paneViewId: offlinePane.blankEntryId, toggle: lastOfflineToggle }));
       }
       async function offlineCanvas() {
-        await offlineReady("drawing canvas", value => value.canvas);
-        return strokePosition();
+        // The stroke position comes from the same bounded probe that saw the canvas.
+        return (await offlineReady("drawing canvas", value => value.canvas?.width > 0 && value.canvas.height > 0)).canvas.stroke;
       }
       await writeFile(join(out, "offline-window-targets.json"), JSON.stringify({
         paneViewId: offlinePane.blankEntryId,

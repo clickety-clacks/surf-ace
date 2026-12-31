@@ -88,8 +88,10 @@ receipt retry with the same source ID and one journal append. The desktop final
 close journey closes while a new draft is active and preserves the earlier
 completed frame. Its new window's chrome page may be selected before it has
 registered the pane, so each Draw first waits (bounded) for that registration,
-awaits the toggle's outcome and waits (bounded) for the canvas, reporting the
-selected renderer, toggle result and canvas state on failure. Apple outbox assertions cover versioned Done between gaps over
+awaits the toggle's outcome and waits (bounded) for the canvas, taking the stroke
+position from that probe. These requests use their own CDP IDs and listeners, so
+a late reply cannot answer a later request; failures report the selected
+renderer, toggle result and canvas state. Apple outbox assertions cover versioned Done between gaps over
 restart and final close; the existing runtime offline-Done journey checks exit
 from drawing mode, and the HTML navigation assertion checks drawing-refusal
 feedback. These Apple assertions are authored coverage, not compiled or executed
