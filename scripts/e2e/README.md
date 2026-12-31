@@ -216,8 +216,9 @@ with its own request ID, reporting the last read and composer state), and must
 be the draft's original clean image at its own size; the saved view's image is
 checked only once that saved view is ready. Draft and Recent notes entries are
 pressed once, and a click must reach the intended list position for the intended
-entry within 2s by the composer's own clock; the composer records every
-press, release and click it receives with its actual recipient, and a missing,
+entry within 2s of that press's real release by the composer's own clock;
+the composer records every press, release and click it receives, tagged with
+that press and its actual recipient, and a missing release, a missing,
 misplaced or outside-list click fails with the intended entry and those
 recipients, because those lists are rebuilt on every composer update. The
 bounded reads that retrieve that record are separate from the 2s window. Before parking, the journey closes
