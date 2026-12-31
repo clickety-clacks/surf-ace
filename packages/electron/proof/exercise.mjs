@@ -1954,14 +1954,51 @@ productExercise: try {
       // otherwise a click can open Draw in an older pane while we await this canvas.
       const offlinePane = await until(async () => (await localState()).windows
         .find(({ ref }) => ref === beforeClose.nextRef)?.tree, (tree) => !!tree?.blankEntryId);
-      const offlineToggle = () => evaluate(`void toggleDrawing(${JSON.stringify(offlinePane.blankEntryId)})`);
+      // The new window's chrome page can be selected before chrome.js has
+      // registered this pane (run 52919831513 snapshotted it still titled with
+      // its URL), and a toggle evaluated then is a silent ReferenceError. Bound
+      // every offline Draw step and report the selected renderer, the toggle
+      // outcome and canvas readiness at the boundary that failed.
+      const offlinePaneId = JSON.stringify(offlinePane.blankEntryId);
+      let lastOfflineProbe, lastOfflineToggle;
+      const offlineCdp = async (expression, awaitPromise = false, ms = 5_000) => {
+        const reply = await Promise.race([command(chrome, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise }),
+          pause(ms).then(() => ({ noResponse: true }))]);
+        if (reply.noResponse) return { cdp: "no response" };
+        if (reply.exceptionDetails) return { cdp: "exception", error: reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text };
+        return { cdp: "ok", value: reply.result.value };
+      };
+      async function offlineReady(what, ready, ms = 30_000) {
+        const deadline = Date.now() + ms;
+        for (;;) {
+          lastOfflineProbe = await offlineCdp(`({ title: document.title, readyState: document.readyState,
+            toggle: typeof toggleDrawing, pane: typeof rects === "object" && rects.has(${offlinePaneId}),
+            drawings: typeof drawings === "object" ? drawings.size : null, toggling: typeof toggling === "object" ? toggling.size : null,
+            canvas: !!document.querySelector("canvas.drawing") })`);
+          if (lastOfflineProbe.cdp === "ok" && ready(lastOfflineProbe.value)) return;
+          if (Date.now() > deadline) throw new Error(`Offline window: ${what} not reached: ` + JSON.stringify({
+            selected: { id: newChrome.target.id, title: newChrome.target.title, url: newChrome.target.url },
+            paneViewId: offlinePane.blankEntryId, probe: lastOfflineProbe, toggle: lastOfflineToggle }));
+          await pause(100);
+        }
+      }
+      async function offlineToggle() {
+        await offlineReady("chrome registered this pane", value => value.toggle === "function" && value.pane);
+        lastOfflineToggle = await offlineCdp(`toggleDrawing(${offlinePaneId}).then(() => "settled")`, true, 30_000);
+        if (lastOfflineToggle.cdp !== "ok") throw new Error("Offline window: Draw toggle failed: " + JSON.stringify({
+          selected: { id: newChrome.target.id, url: newChrome.target.url }, paneViewId: offlinePane.blankEntryId, toggle: lastOfflineToggle }));
+      }
+      async function offlineCanvas() {
+        await offlineReady("drawing canvas", value => value.canvas);
+        return strokePosition();
+      }
       await writeFile(join(out, "offline-window-targets.json"), JSON.stringify({
         paneViewId: offlinePane.blankEntryId,
         targets: (await targetList()).map(({ id, title, url }) => ({ id, title, url })),
       }, null, 2));
       console.log("Offline window: opening Draw on its stable pane ID.");
       await offlineToggle();
-      const offlineStroke = await strokePosition();
+      const offlineStroke = await offlineCanvas();
       console.log("Offline window: its drawing canvas is ready.");
       await drawStroke(offlineStroke, true);
       await offlineToggle();
@@ -1976,7 +2013,7 @@ productExercise: try {
       console.log("Offline window: its frame is durable; reopening Draw before final close.");
       // Explicit final close retains its original behavior even while a new draft is open.
       await offlineToggle();
-      await drawStroke(await strokePosition(), true);
+      await drawStroke(await offlineCanvas(), true);
       assert(await evaluate('Boolean(document.querySelector("canvas.drawing"))'));
       // Closing destroys this renderer. Do not await its IPC promise through CDP;
       // the persisted window/release state below is the observable completion.
