@@ -334,7 +334,92 @@ try {
     }
   }
 
+  // Blank sheet and Recent notes as the user meets them (DESIGN.md 15.2, 15.3; specs/notes.md): the same
+  // named, titled targets of at least 44x44 whether they show their words or, when a row needs the room,
+  // only their icons. Every other visible control keeps its 44x44 target too.
+  const notesNames = ["Blank sheet", "Recent notes"];
+  const notesActions = () => controls(`(() => {
+    const box = (node) => { const b = node.getBoundingClientRect(); return { x:b.x, y:b.y, width:b.width, height:b.height }; };
+    const visible = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && !b.closest(".popover"));
+    return { width: innerWidth, height: innerHeight,
+      small: visible.filter((b) => b.getBoundingClientRect().width < 44 || b.getBoundingClientRect().height < 44).map((b) => b.getAttribute("aria-label") ?? b.textContent),
+      actions: ${JSON.stringify(notesNames)}.map((name) => {
+        const b = visible.find((item) => item.getAttribute("aria-label") === name);
+        const icon = b?.querySelector("svg")?.getBoundingClientRect();
+        return b && { name, title: b.title, words: b.innerText.trim(), icon: !!icon && icon.width > 0 && icon.height > 0, ...box(b) };
+      }) };
+  })()`);
+  async function notesLabels(what, compact) {
+    try {
+      const seen = await until(`${what}: Blank sheet and Recent notes`, async () => {
+        const one = JSON.stringify(await notesActions());
+        await pause(300);
+        const two = await notesActions();
+        return two?.actions.every(Boolean) && one === JSON.stringify(two) && two;
+      });
+      for (const action of seen.actions) {
+        assert.equal(action.title, action.name, `${what}: ${action.name} lost its tooltip`);
+        assert(action.width >= 44 && action.height >= 44, `${what}: ${action.name} target is ${action.width}x${action.height}`);
+        if (compact) assert(action.icon && action.words === "", `${what}: ${action.name} kept its words where the row needs room: ${JSON.stringify(action)}`);
+        else assert(!action.icon && action.words === action.name, `${what}: ${action.name} did not show its words with room for them: ${JSON.stringify(action)}`);
+      }
+      assert.deepEqual(seen.small, [], `${what}: targets under 44x44`);
+      console.log(`ok ${what}: Blank sheet and Recent notes ${compact ? "as named icons" : "with their words"}, 44x44 or larger`);
+      return seen;
+    } catch (error) {
+      failures.push(`${what}: ${error.message}`);
+      console.log(`FAILED ${failures.at(-1)}`);
+    }
+  }
+  const notesPage = (expression) => inspect((item) => item.url.endsWith("/notes.html"), expression);
+  // The real mouse on a Notes action where it is drawn, then what the Notes window opened with. Blank sheet
+  // opens a new empty draft to write in; Recent notes opens the lists with no draft. Either is then left as found.
+  async function pressNotes(what, name, pane) {
+    try {
+      const { width, height, actions } = await notesActions();
+      const action = actions.find((item) => item?.name === name);
+      assert(action, `${what}: ${name} is not shown`);
+      const mark = await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`);
+      const left = Math.max(inset, Math.min(Math.round((pane.width - width) / 2), pane.width - inset - Math.ceil(mark) - inset - width));
+      await move({ x: origin.x + left + action.x + action.width / 2, y: origin.y + pane.height - inset - height + action.y + action.height / 2 });
+      await exec(mouseTool, ["click", "1"]);
+      // The action is complete only once Notes shows its result, not on the page's first load: Blank sheet
+      // when its draft accepts writing (disabled while the blank image is prepared), Recent notes when the
+      // lists are rendered with no draft: the status, empty until the first display, then names that state.
+      // A visible error fails either (a failed preparation keeps Cancel enabled).
+      const state = `(() => {
+        const text = document.getElementById("text"), tools = document.getElementById("tools");
+        if (document.readyState !== "complete" || !document.getElementById("drafts")) return null;
+        return { error: document.getElementById("error").textContent, status: document.getElementById("status").textContent,
+          draft: !tools.hidden, text: text.value,
+          writable: !text.hidden && !text.readOnly && !text.disabled && !document.getElementById("done").disabled };
+      })()`;
+      const opened = await until(`${what}: ${name} opened Notes`, async () => {
+        const one = await notesPage(state);
+        if (one?.error) return one;
+        if (name === "Blank sheet") return one?.draft && one.writable && one;
+        return one?.status === "Select a saved note or resume a private draft" && one;
+      });
+      await screen(`${what.replaceAll(/\W+/g, "-")}-${name === "Blank sheet" ? "blank" : "recent"}`);
+      assert(!opened.error, `${what}: ${name} reported an error: ${opened.error}`);
+      if (name === "Blank sheet") {
+        assert.equal(opened.text, "", `${what}: the blank draft is not empty`);
+        assert(await notesPage(`!document.getElementById("cancel").disabled`), `${what}: the blank draft cannot be cancelled`);
+        await notesPage(`document.getElementById("cancel").click(), 1`);
+        await until(`${what}: the blank draft cancelled`, () => notesPage(`document.getElementById("tools").hidden`));
+      } else assert(!opened.draft && !opened.writable, `${what}: Recent notes opened a draft: ${JSON.stringify(opened)}`);
+      console.log(`ok ${what}: the mouse on ${name} opened ${name === "Blank sheet" ? "an empty draft" : "the Notes lists"}`);
+    } catch (error) {
+      failures.push(`${what}: ${error.message}`);
+      console.log(`FAILED ${failures.at(-1)}`);
+    }
+    await notesPage(`void window.close(), 1`).catch(() => {});
+    await until(`${what}: Notes closed`, async () =>
+      !(await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).some((item) => item.url.endsWith("/notes.html")));
+  }
+
   const whole = await bottom("a whole window", "whole");
+  if (!compositor && whole) await notesLabels("a whole window", false);
   // Content controls share the bottom line with the identity mark at the narrow size, even while
   // the Font Size popover is open. Long provenance yields room to the buttons (DESIGN.md 15.3).
   if (!compositor && whole) {
@@ -392,6 +477,28 @@ try {
         await exec(mouseTool, ["click", "1"]);
         await until(`${kind}: font popover ${open ? "closed" : "open"}`, () => controls(`document.querySelector(".popover").hidden === ${open}`));
       }
+      // On that one line, Blank sheet and Recent notes are named icons, and the real mouse on each does what
+      // its name says. Afterwards the controls and the label are where they were.
+      const narrow = await notesLabels(`${kind} 512x384`, true);
+      if (narrow) {
+        const markBefore = await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`);
+        for (const name of notesNames) await pressNotes(`${kind} 512x384`, name, { width: 512, height: 384 });
+        try {
+          const after = await until(`${kind}: controls after Notes`, async () => {
+            const one = JSON.stringify(await notesActions());
+            await pause(300);
+            const two = await notesActions();
+            return one === JSON.stringify(two) && two;
+          });
+          assert.deepEqual(after, narrow, `${kind}: the controls moved after Notes opened and closed`);
+          assert.equal(await inspect((item) => item.url.includes("/chrome.html"), `document.querySelector("#labels .label:not([hidden]) .mark").getBoundingClientRect().width`),
+            markBefore, `${kind}: the label changed after Notes opened and closed`);
+          console.log(`ok ${kind} 512x384: controls and label unchanged after Notes`);
+        } catch (error) {
+          failures.push(`${kind} after Notes: ${error.message}`);
+          console.log(`FAILED ${failures.at(-1)}`);
+        }
+      }
       // A notice in the markdown pane sits directly above its one-line controls (DESIGN.md 15.7): with the
       // fleet gone, the pane says so. The service then comes back on the same port for the rest of the journey.
       if (kind === "markdown") {
@@ -441,6 +548,8 @@ try {
     sizes.delete("web");
     await settled("show", label, `http://127.0.0.1:${site.address().port}/?name=web`);
     await until("the whole page again", () => sizes.get("web")?.width === whole.pane.width);
+    // With the room back, the words come back.
+    await notesLabels("the whole window again", false);
   }
   const panes = (count) => until(`${count} panes`, async () =>
     (await call("list")).windows.find((item) => item.windowId === window.windowId).panes.length === count);

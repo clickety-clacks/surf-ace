@@ -5,6 +5,9 @@ root.className = "controls";
 
 // Lucide icons (ISC License, https://lucide.dev), bundled inline.
 const icons = {
+  sheet: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v6h6"/>',
+  notebook: '<path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M16 2v20"/>',
+
   dock: '<path d="M3 5h18"/><path d="M3 19h18"/><path d="M3 5v14"/><path d="M21 5v14"/><path d="M8 14h8"/><path d="M8 14l4-4 4 4"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   forward: '<path d="m9 18 6-6-6-6"/>',
@@ -123,9 +126,13 @@ icon(parts.fontSize, "text", "Font Size");
 parts.annotate = element("div", "pill annotation-pill", root);
 parts.draw = button(parts.annotate, "draw");
 parts.blankNote = button(parts.annotate, "blankNote");
-parts.blankNote.textContent = "Blank sheet";
+parts.blankNote.classList.add("named-action");
+icon(parts.blankNote, "sheet", "Blank sheet");
+element("span", "action-name", parts.blankNote).textContent = "Blank sheet";
 parts.recentNotes = button(parts.annotate, "recentNotes");
-parts.recentNotes.textContent = "Recent notes";
+parts.recentNotes.classList.add("named-action");
+icon(parts.recentNotes, "notebook", "Recent notes");
+element("span", "action-name", parts.recentNotes).textContent = "Recent notes";
 parts.marker = button(parts.annotate, "paneNotes");
 parts.marker.textContent = "Notes";
 parts.marker.title = "Open saved notes for this view";
@@ -192,13 +199,21 @@ function renderControls(state) {
   icon(parts.toggle, state.popped ? "restore" : "expand", state.popped ? "Restore pane layout" : "Expand pane");
   parts.toggle.setAttribute("aria-pressed", String(state.popped));
   // Give provenance only the room left by the other controls before flex decides to wrap a pill.
+  root.classList.remove("compact-notes");
   root.style.maxWidth = "none";
   parts.nav.style.maxWidth = "none";
   const pills = [...root.children].filter((node) => node.offsetParent);
   const navWidth = parts.nav.getBoundingClientRect().width -
     (!parts.provenance.hidden ? parts.provenance.getBoundingClientRect().width : 0);
-  const neighbors = pills.filter((node) => node !== parts.nav).reduce((sum, node) => sum + node.getBoundingClientRect().width, 0);
+  const neighborWidth = () => pills.filter((node) => node !== parts.nav).reduce((sum, node) => sum + node.getBoundingClientRect().width, 0);
+  let neighbors = neighborWidth();
   const gap = parseFloat(getComputedStyle(root).columnGap);
+  // Prefer full Notes labels where they fit. Before wrapping fixed controls,
+  // use their named icon targets; provenance still yields its width first.
+  if (navWidth + neighbors + gap * (pills.length - 1) > state.room) {
+    root.classList.add("compact-notes");
+    neighbors = neighborWidth();
+  }
   parts.nav.style.maxWidth = `${Math.max(navWidth, state.room - neighbors - gap * (pills.length - 1))}px`;
   // Below the buttons' combined width, retain the existing wrap at whole-pill boundaries.
   root.style.maxWidth = `${Math.max(state.room, widestPill())}px`;
@@ -213,6 +228,7 @@ function widestPill() {
     (node === parts.nav && !parts.provenance.hidden ? parts.provenance.getBoundingClientRect().width : 0)));
 }
 
+let overlayState;
 let reported = "";
 function report() {
   // Measure the popover as part of the view, above every row of controls. Keep it near Font Size,
@@ -238,11 +254,13 @@ new ResizeObserver(() => {
   report();
 }).observe(root);
 document.fonts.addEventListener("loadingdone", () => {
-  fitProvenance();
+  if (overlayState) renderControls(overlayState);
+  else fitProvenance();
   report();
 });
 
 window.renderOverlay = (state) => {
+  overlayState = state;
   document.title = state.title;
   renderControls(state);
   report();

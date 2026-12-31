@@ -43,7 +43,11 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 
 /* Saved status and replies remain readable without expanding a pill beyond its pane. */
 .annotation-pill { flex-wrap: wrap; max-width: 100%; }
-.annotation-pill button { min-width: 0; }
+.annotation-pill button { min-width: 44px; }
+/* Full text at roomy sizes, the same named 44px targets when a row needs room. */
+.annotation-pill .named-action svg { display: none; }
+.compact-notes .named-action svg { display: block; }
+.compact-notes .named-action .action-name { display: none; }
 .annotation-pill .note-status { height: auto; min-height: 44px; white-space: normal; }
 .note-replies { box-sizing: border-box; width: min(360px, 100%); max-height: 180px; padding: 12px;
   overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #e9eef6; user-select: text; }
