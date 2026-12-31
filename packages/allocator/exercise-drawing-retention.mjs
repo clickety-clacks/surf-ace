@@ -13,6 +13,19 @@ export async function exerciseDrawingRetention({ service, display, agent, expect
     const reader = await agent(service, 'retention-notes');
     const fleet = writer.welcome.fleetId;
     const call = async (peer, type, fields, response) => expect(await peer.ask(type, fields), response);
+    // The retained drawing predates assignments. Reconcile its released local
+    // refs through the same public handshake as the original drawing journey;
+    // hello alone leaves a fresh fleet with no source identity to resolve.
+    const retirement = await call(writer.peer, 'announce', {
+      revision: 1, windows: [], releases: [{ ref: '1', assignment: null }, { ref: '2', assignment: null }],
+    }, 'assign');
+    assert.deepEqual(retirement.released, [{ ref: '1' }, { ref: '2' }]);
+    assert.deepEqual(retirement.windows, []);
+    await call(writer.peer, 'confirm', { revision: 1 }, 'confirmed');
+    const released = await db.query(`SELECT object_id, window_label, pane_label, retired
+      FROM outbound_objects WHERE installation_id=$1 ORDER BY ref`, [writer.welcome.installationId]);
+    const tombstone = { object_id: null, window_label: null, pane_label: null, retired: true };
+    assert.deepEqual(released.rows, [tombstone, tombstone]);
     const record = n => ({ ...frame, sourceEpoch: 'fedcba9876543210fedcba9876543210', sourceSequence: String(n),
       sourceEventId: `retention-${n}`, entryId: `retention-entry-${n}`,
       frame: { ...frame.frame, frameId: `retention-frame-${n}`, contextKey: `retention-context-${n}` } });
