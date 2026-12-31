@@ -98,3 +98,12 @@ keeps the private original and offers Retry; it never writes a stale preview.
 Note new view first preserves current edits without parking the active draft.
 A replacement capture/save failure leaves that original active in both the
 controller and renderer, with its private edits and recoverable error intact.
+
+Pane and application-menu opens also ask the current renderer to flush its
+actual text/ink before replacing the active draft or browser. Input stays on
+that buffer until the flush succeeds; a failed flush aborts navigation and
+restores the current editor. Successful flush holds input during the switch,
+so later typing cannot slip between preservation and replacement. Private-draft
+Resume and saved-note navigation likewise park the current renderer payload
+first. The internal Note new view path reuses its completed flush rather than
+asking the renderer to flush recursively through its own in-flight command.

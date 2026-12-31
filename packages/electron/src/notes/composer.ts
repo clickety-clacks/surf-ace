@@ -60,7 +60,20 @@ export class NotesComposer {
     this.window.focus();
     this.refresh();
   }
-  async open(action: string, windowRef: string, paneRef: string) {
+  async open(action: string, windowRef: string, paneRef: string, preserveEditor = true) {
+    const contents = preserveEditor && this.window && !this.window.isDestroyed() ? this.window.webContents : undefined;
+    // Pane/menu entry points must preserve renderer-only edits before changing ownership.
+    // Internal currentView already flushed its own renderer before entering this command.
+    if (contents) await contents.executeJavaScript("window.prepareNotesNavigation?.()");
+    let opened = false;
+    try {
+      await this.openPrepared(action, windowRef, paneRef);
+      opened = true;
+    } finally {
+      if (contents && !contents.isDestroyed()) await contents.executeJavaScript(`window.releaseNotesNavigation?.(${opened})`);
+    }
+  }
+  private async openPrepared(action: string, windowRef: string, paneRef: string) {
     this.paneFilter = undefined;
     if (action === "recentNotes" || action === "paneNotes") {
       this.active = undefined;
@@ -99,7 +112,7 @@ export class NotesComposer {
       notes: records.filter(note => !this.paneFilter || note.revision.views.some(view =>
         view.origin.windowRef === this.paneFilter!.windowRef && view.origin.paneRef === this.paneFilter!.paneRef) ||
           (note.migration?.source.windowRef === this.paneFilter.windowRef && note.migration.source.paneRef === this.paneFilter.paneRef))
-        .toSorted((a, b) => b.revision.savedAt - a.revision.savedAt)
+        .sort((a, b) => b.revision.savedAt - a.revision.savedAt)
         .map(note => ({ id: note.revision.revisionId, revision: note.revision, assets: note.assets,
           status: noteStatus(note), replies: note.history?.replies ?? [], legacy: note.migration?.frame })),
       newView: (() => {
@@ -122,7 +135,7 @@ export class NotesComposer {
     if (command.action === "resume") { this.active = command.id; return this.snapshot(); }
     if (command.action === "currentView") {
       const draft = this.store.state.noteDrafts?.find(draft => draft.id === command.id);
-      if (draft) await this.open("newNote", draft.source.windowRef, draft.source.paneRef);
+      if (draft) await this.open("newNote", draft.source.windowRef, draft.source.paneRef, false);
       return this.snapshot();
     }
     if (command.action === "edit" || command.action === "sendSaved") {

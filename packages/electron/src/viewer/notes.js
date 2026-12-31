@@ -44,6 +44,24 @@ function payload(action = "update") {
 }
 function persist() { $("status").textContent = "Saving private draft…"; return command(payload()).then(() => { $("status").textContent = "Private draft saved on device"; }); }
 function remember() { undo.push({ text: text.value, strokes: structuredClone(strokes) }); }
+let navigationLock;
+window.prepareNotesNavigation = async () => {
+  await renderReady.catch(() => {});
+  const lock = { id: active?.id, version: rendering, ready };
+  if (active && ready) {
+    finish();
+    const input = payload();
+    setReady(false);
+    try { await command(input); }
+    catch (error) { setReady(true); report(error); throw error; }
+  } else setReady(false);
+  navigationLock = lock;
+};
+window.releaseNotesNavigation = opened => {
+  const lock = navigationLock;
+  navigationLock = undefined;
+  if (!opened && lock && lock.id === active?.id && lock.version === rendering) setReady(lock.ready);
+};
 async function parkCurrent() {
   await renderReady.catch(() => {});
   if (!active) return;
