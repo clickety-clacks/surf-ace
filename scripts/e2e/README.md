@@ -284,7 +284,12 @@ in the fleet store with no request. Recent notes reopens a saved view with its
 reply. An offline Send from the pane marker keeps the exact saved revision and
 one request identity through Retry sync, acceptance and reply, and a later Edit
 saves a parent-linked child that keeps the saved view ID and clean image without
-changing the sent revision, request or reply. A regression case makes the
+changing the sent revision, request or reply. Because that staging path is
+also the Store's own transient write file, these cases place their directory or
+FIFO only once no Store write holds it (bounded, reporting the occupying node)
+and remove only a node of the kind they placed, and only after the Store write it
+blocked has settled; if a step fails first, the desktop is killed before that
+cleanup so no Store write can race it. A regression case makes the
 profile's staging path a directory so private autosaves fail deterministically
 (not a stall), then opens Recent notes from the pane: the original draft stays
 active with its newest text and ink, and no replacement draft, preview, note or

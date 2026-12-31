@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { mkdir, open as openFile, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open as openFile, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -582,6 +582,52 @@ productExercise: try {
     }
     try {
       const profileStore = join(profile, "outbound", "installation.json");
+      // installation.json.new is also the Store's own transient staging file
+      // (model.ts atomicFile: open, write, sync, then rename or unlink). Place a
+      // deliberate blocker there atomically once no Store write holds the path,
+      // and remove only a node of the kind this journey placed.
+      const stagingPath = profileStore + ".new";
+      async function placeStagingBlocker(kind, timeout = 30_000) {
+        const deadline = Date.now() + timeout;
+        for (;;) {
+          try {
+            if (kind === "directory") await mkdir(stagingPath);
+            else await exec("mkfifo", [stagingPath]);
+            return;
+          } catch (error) {
+            if (error.code !== "EEXIST" && !/File exists/.test(String(error.stderr ?? ""))) throw error;
+            if (Date.now() > deadline) {
+              const node = await lstat(stagingPath).then(found => ({ file: found.isFile(), directory: found.isDirectory(),
+                fifo: found.isFIFO(), size: found.size, mtimeMs: found.mtimeMs }), missing => ({ error: missing.code }));
+              throw new Error(`Could not place the ${kind} staging blocker: ${stagingPath} stayed occupied for ${timeout}ms: ` +
+                JSON.stringify(node));
+            }
+            await pause(20); // a Store write in flight renames or removes its file
+          }
+        }
+      }
+      // A type check followed by rm is not atomic, so a blocker is removed only
+      // once no Store write can race it: after the test observed that writer
+      // settle, or, when a step failed first, after the desktop (the only
+      // writer of this path) has been killed and has exited. Exceptional
+      // cleanup never replaces the original failure.
+      async function stopStoreWriter() {
+        if (desktop.exitCode !== null || desktop.signalCode !== null) return;
+        const exited = once(desktop, "exit");
+        desktop.kill("SIGKILL");
+        await exited;
+      }
+      async function abandonStagingBlockers(error) {
+        await stopStoreWriter();
+        await removeStagingBlocker("fifo").catch(() => {});
+        await removeStagingBlocker("directory").catch(() => {});
+        throw error;
+      }
+      async function removeStagingBlocker(kind) {
+        const node = await lstat(stagingPath).catch(() => undefined);
+        // The Store unlinks the path after a failed write; a regular file there is its own staging.
+        if (node && (kind === "directory" ? node.isDirectory() : node.isFIFO())) await rm(stagingPath, { recursive: kind === "directory" });
+      }
       // specs/notes.md Step 3 routes the pane's New note control to the Notes
       // composer. Step 1/2 preservation keeps exercising the transitional pane
       // drawing path through the pane's own drawing toggle, as the offline
@@ -1708,8 +1754,7 @@ productExercise: try {
         const newestText = "Saved before the disk failure, edited after it";
         // Same staging path as the stroke-flush fixture, but as a directory:
         // the store's open(…, "w") fails at once with EISDIR rather than stalling.
-        const failedStaging = profileStore + ".new";
-        await mkdir(failedStaging);
+        await placeStagingBlocker("directory");
         try {
           await notes.type(", edited after it");
           await notes.ink();
@@ -1730,9 +1775,11 @@ productExercise: try {
             "No replacement draft is created");
           assert.deepEqual(failedState.notes.records.map(note => note.revision.revisionId), recordsBeforeFailure,
             "No saved note or request is created");
-        } finally {
-          await rm(failedStaging, { recursive: true, force: true });
+        } catch (error) {
+          await abandonStagingBlockers(error);
         }
+        // Store writes cannot unlink the directory, so it is still this test's.
+        await removeStagingBlocker("directory");
         await pressOverlay(secondLabel, "Recent notes");
         await until(() => notes.run('document.getElementById("tools").hidden && !active'), Boolean);
         const recovered = await draftById(unflushed.id);
@@ -1759,7 +1806,7 @@ productExercise: try {
         const persistedPending = await draftById(pendingDone.id);
         const pendingText = "Pending Done note with unsaved edits";
         const recordsBeforePending = await outboxIds();
-        const heldStaging = profileStore + ".new";
+        const heldStaging = stagingPath;
         let pendingStrokes;
         // Observe the composer's own Notes command seam from the test side:
         // each command's action, payload and settlement. Product code is unchanged.
@@ -1777,7 +1824,7 @@ productExercise: try {
           return true;
         })()`), "The composer sends Notes commands through its command seam");
         const commandLog = () => notes.run("structuredClone(window.e2eCommands)");
-        await mkdir(heldStaging);
+        await placeStagingBlocker("directory");
         try {
           await notes.type(" with unsaved edits");
           await notes.ink();
@@ -1792,8 +1839,8 @@ productExercise: try {
           await until(() => notes.run("Promise.allSettled([...pendingCommands]).then(() => pendingCommands.size)"),
             size => size === 0);
           assert.deepEqual(await draftById(pendingDone.id), persistedPending, "The newest edits are only in the composer");
-          await rm(heldStaging, { recursive: true });
-          await exec("mkfifo", [heldStaging]);
+          await removeStagingBlocker("directory");
+          await placeStagingBlocker("fifo");
           // Observe when the external entry point reaches the composer; the
           // product's own navigation preparation still runs unchanged.
           assert(await notes.run(`(() => {
@@ -1823,9 +1870,11 @@ productExercise: try {
           await (await openFile(heldStaging, "r")).close();
           await until(commandLog, log => log[doneEntry]?.settled === "rejected");
           await until(() => notes.run('document.getElementById("error").textContent'), value => /EPIPE/.test(value ?? ""));
-        } finally {
-          await rm(heldStaging, { recursive: true, force: true });
+        } catch (error) {
+          await abandonStagingBlockers(error);
         }
+        // Done's rejection settled after the Store's own cleanup of the FIFO.
+        await removeStagingBlocker("fifo");
         await until(() => notes.run('ready && !document.getElementById("done").disabled'), Boolean);
         assert.equal(await notes.run("active?.id"), pendingDone.id, "A failed pending Done keeps its draft active");
         assert.equal(await composerText(notes), pendingText, "A failed pending Done keeps the latest text");
