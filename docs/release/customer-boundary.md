@@ -243,3 +243,35 @@ manual promotion of the same processed build or an already available approval
 pause; that needs workflow evidence and release-owner approval. Until that seam
 is confirmed, the standalone gate does not claim to gate TestFlight. Keep this
 gap separate; do not replace existing Apple checks or alter live Cloud settings.
+
+## Apple archive inventory with public CLI proof
+
+On Linux x86_64, inventory the exact exported IPA using the release owner's
+archive/export and processed-build identity JSON, then run the same checks:
+
+```sh
+python3 scripts/release/customer-boundary/inventory_apple.py SurfAce.ipa \
+  --identity identity.json --output inventory.json
+python3 scripts/release/customer-boundary/check_customer_references.py inventory.json \
+  --output check-a.json
+```
+
+`identity.json` supplies `source.commit`, `bundle_id`, `version`,
+`processed_build`, `processed_build_id`, `cloud_run_id`, `cloud_workflow_id`,
+`archive_id`, `archive_sha256`, `export_id`, `export_sha256`, `ipa_sha256`,
+`skill_sha256` and `embedded_manifest_sha256`. The release owner obtains these
+from the exact archive/export and processed build, retaining that evidence.
+The inventory reads the skill from the IPA, checks embedded manifest and app
+identity, and hashes every file. It does not use a source-tree skill.
+
+Apple apps delegate standalone commands to an external CLI. `public-surf-ace.json`
+pins its public release tag, peeled source commit, manifest and Linux CLI package
+SHA-256. Inventory anonymously fetches those assets, matches the manifest's source
+and package identity, and runs the downloaded executable's global and individual
+command help. This evidence stays in inventory and A's report alongside the
+exact Apple archive/build identity. A independently repeats the public proof and
+checks each command's flags against its own help. Changed pins, help, commands
+or flags block. Desktop inventories continue using their packaged CLI help.
+The pinned public-source README is included as context for B; Apple A checks
+the archived guide rather than source-context installation paths. Run Check B
+over this same inventory with the existing off-CI reader command.
