@@ -675,8 +675,7 @@ final class SurfAceResizeUITests: XCTestCase {
         waitForInk(canvas, "Composer ink is drawn on the captured view") { $0 > baseline + self.minimumInk }
         XCTAssertTrue(undo.isEnabled)
         composerButton(app, "Erase stroke").tap()
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.15))
-            .press(forDuration: 0.15, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85)))
+        drag(on: canvas, from: CGVector(dx: 0.45, dy: 0.05), to: CGVector(dx: 0.45, dy: 0.95))
         waitForInk(canvas, "Erase stroke removes the crossed stroke") { $0 <= baseline + self.minimumInk }
         composerButton(app, "Draw").tap()
         undo.tap()
@@ -708,8 +707,7 @@ final class SurfAceResizeUITests: XCTestCase {
         text.typeText(offlineDraftSuffix)
         XCTAssertEqual(text.value as? String, offlineNoteText)
         dismissComposerKeyboard(app)
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8))
-            .press(forDuration: 0.15, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.85)))
+        drag(on: canvas, from: CGVector(dx: 0.2, dy: 0.8), to: CGVector(dx: 0.7, dy: 0.85))
         waitForInk(canvas, "A second stroke is added after reopening") { $0 > firstInk + self.minimumInk }
         let newestInk = inkPixelCount(canvas)
         closeNotes(app)
@@ -939,15 +937,62 @@ final class SurfAceResizeUITests: XCTestCase {
         app.scrollViews.containing(.textView, identifier: "notes-text").firstMatch.buttons[label]
     }
 
+    // Hides the software keyboard and waits until it is gone, so later canvas gestures
+    // cannot land on keys. A hardware-keyboard simulator shows none.
     @MainActor
     private func dismissComposerKeyboard(_ app: XCUIApplication) {
-        app.staticTexts["Private draft · changes stay on this device until Done or Send"].firstMatch.tap()
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let hide = keyboard.buttons.matching(NSPredicate(format: "label IN %@",
+            ["Hide keyboard", "Dismiss keyboard", "dismiss"])).firstMatch
+        if hide.exists {
+            hide.tap()
+        } else {
+            // No hide key (iPhone): drag the composer chrome; the canvas is never dragged here.
+            let chrome = app.staticTexts["Private draft · changes stay on this device until Done or Send"].firstMatch
+            chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
+        }
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed,
+                       "The software keyboard must be hidden before drawing")
+    }
+
+    @MainActor private var surfAce: XCUIApplication { XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce") }
+
+    // The part of the canvas actually visible inside the composer sheet, above any keyboard.
+    // Gestures and ink counts use only this region; the canvas can extend past the sheet.
+    @MainActor
+    private func visibleCanvasRect(_ canvas: XCUIElement) -> CGRect {
+        let app = surfAce
+        var rect = canvas.frame
+        let composer = app.scrollViews.containing(.textView, identifier: "notes-text").firstMatch
+        if composer.exists { rect = rect.intersection(composer.frame) }
+        rect = rect.intersection(app.windows.firstMatch.frame)
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            rect = rect.intersection(CGRect(x: rect.minX, y: rect.minY,
+                                            width: rect.width, height: max(0, keyboard.frame.minY - rect.minY)))
+        }
+        return rect.isNull ? .zero : rect
+    }
+
+    @MainActor
+    private func drag(on canvas: XCUIElement, from start: CGVector, to end: CGVector) {
+        XCTAssertFalse(surfAce.keyboards.firstMatch.exists, "Draw only after the keyboard is hidden")
+        let rect = visibleCanvasRect(canvas)
+        XCTAssertGreaterThanOrEqual(rect.height, 120, "The composer must show enough canvas to draw: \(rect)")
+        XCTAssertGreaterThanOrEqual(rect.width, 120, "The composer must show enough canvas to draw: \(rect)")
+        let origin = surfAce.coordinate(withNormalizedOffset: .zero)
+        func point(_ v: CGVector) -> XCUICoordinate {
+            origin.withOffset(CGVector(dx: rect.minX + v.dx * rect.width, dy: rect.minY + v.dy * rect.height))
+        }
+        point(start).press(forDuration: 0.15, thenDragTo: point(end))
     }
 
     @MainActor
     private func drawStroke(on canvas: XCUIElement) {
-        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3))
-            .press(forDuration: 0.15, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6)))
+        drag(on: canvas, from: CGVector(dx: 0.2, dy: 0.3), to: CGVector(dx: 0.7, dy: 0.6))
     }
 
     @MainActor
@@ -987,15 +1032,34 @@ final class SurfAceResizeUITests: XCTestCase {
     @MainActor
     private func waitForInk(_ canvas: XCUIElement, _ message: String, _ condition: @escaping (Int) -> Bool) {
         let observed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            condition(self.inkPixelCount(canvas))
+            // An unreadable capture never satisfies a wait; the wait then fails.
+            guard let count = self.inkPixels(canvas) else { return false }
+            return condition(count)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 10), .completed, message)
     }
 
-    // Counts pixels in the composer's ink color (#F2654C) in the rendered canvas.
+    // Counts pixels in the composer's ink color (#F2654C) in the visible canvas region of a
+    // screen capture, so a canvas clipped by the sheet never yields an empty element image.
     @MainActor
     private func inkPixelCount(_ element: XCUIElement) -> Int {
-        guard let image = element.screenshot().image.cgImage else { return 0 }
+        guard let count = inkPixels(element) else {
+            XCTFail("The visible canvas region could not be captured: \(visibleCanvasRect(element))")
+            return 0
+        }
+        return count
+    }
+
+    // nil when no visible canvas region or screen capture is available.
+    @MainActor
+    private func inkPixels(_ element: XCUIElement) -> Int? {
+        let rect = visibleCanvasRect(element)
+        guard rect.width >= 1, rect.height >= 1 else { return nil }
+        let screen = XCUIScreen.main.screenshot().image
+        let scale = screen.scale
+        let pixelsRect = CGRect(x: rect.minX * scale, y: rect.minY * scale,
+                                width: rect.width * scale, height: rect.height * scale).integral
+        guard let image = screen.cgImage?.cropping(to: pixelsRect) else { return nil }
         let width = image.width, height = image.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let rendered = pixels.withUnsafeMutableBytes { buffer -> Bool in
@@ -1005,7 +1069,7 @@ final class SurfAceResizeUITests: XCTestCase {
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard rendered else { return 0 }
+        guard rendered else { return nil }
         var count = 0
         for index in stride(from: 0, to: pixels.count, by: 4)
         where abs(Int(pixels[index]) - 242) <= 28 && abs(Int(pixels[index + 1]) - 101) <= 28 &&
