@@ -21,10 +21,17 @@ final class SurfAceResizeUITests: XCTestCase {
             app.windows.firstMatch.frame.height > app.windows.firstMatch.frame.width
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [portrait], timeout: 10), .completed)
+        // The pane re-renders after rotation (briefly blank, then the restored page). Sketch
+        // captures the current source and refuses if it changes mid-capture, so wait for the
+        // restored page and its layout to settle before drawing.
+        try waitForRestoredPaneAfterRotation(app, sketch: sketch)
 
         sketch.tap()
         let done = app.buttons["Done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        guard done.waitForExistence(timeout: 10) else {
+            let refusal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "drawing source")).firstMatch
+            throw stopInput("Sketch did not open drawing" + (refusal.exists ? "; the app refused the capture: " + refusal.label : ""))
+        }
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
         start.press(forDuration: 0.15, thenDragTo: end)
@@ -1049,6 +1056,32 @@ final class SurfAceResizeUITests: XCTestCase {
     private func stopInput(_ reason: String) -> NotesInputStopped {
         XCTFail(reason)
         return NotesInputStopped(description: reason)
+    }
+
+    // Waits until the restored page is visibly back in the pane and the window, page heading
+    // and Sketch control keep the same frames over consecutive samples, then attaches the screen.
+    @MainActor
+    private func waitForRestoredPaneAfterRotation(_ app: XCUIApplication, sketch: XCUIElement) throws {
+        let heading = app.staticTexts["Restored fleet content"].firstMatch
+        var previous: [CGRect]?
+        var stableSamples = 0
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if heading.exists, heading.isHittable, sketch.exists, sketch.isHittable {
+                let frames = [app.windows.firstMatch.frame, heading.frame, sketch.frame]
+                stableSamples = frames == previous ? stableSamples + 1 : 0
+                previous = frames
+                if stableSamples >= 2 {
+                    attachRecoveryScreenshot("Restored pane settled after rotation")
+                    return
+                }
+            } else {
+                previous = nil
+                stableSamples = 0
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        throw stopInput("The restored page did not settle in the pane after rotation")
     }
 
     @MainActor
