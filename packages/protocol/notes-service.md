@@ -283,8 +283,19 @@ and sequence, then retry after Notes save succeeds. It is never a record-specifi
 rejection or a reason to emit a source gap. New dual-delivered captures therefore
 save Notes before the linked append; pre-upgrade pending journal deliveries keep
 their original append-first migration path. Alias projection changes produce a
-feed reset when needed. Existing journal reader/retention policy remains
-unchanged until the separate preservation transition is established.
+feed reset when needed.
+
+After durable backfill, redundant completed drawing bodies in the legacy journal
+may be trimmed from its contiguous prefix under the existing budgets regardless
+of readers. Each candidate must still have its exact raw original and originally
+present clean/marked bytes attached to a retained Notes revision. Unpreserved
+drawings remain; non-drawing records keep their existing retention rules. Idle
+maintenance keeps the existing 30-day feed age. The journal preserves source
+IDs, epochs, sequences, heads and receipts, consumer acknowledgements and explicit
+history gaps. A consumer behind the trimmed prefix acknowledges that gap using
+the existing protocol and queries Notes for saved material and outstanding work.
+No request, accepted claim, reply, local pending work or Notes lifecycle changes
+with removal of a redundant feed body.
 
 `notes.get.journalRecords` returns original source projections and provenance for
 linked captures as well as legacy revisions. Records are readable independently

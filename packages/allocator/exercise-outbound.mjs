@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { Client } from 'pg';
 import WebSocket from 'ws';
 import { legacyNoteId } from '@surf-ace/protocol/outbound';
+import { exerciseDrawingRetention } from './exercise-drawing-retention.mjs';
 import { exerciseNotes, watchLegacyNote } from './exercise-notes.mjs';
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -1218,6 +1219,9 @@ try {
       return await launch(DATABASE_URL, WITNESS_DATABASE_URL).ready;
     },
   });
+  const retentionService = await launch(process.env.RETENTION_DATABASE_URL, process.env.RETENTION_WITNESS_DATABASE_URL).ready;
+  await exerciseDrawingRetention({ service: retentionService, display, agent, expect, until, frame, png,
+    databaseURL: process.env.RETENTION_DATABASE_URL });
   console.log('Surf Ace service exercise passed');
 } finally {
   for (const peer of peers) peer.socket.terminate();
