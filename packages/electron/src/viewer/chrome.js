@@ -205,7 +205,7 @@ async function startDrawing(ref) {
 
 const toggling = new Set();
 
-window.toggleDrawing = async function toggleDrawing(ref) {
+window.toggleDrawing = async function toggleDrawing(ref, send = false) {
   if (toggling.has(ref)) return;
   toggling.add(ref);
   try {
@@ -214,7 +214,7 @@ window.toggleDrawing = async function toggleDrawing(ref) {
       await startDrawing(ref);
       return;
     }
-    if (await window.draw({ action: "done", windowRef, paneRef: ref, strokes: drawing.strokes })) {
+    if (await window.draw({ action: send ? "send" : "done", windowRef, paneRef: ref, strokes: drawing.strokes })) {
       drawing.canvas.remove();
       drawings.delete(ref);
     }

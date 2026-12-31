@@ -22,6 +22,8 @@ import {
 } from "@surf-ace/protocol/outbound";
 import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeRelease, type NativeTarget } from "./appliance-host.js";
 import { NativeDetachRefused, NativeDetachUncertain } from "./appliance/index.js";
+import { NotesDelivery } from "./notes/delivery.js";
+import { emptyNotes, noteFingerprint, saveNote, stageLegacyNote } from "./notes/outbox.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
 import { deliveryState, stageDone, stageLiveDelta, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import { isWebViewEntry, type LocalEdit, Views } from "./views.js";
@@ -59,6 +61,7 @@ let store: Store;
 let views: Views;
 let fleet: Fleet;
 let annotations: AnnotationDelivery;
+let notes: NotesDelivery;
 let appliance: ReturnType<typeof configuredAppliance>;
 let quitting = false;
 const inFlight = new Map<string, { target: Target; fingerprint: string }>();
@@ -301,7 +304,7 @@ function savedDrawing(pane: Pane) {
 }
 
 async function commitDrawing(windowId: string, paneId: string, frame: CompletedAnnotationFrame,
-  done: boolean, delta: CompletedAnnotationFrame["strokes"]) {
+  done: boolean, delta: CompletedAnnotationFrame["strokes"], send = false) {
   const local = store.state.windows.find((window) => windowViewId(window) === windowId);
   await windowEdit(local?.ref ?? windowId, () => store.order(async () => {
     const state = structuredClone(store.state);
@@ -319,6 +322,17 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       windowAssignment: window && { id: window.windowId, generation: window.windowGeneration },
       paneAssignment: pane && { id: pane.paneId, generation: pane.paneGeneration },
     };
+    const alreadySaved = done && state.notes?.records.find(note => note.fingerprint === noteFingerprint(frame) &&
+      note.revision.views.some(view => view.origin.frameId === frame.frameId));
+    if (alreadySaved) {
+      // Reconcile an uncertain local commit before staging another journal identity.
+      saveNote(state.notes!, frame, source, alreadySaved.revision.views[0]?.origin ?? {}, send);
+      await store.save(state);
+      views.redraw();
+      notes.wake();
+      annotations.wake();
+      return;
+    }
     if (delta.length) {
       stageLiveDelta(state.annotations, {
         formatVersion: frame.formatVersion, coordinateSpace: frame.coordinateSpace,
@@ -331,6 +345,12 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       const eventId = stageDone(state.annotations, frame, source);
       livePane.drawings ??= {};
       livePane.drawings[frame.entryId] = { eventId, frame };
+      const journal = state.annotations.windows.find(window => window.pending.some(pending => pending.sourceEventId === eventId))!;
+      const pending = journal.pending.find(pending => pending.sourceEventId === eventId)!;
+      const origin = { installationId: state.binding?.installationId, sourceEpoch: journal.sourceEpoch,
+        sourceEventId: eventId, sourceSequence: pending.sourceSequence };
+      (state.notesMigration ??= []).push({ frame: structuredClone(frame), source: structuredClone(source), origin });
+      saveNote(state.notes ??= emptyNotes(), frame, source, origin, send);
     }
     await store.save(state);
     if (done) {
@@ -338,7 +358,53 @@ async function commitDrawing(windowId: string, paneId: string, frame: CompletedA
       views.redraw();
     }
     annotations.wake();
+    notes.wake();
   }));
+}
+
+async function migrateLocalNotes() {
+  // Copy the original ordered journal prefix before its independent delivery driver can drain it.
+  const snapshot = structuredClone(store.state);
+  const candidates: import("./notes/outbox.js").NoteMigration[] = [];
+  for (const window of snapshot.annotations.windows) {
+    for (const pending of window.pending) {
+      if (pending.kind !== "frame_commit") continue;
+      candidates.push({ frame: pending.frame, source: { fleetId: window.fleetId, windowRef: window.windowRef,
+        paneRef: pending.paneRef, windowAssignment: window.windowAssignment, paneAssignment: pending.paneAssignment },
+        origin: { sourceEpoch: window.sourceEpoch, sourceEventId: pending.sourceEventId, sourceSequence: pending.sourceSequence } });
+    }
+  }
+  for (const window of snapshot.windows) for (const pane of panes(window.tree)) {
+    for (const saved of Object.values(pane.drawings ?? {})) candidates.push({ frame: saved.frame,
+      source: { fleetId: snapshot.binding?.fleetId ?? snapshot.selectedFleet ?? null, windowRef: window.ref, paneRef: pane.ref },
+      origin: { sourceEventId: saved.eventId } });
+  }
+  await store.order(async () => {
+    const state = structuredClone(store.state);
+    const archive = state.notesMigration ??= [];
+    for (const candidate of candidates) {
+      const identity = candidate.origin.sourceEventId ?? candidate.frame.frameId;
+      if (!archive.some(saved => (saved.origin.sourceEventId ?? saved.frame.frameId) === identity)) archive.push(candidate);
+    }
+    await store.save(state);
+  });
+  for (const candidate of store.state.notesMigration ?? []) {
+    const identity = String(candidate.origin.sourceEventId ?? candidate.frame.frameId);
+    try {
+      await store.order(async () => {
+        const state = structuredClone(store.state);
+        stageLegacyNote(state.notes ??= emptyNotes(), candidate);
+        if (state.notesMigrationFailures) delete state.notesMigrationFailures[identity];
+        await store.save(state);
+      });
+    } catch (error) {
+      await store.order(async () => {
+        const state = structuredClone(store.state);
+        (state.notesMigrationFailures ??= {})[identity] = String(error);
+        await store.save(state);
+      });
+    }
+  }
 }
 
 function refresh() {
@@ -493,6 +559,24 @@ async function reloadFromSource(windowRef: string, paneRef: string) {
 }
 
 async function localEdit(edit: LocalEdit) {
+  if (edit.action === "sendNote") {
+    const { windowRef, paneRef } = edit;
+    const location = locate(store.state, edit.windowRef, edit.paneRef);
+    const saved = location && savedDrawing(location.pane);
+    if (!saved) throw new Error("The original saved drawing is unavailable locally; retry after recovering its store revision");
+    const frame = saved.frame;
+    await store.order(async () => {
+      const state = structuredClone(store.state);
+      stageLegacyNote(state.notes ??= emptyNotes(), { frame, source: {
+        fleetId: state.binding?.fleetId ?? state.selectedFleet ?? null, windowRef, paneRef },
+        origin: { sourceEventId: saved.eventId } }, true);
+      await store.save(state);
+    });
+    views.redraw();
+    notes.wake();
+    return;
+  }
+  if (edit.action === "retryNotes") { await migrateLocalNotes(); notes.wake(); views.redraw(); return; }
   if (edit.action === "reload") return reloadFromSource(edit.windowRef, edit.paneRef);
   const requested = edit;
   let resumeBeforeRequested = false;
@@ -1783,6 +1867,15 @@ async function start() {
     (error) => views.setError(error instanceof AnnotationRecordRejected ?
       "Annotation saved locally · Delivery gap" : "Annotation delivery pending · " + String(error)),
   );
+  notes = new NotesDelivery(
+    () => store.state.notes ?? emptyNotes(),
+    edit => store.order(async () => {
+      const state = structuredClone(store.state);
+      edit(state.notes ??= emptyNotes());
+      await store.save(state);
+      views.redraw();
+    }),
+  );
   views = new Views(() => store.state, localEdit, commitDrawing, appliance, (event) => {
     void store.order(async () => {
       const state = structuredClone(store.state);
@@ -1850,7 +1943,8 @@ async function start() {
   }, { actions: availableActions(), contentKinds, annotations: ["append"], binaryParts: true }, {
     command, status: (status) => views.setStatus(status), present: () => views.present(),
     trustBadges: (presenting) => views.trustBadges(presenting),
-    annotations: (session) => annotations.setSession(session), onAssignment: () => {
+    annotations: (session) => annotations.setSession(session),
+    notes: session => { notes.setSession(session); views.setNotesConnected(!!session); }, notesChanged: () => notes.wake(), notesSaved: () => annotations.wake(), onAssignment: () => {
       pruneBrowserState(store.state);
       annotations.wake();
     },
@@ -1900,6 +1994,7 @@ async function start() {
       }
     }
   }
+  await migrateLocalNotes().catch(error => views.setError("Notes migration pending · " + String(error)));
   fleet.start();
   powerMonitor.on("resume", () => fleet.resume());
   process.on("SIGTERM", () => app.quit());

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { BrowserWindow, ImageView, ipcMain, Menu, nativeImage, shell, type NativeImage, type WebContents, type Rectangle, screen, View, WebContentsView } from "electron";
 import { current, panes, windowViewId, type CaptureReservation, type Entry, type PresentingSession, type State, type Tree, type LocalWindow, type Viewport } from "./model.js";
 import { restoreWindowPlacement } from "./window-placement.js";
+import { noteStatus } from "./notes/outbox.js";
 import { deliveryState, type CompletedAnnotationFrame } from "./annotations/outbox.js";
 import type { ProductAppliance, PresentationSnapshot } from "./appliance-host.js";
 import type { RendererFrame } from "./appliance/index.js";
@@ -23,7 +24,7 @@ export type LocalEdit =
   { action: "split"; windowRef: string; paneRef: string; direction?: "horizontal" | "vertical" } |
   { action: "resize"; windowRef: string; paneRef: string; splitId: string; weights: number[] } |
   { action: "scale"; windowRef: string; paneRef: string; scale: number } |
-  { action: "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
+  { action: "sendNote" | "retryNotes" | "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
   { action: "url"; windowRef: string; paneRef: string; url: string };
 
 const origin = "surf-view://app";
@@ -42,7 +43,7 @@ const scaleStep = 0.1;
 const scaleMin = 0.5;
 const scaleMax = 2.25;
 const scalableKinds = new Set(["url", "html", "image", "markdown", "pdf", "terminal"]);
-type OverlayAction = "back" | "forward" | "reload" | "draw" | "popOut" | "restore" | "fontSize" | "smaller" | "larger" | "actualSize" |
+type OverlayAction = "send" | "retryNotes" | "back" | "forward" | "reload" | "draw" | "popOut" | "restore" | "fontSize" | "smaller" | "larger" | "actualSize" |
   "browserBack" | "browserForward" | "browserReload";
 type ScaleAction = "smaller" | "larger" | "actualSize";
 
@@ -231,6 +232,8 @@ export type BrowserLifecycleHooks = {
 };
 
 export class Views {
+  private notesConnected = false;
+  setNotesConnected(connected: boolean) { this.notesConnected = connected; this.redraw(); }
   readonly browserEpoch = randomUUID();
   private documentCounter = 0;
   private frames = new Map<string, Frame>();
@@ -249,7 +252,7 @@ export class Views {
   constructor(
     private state: () => State,
     private local: (edit: LocalEdit) => Promise<void>,
-    private commitDrawing: (windowId: string, paneId: string, frame: CompletedAnnotationFrame, done: boolean, delta: Strokes) => Promise<void>,
+    private commitDrawing: (windowId: string, paneId: string, frame: CompletedAnnotationFrame, done: boolean, delta: Strokes, send?: boolean) => Promise<void>,
     private appliance: { configured: boolean; bridge?: ProductAppliance },
     private observation: (event: ViewEvent) => void,
   ) {
@@ -271,7 +274,7 @@ export class Views {
       }
     });
     ipcMain.handle("surf-ace-drawing", async (event, input: {
-      action: "begin" | "stroke" | "done" | "cancel"; windowRef: string; paneRef: string; strokes?: CompletedAnnotationFrame["strokes"];
+      action: "begin" | "stroke" | "done" | "send" | "cancel"; windowRef: string; paneRef: string; strokes?: CompletedAnnotationFrame["strokes"];
     }) => {
       const frame = this.frames.get(input.windowRef);
       if (frame?.window.webContents !== event.sender) return false;
@@ -292,7 +295,7 @@ export class Views {
           this.armDrawingFlush(frame.id, input.paneRef, draft);
           return true;
         }
-        if (input.action === "done") {
+        if (input.action === "done" || input.action === "send") {
           draft.closing = true;
           clearTimeout(draft.timer);
           try {
@@ -307,7 +310,7 @@ export class Views {
                 ...draft.frame, image: prepared.image, markedPreview: prepared.markedPreview,
                 viewport: { ...draft.frame.viewport, scale: prepared.scale },
                 strokes, updatedAt: Date.now(),
-              }, true, draft.pending);
+              }, true, draft.pending, input.action === "send");
             }
           } catch (error) {
             draft.closing = false;
@@ -354,6 +357,14 @@ export class Views {
       } else if (action === "popOut") {
         frame.popOut = frame.popOut === pane.ref ? undefined : pane.ref;
         this.redraw();
+      } else if (action === "send") {
+        if (this.drawings.has(id)) {
+          void frame.window.webContents.executeJavaScript(`toggleDrawing(${JSON.stringify(id)}, true)`).catch(error => this.setError(String(error)));
+        } else {
+          void this.local({ action: "sendNote", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
+        }
+      } else if (action === "retryNotes") {
+        void this.local({ action: "retryNotes", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       } else if (action === "draw") {
         this.toggleDrawing(frame, id);
       } else {
@@ -721,6 +732,10 @@ export class Views {
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
         const savedDelivery = saved && deliveryState(state.annotations, saved.eventId);
         const delivery = savedDelivery?.phase;
+        const note = saved && state.notes?.records.findLast(note => note.sourceKey.endsWith(`/${saved.frame.frameId}`));
+        const migrationFailure = saved && state.notesMigrationFailures?.[saved.eventId];
+        const noteText = migrationFailure ? `Saved on device · ${migrationFailure} · Retry` : note && noteStatus(note) + (!this.notesConnected &&
+          (!note.saveReceipt || (note.requestId && !note.sendReceipt)) ? " · Notes sync unavailable" : "");
         // Overlay page titles name the pane they belong to; they are not shown.
         const title = windowName && label !== undefined ? `${windowName.windowLabel}${label}` : "Pending name";
         const minimized = !!frame.overlays.get(pane.id)?.minimized && !draft && frame.popOut !== ref;
@@ -729,7 +744,8 @@ export class Views {
         const web = entry?.kind === "url";
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
-          annotation: saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : savedDelivery?.phase === "saved" && savedDelivery.deferred ? "Saved locally · Delivery deferred" : "Saved locally" : "",
+          noteReplies: note?.history?.replies.map(reply => reply.text) ?? [],
+          annotation: noteText ?? (saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : savedDelivery?.phase === "saved" && savedDelivery.deferred ? "Saved locally · Delivery deferred" : "Saved locally" : ""),
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
           provenance: entry?.provenance ? { entry: entry.entryId, chat: entry.provenance.friendlyChatName ?? "", provider: entry.provenance.providerName ?? "" } : null,
           scale: localPane.scale, fontSize: frame.fontSize === pane.id, room: controlsRoom(frame.overlays.get(pane.id)?.label, rect),
@@ -1312,6 +1328,8 @@ export class Views {
       `prepareDrawingImages(${JSON.stringify({ image: (image.page?.toPNG() ?? image.bytes).toString("base64"), strokes: [], viewport: image.viewport })})`);
     const draft: CompletedAnnotationFrame = {
       formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: entry?.provenance?.conversationRef,
+      notesContext: { selection: this.read(pane.ref, entry?.entryId ?? null).selection, provenance: entry?.provenance,
+        contentRevision: pane.contentRevision, scrollOffset: image.viewport.scrollOffset },
       frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
       presentationRevision: image.presentationRevision, viewport: { ...image.viewport, scale: prepared.scale },
       openedAt: at, updatedAt: at, strokes: [],
@@ -1327,6 +1345,12 @@ export class Views {
     });
     this.redraw();
     return { frameId, image: draft.image, strokes: initialStrokes, viewport: draft.viewport };
+  }
+
+  async prepareSavedNote(frame: CompletedAnnotationFrame): Promise<CompletedAnnotationFrame> {
+    // Migration must never re-encode the original or invent geometry/preview data.
+    if (frame.formatVersion === 1 && frame.coordinateSpace === "viewport-points" && frame.markedPreview) return frame;
+    throw new Error("Legacy drawing retained with its original bytes and geometry · Waiting to recover its store revision");
   }
 
   private dropDrawing(ref: string) {

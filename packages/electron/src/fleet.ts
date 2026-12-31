@@ -14,6 +14,11 @@ import type { Build as ClientBuild, Capabilities, Cursor } from "@surf-ace/proto
 import { bindFirstFleet, reconcileAssignments, reconcileReleases } from "./annotations/outbox.js";
 import { AnnotationRecordRejected, type AnnotationSession, type PendingAnnotation } from "./annotations/delivery.js";
 
+import type { NotesSession } from "./notes/delivery.js";
+import type { LocalNote } from "./notes/outbox.js";
+import { canonicalJson, legacyNoteId } from "@surf-ace/protocol/outbound";
+import type { NotesGot, NotesReceipt, NotesRevision, NotesListed } from "@surf-ace/protocol/outbound";
+
 type Envelope = { v: 1; type: string; id: string };
 type Reply = Envelope & {
   fleetId: string;
@@ -27,6 +32,8 @@ type Reply = Envelope & {
   message?: string;
   cursor?: Cursor;
   sourceId?: string;
+  noteId?: string;
+  revisionId?: string;
 };
 
 function annotationAssignments(fleetId: string, windows: WindowName[]) {
@@ -75,6 +82,7 @@ class Connection {
   binding?: PresentingSession;
   joined = false;
   annotationsStarted = false;
+  notesSupported = false;
 
   constructor(url: string, staging: string, onCommand: (message: Command, media: MediaLane) => Promise<object>) {
     this.socket = new WebSocket(url, { maxPayload: 0, perMessageDeflate: false });
@@ -186,6 +194,9 @@ type FleetHooks = {
   status: (status: string) => void;
   command: (command: Command, media: MediaLane) => Promise<object>;
   annotations: (session?: AnnotationSession) => void;
+  notes: (session?: NotesSession) => void;
+  notesChanged: () => void;
+  notesSaved: () => void;
   trustBadges: (presenting?: NonNullable<Connection["binding"]>) => void;
   onAssignment: () => void;
 };
@@ -305,7 +316,7 @@ export class Fleet {
     connection.socket.once("close", () => {
       if (this.connection !== connection) return;
       this.connection = undefined;
-      if (connection.joined) this.hooks.annotations();
+      if (connection.joined) { this.hooks.annotations(); this.hooks.notes(); }
       if (this.stopped) return;
       if (expectedFleet) this.dial(url, false);
       else this.schedule();
@@ -384,6 +395,7 @@ export class Fleet {
     if (welcome.type !== "welcome") throw new Error("Expected fleet welcome");
     if (wantedFleet && wantedFleet !== welcome.fleetId) throw new Error("Fleet changed after discovery");
     if (prior && prior.installationId !== welcome.installationId) throw new Error("Fleet returned a different installation ID");
+    connection.notesSupported = (welcome as unknown as { capabilities?: Capabilities }).capabilities?.notes?.includes("store-v1") ?? false;
     connection.binding = { fleetId: welcome.fleetId, installationId: welcome.installationId, sessionId: welcome.sessionId };
     await this.store.order(async () => {
       if (this.connection !== connection || connection.socket.readyState !== WebSocket.OPEN) return;
@@ -500,6 +512,22 @@ export class Fleet {
         fleetId: connection.binding!.fleetId,
         appendAnnotation: (pending) => this.appendAnnotation(connection, pending),
       });
+      if (connection.notesSupported) {
+        this.hooks.notes({ fleetId: connection.binding!.fleetId,
+          save: note => this.saveNote(connection, note),
+          recover: note => this.recoverLegacyNote(connection, note),
+          link: note => this.linkJournalCapture(connection, note),
+          send: note => this.notesWrite(connection, "notes.send", {
+            requestId: note.requestId, noteId: note.revision.noteId, revisionId: note.revision.revisionId,
+            viewId: note.revision.views[0]?.viewId ?? null }),
+          get: async note => {
+            const reply = await connection.ask("notes.get", { noteId: note.revision.noteId });
+            if (reply.type !== "notes.got") throw new Error("Expected Notes history");
+            return reply as unknown as NotesGot;
+          },
+        });
+        void this.watchNotes(connection);
+      } else { this.hooks.notes(); }
     }
     this.hooks.onAssignment();
   }
@@ -533,6 +561,153 @@ export class Fleet {
     });
   }
 
+  private async notesWrite(connection: Connection, type: string, fields: object): Promise<NotesReceipt> {
+    const reply = await connection.ask(type, fields);
+    const receipt = (reply as unknown as { receipt?: NotesReceipt }).receipt;
+    if (reply.type !== "notes.committed" || !receipt) throw new Error("Expected durable Notes receipt");
+    return receipt;
+  }
+
+  private localNote(note: LocalNote) {
+    return this.store.state.notes?.records.find(candidate => note.localId ? candidate.localId === note.localId :
+      candidate.revision.revisionId === note.revision.revisionId) ?? note;
+  }
+
+  private async saveNote(connection: Connection, original: LocalNote) {
+    await this.store.order(async () => {
+      const state = structuredClone(this.store.state);
+      const note = state.notes?.records.find(candidate => original.localId ? candidate.localId === original.localId :
+        candidate.revision.revisionId === original.revision.revisionId);
+      // Missing marker means an older queued save: its original payload must remain unchanged.
+      if (note?.savePrepared === false) {
+        const view = note.revision.views[0];
+        const origin = view?.origin ?? note.migration?.origin ?? {};
+        const event = origin.sourceEventId;
+        const capture = typeof event === "string" ? state.journalCaptures?.[event] : undefined;
+        const epoch = origin.sourceEpoch ?? capture?.record.sourceEpoch;
+        if (typeof event === "string" && typeof epoch === "string") note.saveJournalSource = {
+          installationId: capture?.installationId ?? (typeof origin.installationId === "string" ? origin.installationId : connection.binding!.installationId),
+          sourceEpoch: epoch, sourceEventId: event, viewId: view?.viewId ?? null,
+        };
+        note.savePrepared = true;
+        await this.store.save(state);
+      }
+    });
+    const note = this.localNote(original);
+    if (note.saveReceipt) return note.saveReceipt;
+    const uploads = Object.entries(note.assets).map(([sha256, encoded]) => {
+      const bytes = Buffer.from(encoded, "base64");
+      return connection.transfers.offer(bytes, { sha256, byteLength: String(bytes.length), mediaType: "image/png" });
+    });
+    try {
+      const receipt = await this.notesWrite(connection, "notes.save", { revision: note.revision, uploads,
+        ...(note.saveJournalSource ? { journalSource: note.saveJournalSource } : {}) });
+      await this.store.order(async () => {
+        const state = structuredClone(this.store.state);
+        const saved = state.notes?.records.find(candidate => note.localId ? candidate.localId === note.localId : candidate.revision.revisionId === note.revision.revisionId);
+        if (saved) saved.saveReceipt = receipt;
+        await this.store.save(state);
+      });
+      this.hooks.notesSaved();
+      return receipt;
+    } finally { for (const upload of uploads) connection.transfers.forgetOffer(upload.transferId); }
+  }
+
+  private async recoverLegacyNote(connection: Connection, note: LocalNote): Promise<{ revision: NotesRevision; history: NotesGot } | undefined> {
+    const migration = note.migration!;
+    const event = migration.origin.sourceEventId;
+    const frame = migration.frame;
+    const capture = typeof event === "string" ? this.store.state.journalCaptures?.[event] : undefined;
+    const mapping = typeof event === "string" ? this.store.state.noteMigrationReceipts?.[event] : undefined;
+    const pending = typeof event === "string" && this.store.state.annotations.windows.some(window =>
+      window.pending.some(item => item.sourceEventId === event));
+    if (pending && !mapping && !capture?.receipt) throw new Error("Original drawing delivery pending · Original event retained for retry");
+    const epoch = migration.origin.sourceEpoch ?? capture?.record.sourceEpoch;
+    const installation = migration.origin.installationId ?? capture?.installationId;
+    const ids = new Set<string>();
+    if (mapping?.fleetId === connection.binding!.fleetId) ids.add(mapping.noteId);
+    if (typeof event === "string" && typeof epoch === "string" && typeof installation === "string") ids.add(legacyNoteId(installation, epoch, event));
+    const listed = await connection.ask("notes.list", { filter: { legacyFrameId: frame.frameId } }) as unknown as NotesListed;
+    if (listed.type !== "notes.listed") throw new Error("Expected saved drawing candidates");
+    for (const summary of listed.notes) ids.add(summary.noteId);
+    const matches: { revision: NotesRevision; history: NotesGot }[] = [];
+    let candidates = 0;
+    for (const id of ids) {
+      let history: NotesGot;
+      try {
+        history = await connection.ask("notes.get", { noteId: id }) as unknown as NotesGot;
+        if (history.type !== "notes.got") throw new Error("Expected original drawing revision");
+      } catch (error) { if (error instanceof FleetReplyError && error.code === "notes_not_found") continue; throw error; }
+      candidates++;
+      for (const revision of history.revisions) {
+        const material = history.journalRecords?.find(material => material.revisionId === revision.revisionId &&
+          (typeof event !== "string" || material.record.sourceEventId === event));
+        const original = (material?.record ?? revision.legacy?.record) as { entryId?: string; frame?: Record<string, unknown> } | undefined;
+        const view = revision.views.find(view => view.origin.frameId === frame.frameId || view.viewId === frame.frameId);
+        const clean = material?.cleanImage ?? revision.legacy?.cleanImage ?? view?.cleanImage;
+        const localAsset = Object.values(note.assets).find(bytes => bytes === frame.image);
+        const localHash = note.revision.legacy?.cleanImage.sha256 ?? note.revision.views[0]?.cleanImage.sha256;
+        if (!localAsset || !clean || clean.sha256 !== localHash) continue;
+        const geometry = original?.frame?.viewport ?? view?.viewport;
+        const strokes = original?.frame?.strokes ?? view?.strokes;
+        const contextKey = original?.frame?.contextKey ?? view?.context.contextKey;
+        const entryId = original?.entryId ?? view?.origin.entryId;
+        if (!geometry || !strokes || entryId !== frame.entryId || contextKey !== frame.contextKey ||
+          canonicalJson(geometry as never) !== canonicalJson(frame.viewport as never) ||
+          canonicalJson(strokes as never) !== canonicalJson(frame.strokes as never)) continue;
+        matches.push({ revision, history });
+      }
+    }
+    const unique = new Map(matches.map(match => [match.history.note.canonicalNoteId ?? match.history.note.noteId, match]));
+    if (unique.size > 1) throw new Error("Several historical drawings match · Original retained for reconciliation");
+    if (unique.size === 1) return [...unique.values()][0];
+    if (candidates) throw new Error("Historical drawing candidates differ from original bytes or context · Original retained");
+    return undefined;
+  }
+
+  private async linkJournalCapture(connection: Connection, original: LocalNote) {
+    const note = this.localNote(original);
+    if (note.migration || note.journalLinked) return;
+    const event = note.revision.views[0]?.origin.sourceEventId;
+    if (typeof event !== "string") return;
+    const capture = this.store.state.journalCaptures?.[event];
+    // The active legacy driver owns source ordering until the original receipt.
+    if (!capture?.receipt) return;
+    const record = structuredClone(capture.record) as unknown as Extract<PendingAnnotation["record"], { kind: "frame_commit" }>;
+    const encoded = note.assets[record.frame.image.sha256];
+    if (!encoded) throw new Error("Original journal capture bytes unavailable · Link retry retained");
+    const image = connection.transfers.offer(Buffer.from(encoded, "base64"), record.frame.image);
+    try {
+      const reply = await connection.ask("annotation.append", { record: { ...record, frame: { ...record.frame, image } },
+        notesRevision: { noteId: note.revision.noteId, revisionId: note.revision.revisionId, viewId: note.revision.views[0]?.viewId ?? null } });
+      if (reply.type !== "annotation.appended") throw new Error("Expected original journal link receipt");
+      await this.store.order(async () => {
+        const state = structuredClone(this.store.state);
+        const saved = state.notes?.records.find(candidate => note.localId ? candidate.localId === note.localId : candidate.revision.revisionId === note.revision.revisionId);
+        if (saved) saved.journalLinked = true;
+        await this.store.save(state);
+      });
+    } finally { connection.transfers.forgetOffer(image.transferId); }
+  }
+
+  private async watchNotes(connection: Connection) {
+    let after = "0";
+    let failures = 0;
+    while (this.connection === connection && !connection.lifetime.signal.aborted) {
+      try {
+        const reply = await connection.ask("notes.changes", { after, wait: true });
+        if (reply.type !== "notes.changed") throw new Error("Expected Notes changes");
+        after = (reply as unknown as { sequence: string }).sequence;
+        this.hooks.notesChanged();
+        failures = 0;
+      } catch {
+        if (connection.lifetime.signal.aborted) return;
+        await pause(Math.random() * Math.min(30_000, 250 * 2 ** failures++), undefined,
+          { signal: connection.lifetime.signal }).catch(() => {});
+      }
+    }
+  }
+
   private async appendAnnotation(connection: Connection, pending: PendingAnnotation) {
     let attempt = 0;
     for (;;) {
@@ -540,7 +715,7 @@ export class Fleet {
       try {
         return await this.sendAnnotation(connection, pending);
       } catch (error) {
-        if (!(error instanceof FleetReplyError) || error.code !== "service_unavailable") throw error;
+        if (!(error instanceof FleetReplyError) || !["service_unavailable", "notes_link_pending"].includes(error.code)) throw error;
         const backoff = Math.min(30_000, 250 * 2 ** attempt++);
         await pause(Math.random() * backoff, undefined, { signal: connection.lifetime.signal });
       }
@@ -551,14 +726,45 @@ export class Fleet {
     const { record, bytes } = pending;
     let sending = record;
     if (record.kind === "frame_commit") {
+      // Preserve the exact source identity before any peer can receipt and drain the legacy queue.
+      await this.store.order(async () => {
+        const state = structuredClone(this.store.state);
+        (state.journalCaptures ??= {})[record.sourceEventId] ??= {
+          fleetId: connection.binding!.fleetId, installationId: connection.binding!.installationId,
+          record: structuredClone(record),
+        };
+        await this.store.save(state);
+      });
       if (!bytes) throw new Error("Saved annotation image is unavailable");
       const { transferId: _id, ...metadata } = record.frame.image;
       const image = connection.transfers.offer(bytes, metadata);
       sending = { ...record, frame: { ...record.frame, image } };
     }
     try {
-      const reply = await connection.ask("annotation.append", { record: sending });
+      const note = record.kind === "frame_commit" ? this.store.state.notes?.records.find(candidate =>
+        !candidate.migration && candidate.revision.views.some(view => view.origin.sourceEventId === record.sourceEventId)) : undefined;
+      if (connection.notesSupported && note) await this.saveNote(connection, note);
+      const reply = await connection.ask("annotation.append", { record: sending,
+        ...(connection.notesSupported && note ? { notesRevision: { noteId: note.revision.noteId,
+          revisionId: note.revision.revisionId, viewId: note.revision.views[0]?.viewId ?? null } } : {}) });
       if (reply.type !== "annotation.appended" || !reply.cursor || !reply.sourceId) throw new Error("Expected the durable annotation source and cursor");
+      if (record.kind === "frame_commit") {
+        await this.store.order(async () => {
+          const state = structuredClone(this.store.state);
+          const capture = state.journalCaptures?.[record.sourceEventId];
+          if (capture) capture.receipt = { sourceId: reply.sourceId, cursor: reply.cursor };
+          await this.store.save(state);
+        });
+      }
+      if (record.kind === "frame_commit" && reply.noteId && reply.revisionId) {
+        const mapping = { fleetId: connection.binding!.fleetId, noteId: reply.noteId, revisionId: reply.revisionId };
+        await this.store.order(async () => {
+          const state = structuredClone(this.store.state);
+          (state.noteMigrationReceipts ??= {})[record.sourceEventId] = mapping;
+          await this.store.save(state);
+        });
+        this.hooks.notesChanged();
+      }
       return { cursor: reply.cursor, sourceId: reply.sourceId };
     } finally {
       if (sending.kind === "frame_commit") connection.transfers.forgetOffer(sending.frame.image.transferId);

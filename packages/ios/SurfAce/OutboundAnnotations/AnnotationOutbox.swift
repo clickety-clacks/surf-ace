@@ -54,6 +54,7 @@ struct OutboundAnnotationLiveDelta: Codable, Sendable {
 }
 
 struct CompletedAnnotationFrame: Codable, Sendable {
+    var notesContext: SurfAceFleetFields?
     var formatVersion: Int?
     var coordinateSpace: String?
     var conversationRef: String?
@@ -587,3 +588,18 @@ extension CompletedAnnotationFrame {
     }
 }
 #endif
+
+extension AnnotationOutboxState {
+    /// Read-only snapshot: migrating never acknowledges, removes or reorders the legacy path.
+    func notesMigrationFrames() -> [(CompletedAnnotationFrame, OutboundAnnotationSource, [String: String])] {
+        windows.flatMap { window in
+            window.pending.compactMap { pending in
+                guard let frame = pending.frame, let paneRef = pending.paneRef else { return nil }
+                return (frame, OutboundAnnotationSource(fleetId: window.fleetId, windowRef: window.windowRef,
+                    paneRef: paneRef, windowAssignment: window.windowAttribution?.assignment,
+                    paneAssignment: pending.paneAttribution?.assignment),
+                    ["sourceEpoch": window.sourceEpoch, "sourceEventId": pending.sourceEventId, "sourceSequence": pending.sequence])
+            }
+        }
+    }
+}

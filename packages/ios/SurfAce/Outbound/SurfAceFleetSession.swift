@@ -43,6 +43,8 @@ final class SurfAceFleetSession {
     private var binding: SurfAceFleetBinding?
     private var sessionId: String?
     private var confirmed: Int64?
+    private var notesSupported = false
+    private var notesWatcher: Task<Void, Never>?
 
     init(runtime: SurfAceRuntime, fixture: SurfAceFleetDiscoveryFixture?) {
         self.runtime = runtime
@@ -128,7 +130,83 @@ final class SurfAceFleetSession {
         publisher = Task { await publish(on: connection) }
     }
 
+    private func exchangeNote(_ operation: String, note original: SurfAceLocalNote,
+                              on socket: SurfAceFleetConnection) async throws -> SurfAceFleetFields {
+        guard socket === connection, let runtime, let binding else { throw CancellationError() }
+        var note = runtime.currentNotesRecord(original)
+        if operation == "notes.recover" { return try await recoverNote(note, on: socket) }
+        if operation == "notes.link" { return try await linkNote(note, on: socket) }
+        if operation == "notes.save" {
+            note = try await runtime.prepareNotesSave(note, installationId: binding.installationId)
+            if let receipt = note.saveReceipt { return receipt }
+        }
+        var fields: SurfAceFleetFields
+        var files: [URL] = []
+        defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+        switch operation {
+        case "notes.save":
+            var uploads: [SurfAceLocklessJSON] = []
+            for bytes in note.assets.values {
+                let file = runtime.outboundAnnotationTransferFile()
+                files.append(file)
+                try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
+                let blob = try await socket.offerFile(file, mediaType: "image/png")
+                uploads.append(try .fleetEncode(blob))
+            }
+            fields = ["revision": .object(note.revision), "uploads": .array(uploads)]
+            if let source = note.saveJournalSource { fields["journalSource"] = .object(source) }
+        case "notes.send":
+            guard let request = note.requestId else { throw CancellationError() }
+            fields = ["requestId": .string(request), "noteId": .string(note.noteId),
+                "revisionId": .string(note.revisionId), "viewId": note.viewId.map(SurfAceLocklessJSON.string) ?? .null]
+        default: fields = ["noteId": .string(note.noteId)]
+        }
+        let reply = try await socket.exchange(operation, fields: fields)
+        try reply.require(operation == "notes.get" ? "notes.got" : "notes.committed")
+        if operation == "notes.get" { return reply.fields }
+        guard let receipt = reply.fields["receipt"]?.fleetObject else {
+            throw SurfAceFleetError("invalid_message", "Notes write returned no durable receipt")
+        }
+        if operation == "notes.save" { try await runtime.recordNotesSaveReceipt(note, receipt: receipt) }
+        return receipt
+    }
+
+    private func watchNotes(on socket: SurfAceFleetConnection) async {
+        var after = "0"
+        var ceiling = 0.25
+        while !Task.isCancelled, socket === connection {
+            do {
+                let reply = try await socket.exchange("notes.changes", fields: ["after": .string(after), "wait": .bool(true)])
+                try reply.require("notes.changed")
+                guard let sequence = reply.fields["sequence"]?.fleetString else {
+                    throw SurfAceFleetError("invalid_message", "Notes changes returned no sequence")
+                }
+                after = sequence
+                runtime?.retryNotesSync()
+                ceiling = 0.25
+            } catch {
+                if Task.isCancelled || socket !== connection { return }
+                try? await Task.sleep(for: .seconds(Double.random(in: 0...ceiling)))
+                ceiling = min(30, ceiling * 2)
+            }
+        }
+    }
+
     private func appendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
+        async throws -> OutboundAnnotationCursor {
+        var ceiling = 0.25
+        while socket === connection, !Task.isCancelled {
+            do { return try await sendAnnotation(pending, on: socket) }
+            catch let error as SurfAceFleetError where error.code == "notes_link_pending" {
+                // Retry this exact original event; it is never a record rejection or source gap.
+                try await Task.sleep(for: .seconds(Double.random(in: 0...ceiling)))
+                ceiling = min(30, ceiling * 2)
+            }
+        }
+        throw CancellationError()
+    }
+
+    private func sendAnnotation(_ pending: PendingOutboundAnnotation, on socket: SurfAceFleetConnection)
         async throws -> OutboundAnnotationCursor {
         guard socket === connection, let runtime, let binding,
               confirmed == runtime.outboundInventoryRevision else {
@@ -154,7 +232,18 @@ final class SurfAceFleetSession {
         guard socket === connection, confirmed == runtime.outboundInventoryRevision else {
             throw SurfAceFleetError("offline", "Waiting for the source inventory to be confirmed")
         }
-        let reply = try await socket.exchange("annotation.append", fields: ["record": try SurfAceLocklessJSON.fleetEncode(record)])
+        let encodedRecord = try SurfAceLocklessJSON.fleetEncode(record)
+        if record.kind == "frame_commit", let fields = encodedRecord.fleetObject {
+            try await runtime.retainOutboundJournalCapture(eventId: record.sourceEventId, fleetId: binding.fleetId,
+                                                          installationId: binding.installationId, record: fields)
+        }
+        var appendFields: SurfAceFleetFields = ["record": encodedRecord]
+        if notesSupported, let note = runtime.noteForJournalEvent(record.sourceEventId) {
+            _ = try await exchangeNote("notes.save", note: note, on: socket)
+            appendFields["notesRevision"] = .object(["noteId": .string(note.noteId), "revisionId": .string(note.revisionId),
+                "viewId": note.viewId.map(SurfAceLocklessJSON.string) ?? .null])
+        }
+        let reply = try await socket.exchange("annotation.append", fields: appendFields)
         do {
             try reply.require("annotation.appended")
         } catch let error as SurfAceFleetError {
@@ -168,7 +257,12 @@ final class SurfAceFleetSession {
             throw SurfAceFleetError("invalid_message", "Annotation acceptance has no journal cursor")
         }
         let accepted = try cursor.fleetDecode(OutboundAnnotationCursor.self)
-        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind)
+        let mapping: SurfAceFleetFields?
+        if let noteId = reply.fields["noteId"]?.fleetString, let revisionId = reply.fields["revisionId"]?.fleetString {
+            mapping = ["fleetId": .string(binding.fleetId), "noteId": .string(noteId), "revisionId": .string(revisionId)]
+        } else { mapping = nil }
+        try await runtime.recordOutboundAnnotationAcceptance(eventId: record.sourceEventId, kind: record.kind, noteMapping: mapping,
+            journalReceipt: ["cursor": cursor, "sourceId": reply.fields["sourceId"] ?? .null])
         return accepted
     }
 
@@ -232,6 +326,7 @@ final class SurfAceFleetSession {
         try await socket.start()
         let reply = try await socket.exchange("hello", fields: identity(role: "display", saved: saved))
         try reply.require("welcome")
+        notesSupported = reply.fields["capabilities"]?.fleetObject?["notes"]?.fleetArray?.contains(.string("store-v1")) == true
         try Task.checkCancellation()
         guard reply.fields["fleetId"]?.fleetString == fleet,
               let id = reply.fields["installationId"]?.fleetString,
@@ -295,6 +390,13 @@ final class SurfAceFleetSession {
                             return try await self.appendAnnotation(record, on: socket)
                         }))
                 }
+                if notesSupported, notesWatcher == nil, let binding {
+                    runtime.setNotesSession(fleetId: binding.fleetId) { [weak self] operation, note in
+                        guard let self, self.connection === socket else { throw CancellationError() }
+                        return try await self.exchangeNote(operation, note: note, on: socket)
+                    }
+                    notesWatcher = Task { [weak self] in await self?.watchNotes(on: socket) }
+                }
                 if runtime.outboundInventoryRevision == confirmed { return }
                 ceiling = 1
             } catch let refusal as SurfAceFleetError where ["stale_inventory", "retired_ref", "invalid_inventory", "stale_assignment"].contains(refusal.code) {
@@ -357,6 +459,10 @@ final class SurfAceFleetSession {
     }
 
     private func endSession() {
+        notesWatcher?.cancel()
+        notesWatcher = nil
+        notesSupported = false
+        runtime?.setNotesSession(fleetId: nil)
         publisher?.cancel()
         publisher = nil
         if binding != nil { runtime?.setOutboundAnnotationSession(nil) }
@@ -458,4 +564,96 @@ private final class SurfAceFleetDiscovery: NSObject, @preconcurrency NetServiceB
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) { changed?() }
+}
+
+extension SurfAceFleetSession {
+    private func recoverNote(_ note: SurfAceLocalNote, on socket: SurfAceFleetConnection) async throws -> SurfAceFleetFields {
+        guard let runtime else { throw CancellationError() }
+        let context = runtime.noteJournalContext(note)
+        let capture = context["capture"]?.fleetObject
+        let mapping = context["mapping"]?.fleetObject
+        if context["pending"] == .bool(true), mapping == nil, capture?["receipt"] == nil {
+            throw SurfAceFleetError("notes_source_pending", "Original drawing delivery pending; original event retained for retry")
+        }
+        let migration = try note.migration?.fleetDecode(SurfAceNoteMigration.self)
+        let frameId = migration?.frame.frameId ?? note.legacyReference?["frameId"]?.fleetString
+        guard let frameId else { throw SurfAceFleetError("notes_recovery_unavailable", "Original drawing identity is unavailable; work retained") }
+        var ids = Set<String>()
+        if let id = mapping?["noteId"]?.fleetString { ids.insert(id) }
+        let listed = try await socket.exchange("notes.list", fields: ["filter": .object(["legacyFrameId": .string(frameId)])])
+        try listed.require("notes.listed")
+        for summary in listed.fields["notes"]?.fleetArray ?? [] {
+            if let id = summary.fleetObject?["noteId"]?.fleetString { ids.insert(id) }
+        }
+        var matches: [String: SurfAceFleetFields] = [:]
+        var candidates = 0
+        for id in ids {
+            let result = try await socket.exchange("notes.get", fields: ["noteId": .string(id)])
+            do { try result.require("notes.got") }
+            catch let error as SurfAceFleetError where error.code == "notes_not_found" { continue }
+            candidates += 1
+            for value in result.fields["revisions"]?.fleetArray ?? [] {
+                guard let revision = value.fleetObject else { continue }
+                let legacy = revision["legacy"]?.fleetObject
+                let material = result.fields["journalRecords"]?.fleetArray?.compactMap(\.fleetObject).first(where: {
+                    guard $0["revisionId"] == revision["revisionId"], let source = $0["record"]?.fleetObject else { return false }
+                    let event = context["origin"]?.fleetObject?["sourceEventId"]
+                    return event == nil || source["sourceEventId"] == event
+                })
+                let original = material?["record"]?.fleetObject ?? legacy?["record"]?.fleetObject
+                let originalFrame = original?["frame"]?.fleetObject
+                let view = revision["views"]?.fleetArray?.compactMap(\.fleetObject).first(where: {
+                    $0["viewId"]?.fleetString == frameId || $0["origin"]?.fleetObject?["frameId"]?.fleetString == frameId
+                })
+                let entryId = original?["entryId"]?.fleetString ?? view?["origin"]?.fleetObject?["entryId"]?.fleetString
+                let matched: Bool
+                if let migration {
+                    let local = migration.frame
+                    let clean = material?["cleanImage"]?.fleetObject ?? legacy?["cleanImage"]?.fleetObject ?? view?["cleanImage"]?.fleetObject
+                    let localClean = note.revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject
+                    let expectedViewport = try SurfAceLocklessJSON.fleetEncode(local.viewport)
+                    let expectedStrokes = try SurfAceLocklessJSON.fleetEncode(local.strokes)
+                    matched = clean?["sha256"] == localClean?["sha256"] && clean != nil &&
+                        entryId == local.entryId && (originalFrame?["contextKey"] ?? view?["context"]?.fleetObject?["contextKey"]) == .string(local.contextKey) &&
+                        (originalFrame?["viewport"] ?? view?["viewport"]) == expectedViewport &&
+                        (originalFrame?["strokes"] ?? view?["strokes"]) == expectedStrokes
+                } else {
+                    // A preserved delivered reference identifies the historical event, never current pane pixels.
+                    matched = original?["sourceEventId"] == note.legacyReference?["sourceEventId"] &&
+                        originalFrame?["frameId"]?.fleetString == frameId && entryId == note.legacyReference?["entryId"]?.fleetString
+                }
+                if matched {
+                    let family = result.fields["note"]?.fleetObject?["canonicalNoteId"]?.fleetString ?? id
+                    matches[family] = ["revision": .object(revision), "history": .object(result.fields)]
+                }
+            }
+        }
+        if matches.count > 1 { throw SurfAceFleetError("notes_recovery_ambiguous", "Several historical drawings match; original retained for reconciliation") }
+        if let match = matches.values.first { return match }
+        if candidates > 0 { throw SurfAceFleetError("notes_recovery_mismatch", "Historical candidates differ from original bytes or context; original retained") }
+        if migration == nil { throw SurfAceFleetError("notes_recovery_unavailable", "Original saved drawing is not yet recoverable from the fleet; retry sync after service recovery") }
+        return ["missing": .bool(true)]
+    }
+
+    private func linkNote(_ note: SurfAceLocalNote, on socket: SurfAceFleetConnection) async throws -> SurfAceFleetFields {
+        guard let runtime else { throw CancellationError() }
+        if note.migration != nil || note.legacyReference != nil || note.journalLinked == true { return [:] }
+        let context = runtime.noteJournalContext(note)
+        guard let capture = context["capture"]?.fleetObject, capture["receipt"] != nil,
+              var record = capture["record"]?.fleetObject, var frame = record["frame"]?.fleetObject,
+              let descriptor = frame["image"]?.fleetObject, let hash = descriptor["sha256"]?.fleetString else { return [:] }
+        guard let bytes = note.assets[hash] else { throw SurfAceFleetError("notes_link_bytes", "Original journal capture bytes unavailable; link retry retained") }
+        let file = runtime.outboundAnnotationTransferFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
+        let image = try await socket.offerFile(file, mediaType: "image/png")
+        frame["image"] = try .fleetEncode(image)
+        record["frame"] = .object(frame)
+        let result = try await socket.exchange("annotation.append", fields: ["record": .object(record),
+            "notesRevision": .object(["noteId": .string(note.noteId), "revisionId": .string(note.revisionId),
+                "viewId": note.viewId.map(SurfAceLocklessJSON.string) ?? .null])])
+        try result.require("annotation.appended")
+        try await runtime.recordNotesJournalLink(note)
+        return [:]
+    }
 }

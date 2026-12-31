@@ -101,6 +101,99 @@ in the desktop journey establishes retry preservation, not legacy migration.
 Full isolated journey execution is a release check; writing coverage does not
 claim that the journey has passed.
 
+Step 2 extends that same desktop journey with quiet Done (no request), a
+preservation restart that keeps saved Notes originals and pending IDs, offline Send and visible retry with stable request identity, fleet receipt,
+agent acceptance, and answered/reply text in the pane controls. The responder
+uses the public Notes protocol against the disposable fleet; it does not test
+the optional notification bridge. The Apple rotation/offline journey adds
+distinct Done/Send controls, Send-pending feedback, retry and relaunch retention.
+These are authored assertions; syntax checks do not establish a journey pass.
+The preservation restart retains every Notes record, drawing and queue item.
+It does not manufacture an upgrade by erasing saved material or claim an older
+binary was installed. Apple receipt,
+acceptance and reply display still require isolated runtime qualification.
+
+The repaired display journey sends after Done without reopening Draw, asserting
+the original capture/revision is sent. Answer status and reply panel text are
+checked separately. A stopped-profile archive fixture changes historical captured context for an
+already-known source event and verifies migration idempotency: no additional
+revision, unchanged sent original and source identity, stable request identity,
+and intact request/reply history across restart and retry. Startup migration
+cannot manufacture an explicit edit. The active-draft child recovery path
+requires a Done transaction that committed locally but returned an uncertain
+failure, followed by added ink and another Done. The existing filesystem-failure
+fixture blocks stroke staging before commit and cannot establish that precise
+postcommit condition; child recovery remains unqualified. Step 2 has no ordinary
+edit-after-Done surface, and this journey adds no edit UI or test hook. The Apple
+journey also sends the saved view after Done and background/foreground recovery.
+
+The display repair follow-up also drops Notes save receipts and asserts that the linked frame cannot append
+until its Notes receipt arrives. It then drops a journal receipt and checks
+replay of the identical original frame, epoch and sequence with an explicit
+revision link, then restarts offline. It asserts unchanged revision
+identity and captured content, raw migration input custody including original
+source event/epoch/sequence, and reuse of that revision on retry. The reply
+assertion checks the separate reply surface within its viewport after resizing
+and restoring the window. These extend the existing journey; no runtime pass is
+claimed by the static syntax check.
+
+Association repair coverage is written against display revision
+`915820844e362f40c3deee961fb8b6577c94c9c1`, consuming association contract
+`d7d9a0499b37c186a6648becbf5a5975e87691b7`. These assertions require the real
+compatible service implementation; a scripted receipt or contract alone does
+not establish service support. Existing drawing and final-close assertions
+remain in place. Apple offline coverage repeats Send on the retained saved
+view after relaunch and requires visible pending/error state and retry controls.
+Static syntax/whitespace checks establish neither Apple compilation nor a
+product journey pass. Full journeys run only for release qualification using
+the isolated Ops allocation and cleanup procedure above.
+
+The association readback assertions also consume `notes.get.journalRecords` on
+source revision `8daed44f075278a9dc1bab4c77cc0aad6d5f6e74`: the display's original
+linked frame must remain queryable with the same epoch/event/sequence, geometry,
+ink, context and clean-image identity. This covers material produced through the
+display journey; it does not substitute for historical raw-import or old-peer
+upgrade coverage. The compatible service/display pair remains pending until
+the service's distinct linked-revision-not-durable response matches the consumer.
+
+The association follow-up extends the same desktop journey with independently
+failed Notes transfer/retry while another display-created note sends, pending
+original preservation, and exact original replay after a bare old-peer receipt
+and offline relaunch. Its proxy masks Notes advertisement/optional receipt IDs
+on a real fleet, so it checks the display compatibility branch rather than
+qualifying an actual older service binary. An additive historical archive fixture
+keeps all existing records, adds an unreadable original followed by a raw
+pre-versioned capture, checks independent failure retention and original bytes/
+geometry, forbids fabricated previews or coordinate units, and observes store
+lookup before missing-original import. These are authored fixtures, not passes.
+
+Apple `testOutboundOfflineSendPriorDeliveredSavedView` requires the isolated
+qualification profile to contain a saved view delivered before upgrade, with
+the service stopped afterward. Preserve that profile when installing the
+candidate; do not reseed it by deleting Notes or drawing a replacement. It sends
+the prior saved view without entering Draw and requires retained Send-pending or
+visible recoverable-error status, including after relaunch. This separate
+seeded case is not selected by the basic three-journey Apple adapter and remains
+uncompiled/unexecuted until release qualification explicitly selects it using
+the existing UI-test procedure in `packages/ios/README.md`.
+
+The existing receipt/order recovery phase also injects the agreed
+`notes_link_pending` response before forwarding the first explicitly linked
+frame. It requires the display to retry the same frame, epoch, event, sequence
+and revision link, followed by the existing lost-receipt replay. Neither the
+display writes nor the observed journal may replace that source sequence with
+a gap. This injected response checks the consumer retry branch only; exact
+service compatibility still requires the service owner's runtime-ready revision.
+
+The nominated pair is display `c1aec6d132a7d9903f73f6901cce28dc792503d8`
+(with unchanged client source `8daed44f`) and service
+`d45c9f62454e3dd99cfe999fd66d471e1d7fce9f`. Bounded component evidence for
+that pair does not establish a rendered journey or Apple runtime pass. The
+old-peer display fixture now requires pre-association alias request/reply
+history and checks the exact original IDs/revisions through both the old alias
+and new UUID after display restart and association; the check is not optional
+when aliases are absent.
+
 The CLI journey also exercises Notes through the real executable and a scripted
 store: quiet saved work versus a blocking Send wait, unassigned list filters,
 exact sent revision and verified image downloads after an edit, separate

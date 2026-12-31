@@ -119,6 +119,13 @@ productExercise: try {
   let silent = false;
   let dropAssignment;
   let rejectFrame;
+  let holdNotesSaveReceipt;
+  let observeDisplayWrite;
+  let loseJournalReceipt;
+  let pendingLinkedEvent;
+  let linkedPendingInjected = false;
+  let rejectNoteId;
+  let legacyPeer = false;
   proxyHTTP = createServer();
   desktopProxy = new WebSocketServer({ server: proxyHTTP });
   desktopProxy.on("connection", (client) => {
@@ -133,6 +140,22 @@ productExercise: try {
     const queued = [];
     client.on("message", (data, binary) => {
       if (silent) return;
+      if (!binary) {
+        const message = JSON.parse(data.toString());
+        observeDisplayWrite?.(message);
+        if (message.type === "annotation.append" && message.notesRevision &&
+            message.record.sourceEventId === pendingLinkedEvent && !linkedPendingInjected) {
+          linkedPendingInjected = true;
+          client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
+            code: "notes_link_pending", message: "Linked revision is not durable yet; retry original append" }));
+          return;
+        }
+        if (message.type === "notes.save" && message.revision.noteId === rejectNoteId) {
+          client.send(JSON.stringify({ v: 1, type: "error", id: message.id,
+            code: "service_unavailable", message: "Proof holds one note transfer; local original retained" }));
+          return;
+        }
+      }
       if (!binary && rejectFrame) {
         const message = JSON.parse(data.toString());
         if (message.type === "annotation.append" && message.record.kind === "frame_commit") {
@@ -155,6 +178,24 @@ productExercise: try {
     });
     upstream.on("message", (data, binary) => {
       if (silent) return;
+      if (!binary && legacyPeer) {
+        const message = JSON.parse(data.toString());
+        if (message.type === "welcome") {
+          if (message.capabilities) delete message.capabilities.notes;
+          data = Buffer.from(JSON.stringify(message));
+        }
+        if (message.type === "annotation.appended") {
+          delete message.noteId;
+          delete message.revisionId;
+          delete message.viewId;
+          data = Buffer.from(JSON.stringify(message));
+        }
+      }
+      if (!binary && holdNotesSaveReceipt?.(JSON.parse(data.toString()))) return;
+      if (!binary && loseJournalReceipt?.(JSON.parse(data.toString()))) {
+        client.terminate();
+        return;
+      }
       if (!binary && dropAssignment && dropAssignment(JSON.parse(data.toString()))) {
         client.terminate();
       } else if (client.readyState === WS.OPEN) {
@@ -701,6 +742,24 @@ productExercise: try {
       }, Boolean);
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       assert.equal(queued.frame.strokes.length, 1);
+      // specs/notes.md Step 2: Done is a private save, never a request.
+      const quietNote = (await localState()).notes.records.find(note =>
+        note.sourceKey.endsWith("/" + queued.frame.frameId));
+      assert(quietNote, "Done durably retains the Notes original while offline");
+      assert.equal(quietNote.requestId, undefined, "Done never requests an agent");
+      assert.equal(quietNote.revision.views[0].conversationRef, conversationRef);
+      const noteStatusText = async () => {
+        const overlay = await debugTarget(({ url, title }) =>
+          url.includes("/overlay.html?part=controls") && title === secondLabel);
+        try {
+          return (await command(overlay.socket, "Runtime.evaluate", {
+            returnByValue: true,
+            expression: `document.querySelector('[title="Retry Notes sync"]')?.textContent`,
+          })).result.value;
+        } finally { overlay.socket.close(); }
+      };
+      await until(noteStatusText, text => text?.includes("Saved on device"));
+
       const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
         .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
       assert.equal(delta.delta.strokes[0].strokeId, queued.frame.strokes[0].strokeId);
@@ -710,9 +769,54 @@ productExercise: try {
       }) + "\n");
       chrome.close();
       await stop(desktop);
+      // Restart with every saved/pending record intact. An actual old-schema
+      // import needs a separately seeded historical profile, never deletion of
+      // current Notes originals to manufacture one.
+      const legacyEnvelope = JSON.parse(await readFile(statePath, "utf8"));
+      const legacyPending = structuredClone(legacyEnvelope.state.annotations);
+      const savedNotes = structuredClone(legacyEnvelope.state.notes);
       desktop = launch(buildB, "desktop-offline.log");
       const offlineChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
       offlineChrome.socket.close();
+      const migrated = await until(localState, state => state.notes?.records.some(note =>
+        note.sourceKey.endsWith("/" + queued.frame.frameId)));
+      const migratedNote = migrated.notes.records.find(note => note.sourceKey.endsWith("/" + queued.frame.frameId));
+      assert.deepEqual(migratedNote.revision.views[0].strokes, queued.frame.strokes);
+      assert.equal(migratedNote.revision.views[0].conversationRef, conversationRef);
+      assert.equal(migratedNote.requestId, undefined, "Migrating old work never sends it");
+      assert.deepEqual(migrated.annotations, legacyPending, "Restart preserves the active legacy queue");
+      assert.deepEqual(migrated.notes, savedNotes, "Restart preserves existing Notes originals");
+      const migratedView = migratedNote.revision.views[0];
+      assert.equal(migratedView.origin.sourceEventId, queued.sourceEventId);
+      assert.equal(migratedView.origin.sourceEpoch, legacyPending.windows.find(window =>
+        window.pending.some(item => item.sourceEventId === queued.sourceEventId)).sourceEpoch);
+      assert.equal(migratedView.origin.sourceSequence, queued.sourceSequence);
+      assert.equal(migratedView.origin.entryId, queued.frame.entryId);
+      const migrationOriginal = migrated.notesMigration.find(item =>
+        item.origin.sourceEventId === queued.sourceEventId);
+      assert(migrationOriginal, "Raw pending input has installation custody before delivery");
+      assert.deepEqual(migrationOriginal.frame, queued.frame);
+      const migratedIdentity = migratedNote.revision.revisionId;
+      pendingLinkedEvent = queued.sourceEventId;
+      let lostNotesReceipt;
+      const displayWrites = [];
+      observeDisplayWrite = message => {
+        if (["notes.save", "notes.recover", "notes.list", "notes.get", "annotation.append"].includes(message.type))
+          displayWrites.push(structuredClone(message));
+      };
+      let droppedJournalReceipt = false;
+      loseJournalReceipt = message => {
+        if (message.type !== "annotation.appended" || droppedJournalReceipt ||
+            !displayWrites.some(write => write.type === "annotation.append" &&
+              write.record.sourceEventId === queued.sourceEventId)) return false;
+        droppedJournalReceipt = true;
+        return true;
+      };
+      holdNotesSaveReceipt = message => {
+        if (message.type !== "notes.committed" || message.receipt.entityId !== migratedIdentity) return false;
+        lostNotesReceipt = message.receipt;
+        return true; // Fleet committed, but the display cannot know that.
+      };
       const restoredQueue = (await localState()).annotations.windows.flatMap(({ pending }) => pending);
       assert(restoredQueue.some(({ sourceEventId }) => sourceEventId === queued.sourceEventId));
       const observer = spawn(cli, ["--service", address, "--state-root", join(out, "reader"),
@@ -726,6 +830,13 @@ productExercise: try {
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online);
+      await until(() => lostNotesReceipt, Boolean);
+      assert(!displayWrites.some(write => write.type === "annotation.append" &&
+        write.record.sourceEventId === queued.sourceEventId),
+        "A lost Notes receipt must block linked frame append");
+      assert((await localState()).annotations.windows.flatMap(window => window.pending)
+        .some(item => item.sourceEventId === queued.sourceEventId), "Pending original remains recoverable");
+      holdNotesSaveReceipt = undefined;
       const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
       assert.equal(delivered.entryId, loaded.entryId);
       await until(() => journal.find(({ record }) => record?.sourceEventId === queued.sourceEventId), Boolean);
@@ -733,6 +844,60 @@ productExercise: try {
       assert.deepEqual(records.map(({ record }) => [record.kind, record.sourceEventId]), [
         ["live_delta", delta.sourceEventId], ["frame_commit", queued.sourceEventId],
       ]);
+      await until(() => droppedJournalReceipt, Boolean);
+      const frameAttempts = () => displayWrites.filter(write => write.type === "annotation.append" &&
+        write.record.sourceEventId === queued.sourceEventId);
+      await until(frameAttempts, attempts => attempts.length >= 3);
+      assert(linkedPendingInjected, "The fixture returned the agreed transient linked-revision response");
+      const canonicalWireRecord = record => {
+        const copy = structuredClone(record);
+        delete copy.frame.image.transferId; // transport lease, not saved material
+        return copy;
+      };
+      for (const attempt of frameAttempts().slice(1)) {
+        assert.deepEqual(canonicalWireRecord(attempt.record), canonicalWireRecord(frameAttempts()[0].record),
+          "Transient link pending and lost receipt both retry original frame/epoch/event/sequence");
+        assert.deepEqual(attempt.notesRevision, frameAttempts()[0].notesRevision,
+          "A transient pending response cannot replace the explicit revision link");
+      }
+      assert(!displayWrites.some(write => write.type === "annotation.append" && write.record.kind === "source_gap" &&
+        write.record.sourceEpoch === frameAttempts()[0].record.sourceEpoch &&
+        write.record.sourceSequence === frameAttempts()[0].record.sourceSequence),
+        "A linked revision awaiting durability must never turn the original frame into a gap");
+      assert(!journal.some(({ record }) => record?.kind === "source_gap" &&
+        record.sourceEpoch === frameAttempts()[0].record.sourceEpoch &&
+        record.sourceSequence === frameAttempts()[0].record.sourceSequence));
+      assert.deepEqual(frameAttempts()[0].notesRevision, {
+        noteId: migratedNote.revision.noteId, revisionId: migratedIdentity,
+        viewId: migratedNote.revision.views[0].viewId,
+      }, "Journal append explicitly links the saved original");
+      await until(localState, state => !state.annotations.windows.flatMap(window => window.pending)
+        .some(item => item.sourceEventId === queued.sourceEventId));
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await stop(desktop);
+      desktop = launch(buildB, "desktop-uncertain-notes.log");
+      const uncertainChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
+      uncertainChrome.socket.close();
+      const uncertain = await until(localState, state => state.notes?.records.some(note =>
+        note.revision.revisionId === migratedIdentity));
+      const uncertainNote = uncertain.notes.records.find(note => note.revision.revisionId === migratedIdentity);
+      assert(uncertainNote.saveReceipt, "Notes receipt is durable before journal dequeue");
+      assert.deepEqual(uncertainNote.revision, migratedNote.revision, "Restart cannot rewrite an uncertain save");
+      assert.deepEqual(uncertain.notesMigration.find(item =>
+        item.origin.sourceEventId === queued.sourceEventId).frame, migrationOriginal.frame,
+        "Journal delivery cannot discard raw migration custody");
+      assert.equal(uncertain.notes.records.filter(note =>
+        note.revision.views.some(view => view.origin.frameId === queued.frame.frameId)).length, 1,
+        "Repeated migration reuses the unchanged revision");
+      holdNotesSaveReceipt = undefined;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const syncedQuiet = await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === migratedIdentity)?.saveReceipt);
+      assert.equal(syncedQuiet.notes.records.find(note =>
+        note.revision.revisionId === migratedIdentity).requestId, undefined);
+      await until(noteStatusText, text => text === "Saved in fleet");
       // Read the portable record through the shipped CLI, not just the local outbox.
       const portableEvent = records.find(({ record }) => record.kind === "frame_commit");
       const portable = portableEvent.record.frame;
@@ -773,7 +938,121 @@ productExercise: try {
       const fresh = await strokePosition();
       await drawStroke([fresh[0], fresh[1] + 60], true);
       const freshCapture = await screenshot("fresh-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), value => value.windows?.[0]?.online === false);
       await clickControl("Done", secondLabel);
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+      const savedBeforeSend = (await localState()).notes.records.at(-1);
+      assert.equal(savedBeforeSend.requestId, undefined);
+      await clickControl("Send", secondLabel); // send the completed view, without reopening Draw
+      await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+      const pendingSend = await until(async () => (await localState()).notes.records.find(note =>
+        note.requestId), Boolean);
+      assert.deepEqual(pendingSend.revision, savedBeforeSend.revision,
+        "Send after Done targets the exact saved capture");
+      assert.equal(pendingSend.saveReceipt, undefined, "Send keeps the local original before a fleet receipt");
+      assert.equal(pendingSend.sendReceipt, undefined);
+      assert.equal(pendingSend.revision.views[0].conversationRef, conversationRef);
+      await until(noteStatusText, text => text?.includes("Send pending"));
+      await pressOverlay(secondLabel, await noteStatusText()); // visible Retry sync control
+      assert.equal((await localState()).notes.records.find(note =>
+        note.revision.revisionId === pendingSend.revision.revisionId).requestId, pendingSend.requestId);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const sent = await until(localState, state => state.notes.records.find(note =>
+        note.requestId === pendingSend.requestId)?.sendReceipt);
+      const sentNote = sent.notes.records.find(note => note.requestId === pendingSend.requestId);
+      assert(sentNote.saveReceipt, "The exact revision commits before Send");
+      assert.deepEqual(sentNote.revision, pendingSend.revision);
+      await until(noteStatusText, text => text === "Sent · Waiting for agent");
+      // Use the public store protocol as a responder; this is display coverage,
+      // independent of CLI/bridge command coverage.
+      let responder = new WS(address);
+      await once(responder, "open");
+      let responseSequence = 0;
+      const exchange = (type, fields) => new Promise((resolve, reject) => {
+        const id = "display-notes-" + (++responseSequence);
+        const timer = setTimeout(() => { responder.off("message", receive); reject(new Error(type + " timed out")); }, 15_000);
+        function receive(bytes, binary) {
+          if (binary) return;
+          const message = JSON.parse(bytes.toString());
+          if (message.id !== id) return;
+          clearTimeout(timer);
+          responder.off("message", receive);
+          if (message.type === "error") reject(new Error(JSON.stringify(message)));
+          else resolve(message);
+        }
+        responder.on("message", receive);
+        responder.send(JSON.stringify({ v: 1, type, id, ...fields }));
+      });
+      try {
+        await exchange("hello", { role: "agent", controllerId: "e2e-notes-display",
+          fleetId: null, build: { version: "0.0.0-e2e",
+            commit: process.env.SURF_ACE_BUILD_COMMIT ?? "display-journey", platform: "e2e" },
+          capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+        // Read authoritative store history after the display's own Done/Send.
+        // A second store identity for the same visible capture is a failure.
+        const savedHistory = await exchange("notes.get", { noteId: migratedNote.revision.noteId });
+        assert.equal(savedHistory.revisions.filter(revision =>
+          revision.revisionId === migratedIdentity).length, 1);
+        assert.deepEqual(savedHistory.requests, [], "Quiet Done never creates a request");
+        const originalMaterial = savedHistory.journalRecords?.find(material =>
+          material.record.sourceEventId === queued.sourceEventId && material.revisionId === migratedIdentity);
+        assert(originalMaterial, "Store readback retains the display's linked original journal material");
+        assert.deepEqual(canonicalWireRecord(originalMaterial.record), canonicalWireRecord(portableEvent.record),
+          "Store recovery returns original source epoch/event/sequence, frame geometry, ink and context");
+        assert.deepEqual(originalMaterial.cleanImage, migratedNote.revision.views[0].cleanImage,
+          "Store recovery retains the original clean image identity");
+        assert.equal(originalMaterial.viewId, migratedNote.revision.views[0].viewId);
+
+        const frameListing = await exchange("notes.list", { filter: { legacyFrameId: queued.frame.frameId } });
+        const canonicalIds = new Set(frameListing.notes.map(note => note.canonicalNoteId ?? note.noteId));
+        assert.equal(canonicalIds.size, 1, "Display journal and Notes saves resolve to one canonical note");
+        const sentHistory = await exchange("notes.get", { noteId: pendingSend.revision.noteId });
+        assert.equal(sentHistory.requests.filter(request => request.requestId === pendingSend.requestId).length, 1);
+        assert.equal(sentHistory.requests.find(request => request.requestId === pendingSend.requestId).revisionId,
+          pendingSend.revision.revisionId, "Visible saved-view Send retains its exact revision");
+        await exchange("notes.accept", { requestId: pendingSend.requestId, responderId: "e2e-responder" });
+        await until(noteStatusText, text => text === "Accepted by agent");
+        await exchange("notes.reply", { requestId: pendingSend.requestId,
+          responderId: "e2e-responder", replyId: "e2e-display-reply",
+          text: "The captured view is understood." });
+        await until(noteStatusText, text => text === "Answered");
+        const answeredHistory = await exchange("notes.get", { noteId: pendingSend.revision.noteId });
+        for (const alias of answeredHistory.note.aliases ?? []) {
+          const aliased = await exchange("notes.get", { noteId: alias });
+          assert.deepEqual(aliased.revisions, answeredHistory.revisions, "Old note aliases remain readable");
+          assert.deepEqual(aliased.requests, answeredHistory.requests, "Alias preserves sent request history");
+          assert.deepEqual(aliased.replies, answeredHistory.replies, "Alias preserves independent replies");
+        }
+
+        const visibleReply = async () => {
+          const overlay = await debugTarget(({ url, title }) =>
+            url.includes("/overlay.html?part=controls") && title === secondLabel);
+          try {
+            return (await command(overlay.socket, "Runtime.evaluate", {
+              returnByValue: true, expression: `(() => {
+                const el = document.querySelector(".note-replies");
+                if (!el) return false;
+                const rect = el.getBoundingClientRect();
+                return el.innerText.includes("The captured view is understood.") &&
+                  rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 &&
+                  rect.right <= innerWidth && rect.bottom <= innerHeight;
+              })()`,
+            })).result.value;
+          } finally { overlay.socket.close(); }
+        };
+        await until(visibleReply, Boolean);
+        await x("windowsize", id, "640", "520");
+        await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=640"));
+        await until(visibleReply, Boolean);
+        await screenshot("notes-reply-resized.png", ["206c9e"], secondLabel, "--include-drawings");
+        await x("windowsize", id, "820", "605");
+        await until(() => x("getwindowgeometry", "--shell", id), ({ stdout }) => stdout.includes("WIDTH=820"));
+        await until(visibleReply, Boolean);
+      } finally { responder.close(); }
+
       const next = await until(() => journal.find(({ record }) => record?.kind === "frame_commit" &&
         record.frame.frameId !== portable.frameId), Boolean);
       assert.equal(next.record.frame.strokes.length, 1, "A fresh drawing excludes the previous drawing's ink");
@@ -785,6 +1064,232 @@ productExercise: try {
         record.frame.frameId === portable.frameId).record.frame, portable,
         "The journal still exposes the earlier completed drawing after a fresh one");
       await writeFile(join(out, "portable-drawings.json"), JSON.stringify({ portable, fresh: next.record.frame }, null, 2));
+
+      // An already-known source event remains the same original even if a
+      // historical archive differs. Startup migration is not an explicit edit.
+      // Keep every sent original and its request/reply history intact.
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      chrome.close();
+      await stop(desktop);
+      const editedEnvelope = JSON.parse(await readFile(statePath, "utf8"));
+      const editedFrameId = pendingSend.revision.views[0].origin.frameId;
+      const retainedOriginal = structuredClone(editedEnvelope.state.notes.records.find(note =>
+        note.requestId === pendingSend.requestId));
+      const retainedRevisionIds = editedEnvelope.state.notes.records.map(note => note.revision.revisionId).sort();
+      assert(retainedOriginal.history.replies.some(reply => reply.text === "The captured view is understood."));
+      function editLegacyInput(value) {
+        if (!value || typeof value !== "object") return;
+        if (value.frameId === editedFrameId && value.strokes && value.image) {
+          value.notesContext = { ...value.notesContext, selection: "Later saved context" };
+        }
+        for (const child of Object.values(value)) editLegacyInput(child);
+      }
+      editLegacyInput(editedEnvelope.state.windows);
+      editLegacyInput(editedEnvelope.state.annotations);
+      editLegacyInput(editedEnvelope.state.notesMigration);
+      await writeFile(statePath, JSON.stringify(editedEnvelope));
+      desktop = launch(buildB, "desktop-edited-notes.log");
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      function assertOriginalUnchanged(state) {
+        const original = state.notes.records.find(note => note.requestId === pendingSend.requestId);
+        assert(original, "Sent original remains readable after archive reconciliation");
+        assert.deepEqual(original.revision, retainedOriginal.revision);
+        assert.equal(original.requestId, retainedOriginal.requestId);
+        assert.equal(original.sourceKey, retainedOriginal.sourceKey);
+        assert.deepEqual(original.history, retainedOriginal.history, "Original requests and replies remain readable");
+        assert.deepEqual(state.notes.records.map(note => note.revision.revisionId).sort(), retainedRevisionIds,
+          "An altered archive for a known source cannot mint another revision");
+        assert(!state.notes.records.some(note =>
+          note.revision.parentRevisionId === pendingSend.revision.revisionId),
+          "Migration must not manufacture an explicit child edit");
+      }
+      assertOriginalUnchanged(await localState());
+      // The existing retry control retries synchronization, not an archive edit.
+      await pressOverlay(secondLabel, await noteStatusText());
+      assertOriginalUnchanged(await localState());
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), value => value.windows?.[0]?.online);
+      await until(localState, state => state.notes.records.every(note => note.saveReceipt || note.remoteVerified));
+      assertOriginalUnchanged(await localState());
+
+      // One failed Notes transfer must not hold independent saved work hostage.
+      async function saveAnotherOfflineDrawing() {
+        partitioned = true;
+        for (const socket of desktopSockets) socket.terminate();
+        await until(() => call("list"), value => value.windows?.[0]?.online === false);
+        await clickControl("Draw on pane", secondLabel);
+        await drawStroke(await strokePosition(), true);
+        await clickControl("Done", secondLabel);
+        await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
+        return structuredClone((await localState()).notes.records.at(-1));
+      }
+      const blockedNote = await saveAnotherOfflineDrawing();
+      rejectNoteId = blockedNote.revision.noteId;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.noteId === rejectNoteId)?.failure);
+      await until(noteStatusText, text => text?.includes("Retry"));
+      const independentNote = await saveAnotherOfflineDrawing();
+      await clickControl("Send", secondLabel);
+      const independentRequest = (await localState()).notes.records.find(note =>
+        note.revision.revisionId === independentNote.revision.revisionId).requestId;
+      assert(independentRequest);
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const independentSaved = await until(localState, state => state.notes.records.find(note =>
+        note.requestId === independentRequest)?.sendReceipt);
+      const stillBlocked = independentSaved.notes.records.find(note => note.revision.noteId === rejectNoteId);
+      assert(stillBlocked.failure, "The unrelated failure remains independently retryable");
+      assert.deepEqual(stillBlocked.revision, blockedNote.revision);
+      const originalPending = independentSaved.annotations.windows.flatMap(window => window.pending)
+        .find(item => item.sourceEventId === blockedNote.revision.views[0].origin.sourceEventId);
+      assert(originalPending, "Failed note retains its pending original despite another note being sent");
+      rejectNoteId = undefined;
+      await pressOverlay(secondLabel, await noteStatusText());
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === blockedNote.revision.revisionId)?.saveReceipt);
+      await until(() => journal.some(({ record }) => record?.sourceEventId === originalPending.sourceEventId), Boolean);
+
+      // Exercise the display's old-peer branch against the real backing fleet.
+      // Mask only advertised Notes support and optional receipt IDs; this is
+      // transport compatibility coverage, not proof of an older service binary.
+      const oldPeerNote = await saveAnotherOfflineDrawing();
+      const oldEvent = oldPeerNote.revision.views[0].origin.sourceEventId;
+      legacyPeer = true;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const oldReceiptState = await until(localState, state => state.journalCaptures?.[oldEvent]?.receipt &&
+        !state.annotations.windows.flatMap(window => window.pending).some(item => item.sourceEventId === oldEvent));
+      const oldCapture = structuredClone(oldReceiptState.journalCaptures[oldEvent]);
+      assert.equal(oldReceiptState.notes.records.find(note =>
+        note.revision.revisionId === oldPeerNote.revision.revisionId).saveReceipt, undefined);
+      assert.equal(oldReceiptState.noteMigrationReceipts?.[oldEvent], undefined,
+        "A bare journal receipt does not fabricate Notes IDs");
+      // Record real request/reply history on the old store identity before
+      // modern display association. Later reads must retain these exact IDs.
+      responder = new WS(address);
+      await once(responder, "open");
+      await exchange("hello", { role: "agent", controllerId: "e2e-oldpeer-history",
+        fleetId: null, build: { version: "0.0.0-e2e", commit: "display-journey", platform: "e2e" },
+        capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+      let oldFamily;
+      try {
+        const oldListing = await exchange("notes.list", { filter: { legacyFrameId: oldPeerNote.revision.views[0].origin.frameId } });
+        assert.equal(oldListing.notes.length, 1);
+        oldFamily = await exchange("notes.get", { noteId: oldListing.notes[0].noteId });
+        const oldRevision = oldFamily.revisions.find(revision => revision.views.some(view =>
+          view.origin.frameId === oldPeerNote.revision.views[0].origin.frameId));
+        assert(oldRevision, "Bare journal receipt has an authoritative saved original");
+        await exchange("notes.send", { requestId: "e2e-oldpeer-original-request", noteId: oldRevision.noteId,
+          revisionId: oldRevision.revisionId, viewId: oldRevision.views[0].viewId });
+        await exchange("notes.accept", { requestId: "e2e-oldpeer-original-request", responderId: "e2e-oldpeer-responder" });
+        await exchange("notes.reply", { requestId: "e2e-oldpeer-original-request", replyId: "e2e-oldpeer-original-reply",
+          responderId: "e2e-oldpeer-responder", text: "Answer on the original saved drawing" });
+        oldFamily = await exchange("notes.get", { noteId: oldRevision.noteId });
+      } finally { responder.close(); }
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      chrome.close();
+      await stop(desktop);
+      legacyPeer = false;
+      desktop = launch(buildB, "desktop-old-peer-recovery.log");
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      assert.deepEqual((await localState()).journalCaptures[oldEvent], oldCapture,
+        "Old-peer receipt and original frame survive offline relaunch");
+      const replayStart = displayWrites.length;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === oldPeerNote.revision.revisionId)?.journalLinked);
+      const replay = displayWrites.slice(replayStart).find(write => write.type === "annotation.append" &&
+        write.record.sourceEventId === oldEvent && write.notesRevision);
+      assert(replay, "The original received frame is explicitly linked on modern reconnection");
+      assert.deepEqual(canonicalWireRecord(replay.record), canonicalWireRecord(oldCapture.record),
+        "Old-peer recovery replays original frame and source sequence, never a replacement event");
+      assert.equal(replay.notesRevision.revisionId, oldPeerNote.revision.revisionId);
+      responder = new WS(address);
+      await once(responder, "open");
+      try {
+        await exchange("hello", { role: "agent", controllerId: "e2e-oldpeer-recovered-history",
+          fleetId: null, build: { version: "0.0.0-e2e", commit: "display-journey", platform: "e2e" },
+          capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+        const linkedListing = await exchange("notes.list", { filter: { legacyFrameId: oldPeerNote.revision.views[0].origin.frameId } });
+        assert.equal(linkedListing.notes.length, 1, "Old receipt and UUID association project one canonical family");
+        const aliasHistory = await exchange("notes.get", { noteId: oldFamily.note.noteId });
+        const canonicalHistory = await exchange("notes.get", { noteId: oldPeerNote.revision.noteId });
+        for (const revision of oldFamily.revisions) {
+          assert.deepEqual(aliasHistory.revisions.find(saved => saved.revisionId === revision.revisionId), revision);
+        }
+        assert.deepEqual(aliasHistory.requests, oldFamily.requests, "Old alias retains exact request IDs and original revision attribution");
+        assert.deepEqual(aliasHistory.replies, oldFamily.replies, "Old alias retains exact reply IDs and original revision attribution");
+        assert.deepEqual(canonicalHistory.requests, oldFamily.requests);
+        assert.deepEqual(canonicalHistory.replies, oldFamily.replies);
+        assert(canonicalHistory.revisions.some(revision => revision.revisionId === oldPeerNote.revision.revisionId));
+      } finally { responder.close(); }
+
+
+      // Add historical saved inputs alongside all existing material. Never
+      // delete current notes or pending work to manufacture an upgrade fixture.
+      partitioned = true;
+      for (const socket of desktopSockets) socket.terminate();
+      chrome.close();
+      await stop(desktop);
+      const historicalEnvelope = JSON.parse(await readFile(statePath, "utf8"));
+      const historicalPending = structuredClone(historicalEnvelope.state.annotations);
+      const rawLegacy = structuredClone(migrationOriginal);
+      rawLegacy.frame.frameId = "e2e-historical-unknown-format";
+      rawLegacy.frame.entryId = "e2e-historical-entry";
+      delete rawLegacy.frame.formatVersion;
+      delete rawLegacy.frame.coordinateSpace;
+      delete rawLegacy.frame.markedPreview;
+      delete rawLegacy.frame.presentationRevision;
+      rawLegacy.origin = { sourceEventId: "e2e-historical-saved-original" };
+      const brokenLegacy = structuredClone(rawLegacy);
+      brokenLegacy.origin.sourceEventId = "e2e-historical-unreadable-original";
+      brokenLegacy.frame.frameId = "e2e-historical-unreadable-frame";
+      brokenLegacy.frame.image = null; // unreadable input retained, never erased
+      historicalEnvelope.state.notesMigration.push(brokenLegacy, rawLegacy);
+      const existingIds = historicalEnvelope.state.notes.records.map(note => note.revision.revisionId);
+      await writeFile(statePath, JSON.stringify(historicalEnvelope));
+      desktop = launch(buildB, "desktop-historical-import.log");
+      ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+      id = await windowId();
+      const stagedHistory = await until(localState, state => state.notesMigrationFailures?.[
+        brokenLegacy.origin.sourceEventId] && state.notes.records.some(note =>
+          note.migration?.origin.sourceEventId === rawLegacy.origin.sourceEventId));
+      const stagedLegacy = stagedHistory.notes.records.find(note =>
+        note.migration?.origin.sourceEventId === rawLegacy.origin.sourceEventId);
+      assert.deepEqual(stagedHistory.annotations, historicalPending, "One failed archive preserves pending work");
+      assert.deepEqual(stagedLegacy.migration, rawLegacy, "Raw bytes and original geometry retain exact custody");
+      assert.deepEqual(stagedLegacy.revision.views, [], "Unknown historical units cannot produce a fabricated portable view");
+      assert.deepEqual(stagedLegacy.revision.legacy.record.localOriginal, rawLegacy.frame);
+      assert.equal(stagedLegacy.revision.legacy.record.frame.formatVersion, undefined);
+      assert.equal(stagedLegacy.revision.legacy.record.frame.coordinateSpace, undefined);
+      assert.equal(stagedLegacy.revision.legacy.record.frame.markedPreview, undefined);
+      assert.deepEqual(stagedLegacy.revision.legacy.record.frame.viewport, rawLegacy.frame.viewport);
+      assert(existingIds.every(id => stagedHistory.notes.records.some(note => note.revision.revisionId === id)),
+        "Historical import cannot remove existing saved originals");
+      const lookupStart = displayWrites.length;
+      partitioned = false;
+      for (const socket of desktopSockets) socket.terminate();
+      const importedHistory = await until(localState, state => state.notes.records.find(note =>
+        note.revision.revisionId === stagedLegacy.revision.revisionId)?.saveReceipt);
+      const lookupWrites = displayWrites.slice(lookupStart);
+      const lookupIndex = lookupWrites.findIndex(write => write.type === "notes.list" &&
+        write.filter?.legacyFrameId === rawLegacy.frame.frameId);
+      const importIndex = lookupWrites.findIndex(write => write.type === "notes.save" &&
+        write.revision.revisionId === stagedLegacy.revision.revisionId);
+      assert(lookupIndex >= 0 && importIndex > lookupIndex, "Display queries authoritative history before importing a missing original");
+      assert(importedHistory.notesMigrationFailures[brokenLegacy.origin.sourceEventId],
+        "A valid historical import succeeds independently of the failed record");
+      assert.deepEqual(importedHistory.notesMigration.find(item =>
+        item.origin.sourceEventId === brokenLegacy.origin.sourceEventId), brokenLegacy,
+        "Failed historical input remains available for recovery");
 
       const primaryControl = process.env.SURF_ACE_TEST_PRIMARY_CONTROL;
       if (primaryControl) {

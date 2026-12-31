@@ -28,7 +28,10 @@ final class SurfAceResizeUITests: XCTestCase {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
         start.press(forDuration: 0.15, thenDragTo: end)
+        XCTAssertTrue(app.buttons["Send"].firstMatch.exists, "Done and Send are distinct choices")
         done.tap()
+        XCTAssertFalse(done.exists, "Quiet Done exits the drawing surface")
+        XCTAssertTrue(app.buttons["Send"].firstMatch.exists, "The saved view remains sendable")
         let saved = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
         if saved.waitForExistence(timeout: 15) {
             XCTAssertTrue(saved.label.contains("Saved on device"), saved.debugDescription)
@@ -51,12 +54,71 @@ final class SurfAceResizeUITests: XCTestCase {
         restored.name = "Foreground restored local annotation"
         restored.lifetime = .keepAlways
         add(restored)
-        let next = app.links["Open next card"].firstMatch
-        if next.exists {
-            next.tap()
-            XCTAssertTrue(app.staticTexts["Next local card"].firstMatch.waitForExistence(timeout: 10))
-        }
+        // specs/notes.md Step 2: send the saved view after quiet Done, without
+        // reopening Draw. Relaunch retains this work for later fleet transfer.
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.exists)
+        send.tap()
+        let pendingSend = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            saved.exists && saved.label.contains("Saved on device") && saved.label.contains("Send pending")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [pendingSend], timeout: 15), .completed)
+        XCTAssertFalse(done.exists)
+        let retry = app.buttons["Retry sync"].firstMatch
+        XCTAssertTrue(retry.exists)
+        retry.tap()
+        XCTAssertTrue(saved.label.contains("Send pending"), saved.debugDescription)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertTrue(saved.label.contains("Send pending"), saved.debugDescription)
+        // Sending the retained saved view again must neither enter Draw nor
+        // conceal an unresolved transfer. Original work remains visible.
+        XCTAssertFalse(done.exists)
+        XCTAssertTrue(send.exists)
+        send.tap()
+        let retainedSend = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            saved.exists && saved.label.contains("Saved on device") &&
+            (saved.label.contains("Send pending") || saved.label.contains("Retry"))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [retainedSend], timeout: 15), .completed)
+        XCTAssertFalse(done.exists)
+        XCTAssertTrue(retry.exists)
+        attachRecoveryScreenshot("Offline Send survives relaunch with retry")
         XCUIDevice.shared.orientation = .portrait
+    }
+
+    // Qualification precondition: preserve a profile containing a saved view
+    // whose journal delivery was receipted before upgrade, then stop its isolated
+    // service. Do not draw again or erase Notes/outbox data to seed this case.
+    @MainActor
+    func testOutboundOfflineSendPriorDeliveredSavedView() {
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        let status = app.descendants(matching: .any).matching(identifier: "annotation.delivery.status").firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        XCTAssertTrue(status.label.contains("Delivered to fleet") || status.label.contains("Saved in fleet"),
+                      "Requires the prior-delivered saved-view fixture: " + status.debugDescription)
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertFalse(done.exists)
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.exists)
+        send.tap()
+        let retained = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists && (status.label.contains("Send pending") ||
+                (status.label.contains("Saved on device") && status.label.contains("Retry")))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [retained], timeout: 15), .completed,
+                       "Send must queue the saved original or visibly retain its recovery error")
+        XCTAssertFalse(done.exists, "Sending a prior saved view never requires a new drawing")
+        XCTAssertTrue(app.buttons["Retry sync"].firstMatch.exists)
+        attachRecoveryScreenshot("Prior delivered saved view Send retains pending work or recovery error")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        XCTAssertTrue(status.label.contains("Send pending") ||
+                      (status.label.contains("Saved on device") && status.label.contains("Retry")), status.debugDescription)
+        XCTAssertFalse(done.exists)
     }
 
     @MainActor

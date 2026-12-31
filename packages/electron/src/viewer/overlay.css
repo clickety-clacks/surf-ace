@@ -40,3 +40,10 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .dock:hover { background: transparent; }
 .dock::before { content: ""; position: absolute; inset: 5px; border: 1px solid rgba(119, 154, 215, .42); border-radius: 999px; background: rgba(8, 17, 31, .84); }
 .dock svg { position: relative; width: 16px; height: 16px; }
+
+/* Saved status and replies remain readable without expanding a pill beyond its pane. */
+.annotation-pill { flex-wrap: wrap; max-width: 100%; }
+.annotation-pill button { min-width: 0; }
+.annotation-pill .note-status { height: auto; min-height: 44px; white-space: normal; }
+.note-replies { box-sizing: border-box; width: min(360px, 100%); max-height: 180px; padding: 12px;
+  overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #e9eef6; user-select: text; }

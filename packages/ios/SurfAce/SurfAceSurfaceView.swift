@@ -1232,6 +1232,17 @@ private struct SurfAcePaneView: View {
                     if let status = pane.annotationDoneError ?? pane.annotationDeliveryStatus {
                         VStack {
                             Spacer()
+                            if !pane.noteReplies.isEmpty {
+                                ScrollView {
+                                    Text(pane.noteReplies.joined(separator: "\n\n"))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .frame(maxHeight: 180)
+                                .padding(12)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                                .accessibilityIdentifier("notes.replies")
+                            }
                             Text(status)
                                 .font(.caption)
                                 .padding(6)
@@ -1239,7 +1250,7 @@ private struct SurfAcePaneView: View {
                                 .padding(.bottom, 96)
                                 .accessibilityIdentifier("annotation.delivery.status")
                         }
-                        .allowsHitTesting(false)
+                        .allowsHitTesting(!pane.noteReplies.isEmpty)
                     }
 
                     if !showsSpatialEmptyPaneChrome, let toast = pane.toast {
@@ -1967,6 +1978,16 @@ private struct SurfAcePaneControls: View {
                 .accessibilityIdentifier("hand.draw")
                 .disabled(pane.annotationDonePending)
 
+                if pane.annotationDeliveryStatus != nil {
+                    Button("Retry sync") { runtime.retryNotesSync() }
+                        .buttonStyle(SurfAceGlassButtonStyle())
+                }
+                if pane.annotationMode || pane.annotationDeliveryStatus != nil {
+                    Button("Send") { runtime.sendNote(surfaceId: surface.surfaceId, paneId: pane.paneId) }
+                        .disabled(pane.annotationDonePending)
+                        .buttonStyle(SurfAceGlassButtonStyle())
+                        .accessibilityIdentifier("Send")
+                }
                 if pane.annotationMode {
                     Button {
                         runtime.setAnnotationMode(
