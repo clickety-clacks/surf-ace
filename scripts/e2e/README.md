@@ -354,6 +354,12 @@ records disposition `unchanged`, issues no wake or repeat unassignment, and keep
 running. A retirement intent saved by an older CLI build is
 retained byte-for-byte and `notes retry` refuses it (`notes_operation_unsupported`)
 without transmitting it.
+The desktop narrow-controls journey (`packages/electron/proof/narrow-controls.mjs`)
+keeps the 512x384 Markdown and HTML panes on one line beside the label and
+checks that Blank sheet and Recent notes appear there as icons, keeping their
+names, tooltips and 44x44 targets. The real mouse on each opens an empty draft or the
+Notes lists, and afterwards the controls and label stay where they were. In the whole
+window, before and after, both show their words.
 The accept fixture uses the service's explicit-claim receipt entity (acceptance ID),
 checks fresh claims and same-claim retry, and pins uncertain replies to that claim.
 A default reply from another state root with the same responder UUID has no
