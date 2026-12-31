@@ -84,6 +84,9 @@ Use the same configured Tightbeam org/read principal with stable visibility
 of every exact destination. The lookup has no completeness proof and cannot
 distinguish hidden sessions from retired ones if that visibility changes.
 Lookup failure or unknown visibility cannot establish retirement. Lookup/transport failures keep work pending and retry with backoff.
+If acceptance wins a pending unassign race, the unapplied receipt leaves ownership
+unchanged and the bridge continues. A replayed receipt describes its original
+operation outcome; use list/get for current request ownership.
 Concurrent retirement can redirect a wake; the bridge attempts cancellation,
 records the readback, and unassigns the request. A structured disposition reports
 if the hint could not be recalled. Redirects never count as delivery to the
