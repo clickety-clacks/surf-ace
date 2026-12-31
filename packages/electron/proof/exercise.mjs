@@ -698,25 +698,29 @@ productExercise: try {
             if (reply.cdp !== "ok") fail(`could not ${step}`, reply);
             return reply.value;
           };
-          await read(`(() => {
-            if (window.e2eListClicks) return true;
-            window.e2eListClicks = [];
-            addEventListener("click", event => {
-              const button = event.target.closest?.("#drafts button, #recent button");
-              if (!button) return;
-              const list = button.parentElement.id;
-              const index = [...button.parentElement.children].indexOf(button);
-              window.e2eListClicks.push({ list, index, text: button.textContent,
-                id: (list === "drafts" ? state.drafts : state.notes)[index]?.id ?? null });
-            }, { capture: true });
-            return true;
-          })()`, left(), "observe clicks");
+          // The composer target can be discovered before its script has
+          // defined state or built its lists, so an absent state or entry is
+          // polled (bounded); any other exception still fails the press. The
+          // click listener is installed in the same evaluation that measures
+          // the entry, so it lives in the document that receives the press.
           let target;
           while (!target) {
             target = await read(`(() => {
+              if (typeof state === "undefined" || !state) return null;
               const index = ${entries}.findIndex(entry => entry.id === ${JSON.stringify(id)});
               const node = document.querySelectorAll("#${list} button")[index];
               if (index < 0 || !node || node.disabled || !node.offsetParent) return null;
+              if (!window.e2eListClicks) {
+                window.e2eListClicks = [];
+                addEventListener("click", event => {
+                  const button = event.target.closest?.("#drafts button, #recent button");
+                  if (!button) return;
+                  const list = button.parentElement.id;
+                  const index = [...button.parentElement.children].indexOf(button);
+                  window.e2eListClicks.push({ list, index, text: button.textContent,
+                    id: (list === "drafts" ? state.drafts : state.notes)[index]?.id ?? null });
+                }, { capture: true });
+              }
               node.scrollIntoView({ block: "center" });
               const rect = node.getBoundingClientRect();
               return { list: "${list}", index, id: ${JSON.stringify(id)}, text: node.textContent,
