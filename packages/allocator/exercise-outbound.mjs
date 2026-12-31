@@ -1210,7 +1210,8 @@ try {
   verifyTrace(other.fleetId);
   // specs/notes.md: durable Notes alongside the unchanged journal journey.
   await exerciseNotes({ service: fifth, display, agent, expect, db,
-    legacy: { noteId: legacyNoteId(drawing.welcome.installationId, frame.sourceEpoch, frame.sourceEventId), frame, png },
+    legacy: { noteId: legacyNoteId(drawing.welcome.installationId, frame.sourceEpoch, frame.sourceEventId),
+      welcome: drawing.welcome, frame, png },
     restart: async () => {
       fifth.child.kill('SIGTERM');
       await fifth.exited;

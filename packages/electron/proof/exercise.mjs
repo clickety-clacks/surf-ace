@@ -240,9 +240,11 @@ productExercise: try {
   // Pane controls float in a per-pane overlay above the content (DESIGN.md 15.3);
   // the overlay page title is the pane address, or "Pending name" before confirmation.
   // A pointer click goes through the overlay's own input pipeline. Using the content minimizes them.
-  async function pressOverlay(paneTitle, name) {
+  async function pressOverlay(paneTitle, name, paneViewId) {
     const names = name === "Draw or save annotation" ? ["Done", "Draw on pane"] : [name];
-    const overlay = await debugTarget(({ url, title }) => url.includes("/overlay.html?part=controls") && title === paneTitle);
+    const overlay = await debugTarget(({ url, title }) =>
+      url.includes("/overlay.html?part=controls") && title === paneTitle &&
+      (paneViewId === undefined || new URL(url).searchParams.get("pane") === paneViewId));
     const press = async (names) => {
       const point = (await command(overlay.socket, "Runtime.evaluate", { returnByValue: true, expression: `(() => {
         const visible = [...document.querySelectorAll("button")].filter((item) => item.offsetParent && !item.disabled);
@@ -1345,9 +1347,22 @@ productExercise: try {
       const newChrome = await debugTarget(({ id, url }) => id !== existingChrome.target.id && url.endsWith("/chrome.html"));
       chrome.close();
       chrome = newChrome.socket;
-      await clickControl("Draw or save annotation", "Pending name");
-      await drawStroke(await strokePosition(), true);
-      await clickControl("Draw or save annotation", "Pending name");
+      // Offline panes share "Pending name". Select this window's stable pane,
+      // otherwise a click can open Draw in an older pane while we await this canvas.
+      const offlinePane = await until(async () => (await localState()).windows
+        .find(({ ref }) => ref === beforeClose.nextRef)?.tree, (tree) => !!tree?.blankEntryId);
+      const offlineControl = name => pressOverlay("Pending name", name, offlinePane.blankEntryId);
+      await writeFile(join(out, "offline-window-targets.json"), JSON.stringify({
+        paneViewId: offlinePane.blankEntryId,
+        targets: (await targetList()).map(({ id, title, url }) => ({ id, title, url })),
+      }, null, 2));
+      console.log("Offline window: opening Draw on its stable pane ID.");
+      await offlineControl("Draw on pane");
+      const offlineStroke = await strokePosition();
+      console.log("Offline window: its drawing canvas is ready.");
+      await drawStroke(offlineStroke, true);
+      await offlineControl("Done");
+      console.log("Offline window: Done clicked; waiting for its durable frame.");
       const closedSource = await until(async () => {
         const state = await localState();
         const window = state.windows.find(({ ref }) => ref === beforeClose.nextRef);
@@ -1355,13 +1370,17 @@ productExercise: try {
         const completed = source?.pending.find(({ kind }) => kind === "frame_commit");
         return completed && { windowRef: window.ref, paneRef: completed.paneRef, eventId: completed.sourceEventId };
       }, Boolean);
+      console.log("Offline window: its frame is durable; reopening Draw before final close.");
       // Explicit final close retains its original behavior even while a new draft is open.
-      await clickControl("Draw or save annotation", "Pending name");
+      await offlineControl("Draw on pane");
       await drawStroke(await strokePosition(), true);
       assert(await evaluate('Boolean(document.querySelector("canvas.drawing"))'));
-      await evaluate('window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
+      // Closing destroys this renderer. Do not await its IPC promise through CDP;
+      // the persisted window/release state below is the observable completion.
+      await evaluate('void window.localEdit({ action: "close", windowRef, paneRef: [...rects.keys()][0] })');
       await until(localState, (state) => !state.windows.some(({ ref }) => ref === closedSource.windowRef) &&
         [closedSource.windowRef, closedSource.paneRef].every((ref) => state.releases.some((release) => release.ref === ref && release.assignment === null)));
+      console.log("Offline window: final close preserved the frame and released its local identities.");
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
       const closed = await until(() => journal.find(({ record }) => record?.sourceEventId === closedSource.eventId), Boolean);

@@ -19,8 +19,6 @@ type ReceiptRow = { digest: string; committed_at: string; sequence: string; appl
 export type NotesUpload = { asset: NotesAsset; bytes: Buffer };
 export type SendWrite = { requestId: string; noteId: string; revisionId: string; viewId: string | null };
 export type ReplyWrite = { replyId: string; requestId: string; responderId: string; acceptanceId?: string; text: string };
-export type RequeueWrite = { retirementId: string; requestId: string; responderId: string;
-  acceptanceId: string; acceptingConversationRef: string; retired: true };
 const conflict = () => new FleetError('notes_conflict', 'The permanent ID already identifies different work');
 const missing = () => new FleetError('notes_not_found', 'The saved note, revision, request or asset was not found');
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value as CanonicalJson)).digest('hex');
@@ -231,7 +229,7 @@ export class NotesStore {
       if (prior) {
         if (prior.digest !== hash) throw conflict();
         return { operation, entityId, committedAt: Number(prior.committed_at), sequence: prior.sequence, duplicate: true,
-          ...(operation === 'requeue' ? { applied: prior.applied } : {}) };
+          ...(operation === 'unassign' ? { applied: prior.applied } : {}) };
       }
       const now = Number((await db.query<{ now: string }>('SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now')).rows[0].now);
       const result = await apply(db, now);
@@ -246,7 +244,7 @@ export class NotesStore {
       await db.query(`INSERT INTO notes_receipts(fleet_id,operation,entity_id,digest,committed_at,sequence,applied)
         VALUES($1,$2,$3,$4,$5,$6,$7)`, [this.fleetId, operation, entityId, hash, now, sequence, applied]);
       return { operation, entityId, committedAt: now, sequence, duplicate: false,
-        ...(operation === 'requeue' ? { applied } : {}) };
+        ...(operation === 'unassign' ? { applied } : {}) };
     });
   }
 
@@ -445,28 +443,11 @@ export class NotesStore {
     return this.write('accept', acceptanceId ?? requestId, value, async (db, now) => {
       const row = await this.requested(db, requestId);
       if (row.responder_id !== null || row.answered) throw conflict();
-      if (acceptanceId === undefined && (await db.query(`SELECT 1 FROM notes_acceptances
-        WHERE fleet_id=$1 AND request_id=$2 AND retired_at IS NOT NULL`, [this.fleetId, requestId])).rows.length) {
-        throw new FleetError('notes_acceptance_required', 'A released request requires a fresh permanent acceptance ID');
-      }
       await db.query(`UPDATE notes_requests SET responder_id=$3,accepted_at=$4,acceptance_id=$5,accepting_conversation_ref=$6
         WHERE fleet_id=$1 AND request_id=$2`, [this.fleetId, requestId, responderId, now, acceptanceId ?? null, acceptingConversationRef ?? null]);
       await db.query(`INSERT INTO notes_acceptances(fleet_id,request_id,acceptance_id,responder_id,accepting_conversation_ref,accepted_at)
         VALUES($1,$2,$3,$4,$5,$6)`, [this.fleetId, requestId, acceptanceId ?? '', responderId, acceptingConversationRef ?? null, now]);
       return row.note_id;
-    });
-  }
-  async requeue(value: RequeueWrite): Promise<NotesReceipt> {
-    if (!value.acceptanceId) throw new FleetError('notes_acceptance_required', 'Retirement requires an explicit permanent acceptance ID');
-    return this.write('requeue', value.retirementId, value, async (db, now) => {
-      const row = (await db.query<RequestRow>('SELECT * FROM notes_requests WHERE fleet_id=$1 AND request_id=$2', [this.fleetId, value.requestId])).rows[0];
-      if (!row || row.answered || row.acceptance_id === null || row.responder_id !== value.responderId || row.acceptance_id !== value.acceptanceId ||
-          row.accepting_conversation_ref !== value.acceptingConversationRef) return { applied: false };
-      await db.query(`UPDATE notes_requests SET responder_id=NULL,accepted_at=NULL,acceptance_id=NULL,
-        accepting_conversation_ref=NULL,unassigned=true WHERE fleet_id=$1 AND request_id=$2`, [this.fleetId, value.requestId]);
-      await db.query(`UPDATE notes_acceptances SET retired_at=COALESCE(retired_at,$4)
-        WHERE fleet_id=$1 AND request_id=$2 AND acceptance_id=$3`, [this.fleetId, value.requestId, value.acceptanceId ?? '', now]);
-      return { noteId: row.note_id, applied: true };
     });
   }
   reply(value: ReplyWrite): Promise<NotesReceipt> {
@@ -481,16 +462,24 @@ export class NotesStore {
   }
   close(operationId: string, noteId: string): Promise<NotesReceipt> {
     return this.write('close', operationId, { operationId, noteId }, async (db, now) => {
-      const member = await this.member(db, noteId);
-      const rows = (await db.query(`UPDATE notes SET closed_at=COALESCE(closed_at,$3),updated_at=$3
-        WHERE fleet_id=$1 AND note_id=$2 RETURNING note_id`, [this.fleetId, member, now])).rows;
+      const root = await this.root(db, noteId);
+      // Explicit Close of the listed item covers its open originals. A separately
+      // addressed historical member keeps its own Close scope. Linking never
+      // calls this operation or changes any closure timestamp.
+      const ids = noteId === root ? await this.family(db, root) : [await this.member(db, noteId)];
+      const rows = (await db.query(`UPDATE notes SET closed_at=COALESCE(closed_at,$3),
+        updated_at=CASE WHEN closed_at IS NULL THEN $3 ELSE updated_at END
+        WHERE fleet_id=$1 AND note_id=ANY($2::text[]) RETURNING note_id`, [this.fleetId, ids, now])).rows;
       if (!rows.length) throw missing();
-      return member;
+      return noteId === root ? root : ids[0];
     });
   }
   unassign(requestId: string): Promise<NotesReceipt> {
     return this.write('unassign', requestId, { requestId }, async db => {
       const row = await this.requested(db, requestId);
+      // Routing a previously observed pending request must not change a claim
+      // that won the serialized race. Acceptance is final, including after reply.
+      if (row.responder_id !== null || row.answered) return { applied: false };
       await db.query('UPDATE notes_requests SET unassigned=true WHERE fleet_id=$1 AND request_id=$2', [this.fleetId, requestId]);
       return row.note_id;
     });

@@ -59,6 +59,12 @@ independently identified reply to the request and shows it on the note. A retry
 returns the same result. A later edit cannot change what was sent or erase a
 reply. Reading a note or feed entry leaves the request untouched.
 
+Acceptance is final. Once an agent accepts a sent note, the request stays with
+that agent even if its accepting conversation ends before a reply. Surf Ace must
+not return an accepted request to the unassigned queue or replace its responder
+because a conversation retires. Preserve the original sent revision, acceptance
+and durable receipt history, and the note's replies.
+
 ## Fleet authority and retention
 
 The fleet note store is authoritative for revisions, requests and replies.
