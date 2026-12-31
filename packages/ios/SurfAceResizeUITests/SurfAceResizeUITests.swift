@@ -124,6 +124,164 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertFalse(done.exists)
     }
 
+    // Qualification precondition: with the isolated service running, seed one open
+    // note through the public Notes protocol before launch (notes.save with uploads,
+    // as packages/allocator/exercise-notes.mjs does). Its revision has two views with
+    // different context URLs and distinct clean/marked images. Send its first view and
+    // answer that request A (notes.send, notes.accept, notes.reply), then send its second
+    // view as the newest request B, left unanswered. Pass the seeded text,
+    // both URLs and the reply as JSON keys text, firstURL, secondURL and reply in
+    // SURF_ACE_PROOF_TWO_VIEW_NOTE. Do not reseed between launches.
+    @MainActor
+    func testOutboundTwoViewSavedRevisionEditAndSend() throws {
+        let encoded = try XCTUnwrap(ProcessInfo.processInfo.environment["SURF_ACE_PROOF_TWO_VIEW_NOTE"])
+        let seed = try JSONDecoder().decode([String: String].self, from: Data(encoded.utf8))
+        let noteText = try XCTUnwrap(seed["text"]), reply = try XCTUnwrap(seed["reply"])
+        let firstURL = try XCTUnwrap(seed["firstURL"]), secondURL = try XCTUnwrap(seed["secondURL"])
+        XCTAssertNotEqual(firstURL, secondURL, "The fixture's views need distinct contexts")
+        let app = XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce")
+        app.launch()
+        openNotes(app)
+        let fleetNote = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'notes-saved-' AND label CONTAINS %@", noteText)).firstMatch
+        if !fleetNote.waitForExistence(timeout: 15) { app.buttons["Refresh notes"].tap() }
+        XCTAssertTrue(fleetNote.waitForExistence(timeout: 30), "Recent notes lists the fleet's two-view revision")
+        let parentId = fleetNote.identifier
+        let priorSaved = noteIdentifiers(app, prefix: "notes-saved-")
+        let status = app.staticTexts.matching(identifier: "notes-status").firstMatch
+
+        // Browsing: each saved view shows its own original, context and replies.
+        fleetNote.tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        assertTwoViewParent(app, status: status, firstURL: firstURL, secondURL: secondURL, reply: reply)
+
+        // Sending the answered first view again reuses request A: its answer and reply stay,
+        // and the newer request B on the second view is untouched.
+        selectSavedView(app, "View 1")
+        let savedViewControls = app.scrollViews.containing(.staticText, identifier: "notes-status").firstMatch
+        savedViewControls.buttons["Send"].tap()
+        assertRequestAReused(app, status: status, reply: reply)
+        savedViewControls.buttons["Retry sync"].tap()
+        assertRequestAReused(app, status: status, reply: reply)
+        assertTwoViewParent(app, status: status, firstURL: firstURL, secondURL: secondURL, reply: reply)
+
+        // Edit the second view only; Done saves a child that keeps both views.
+        selectSavedView(app, "View 2")
+        XCTAssertEqual(savedContextURL(app), secondURL)
+        app.buttons["Edit saved view"].tap()
+        let canvas = app.descendants(matching: .any).matching(identifier: "notes-canvas").firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.textViews.matching(identifier: "notes-text").firstMatch.value as? String, noteText)
+        let baseline = inkPixelCount(canvas)
+        drawStroke(on: canvas)
+        waitForInk(canvas, "Ink on the selected saved view") { $0 > baseline + minimumInk }
+        app.buttons["notes-done"].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        assertQuiet(status, "Done on the child never sends")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "notes-view-picker").firstMatch.exists,
+                      "The child revision keeps both saved views")
+        XCTAssertEqual(savedContextURL(app), secondURL, "Done returns to the edited view")
+        selectSavedView(app, "View 1")
+        XCTAssertEqual(savedContextURL(app), firstURL, "The untouched view keeps its context")
+        XCTAssertTrue(app.images["Original saved view"].exists, "The untouched view keeps its original image")
+        XCTAssertFalse(app.staticTexts[reply].exists, "The parent's reply stays with the parent's request")
+        assertQuiet(status, "The child's untouched view has no request")
+        attachRecoveryScreenshot("Child revision keeps the untouched first view")
+
+        // Send the edited view: the request belongs to that view only, through retry.
+        selectSavedView(app, "View 2")
+        let sendButton = app.scrollViews.containing(.staticText, identifier: "notes-status").firstMatch.buttons["Send"]
+        sendButton.tap()
+        assertSendRequested(status)
+        let retry = app.scrollViews.containing(.staticText, identifier: "notes-status").firstMatch.buttons["Retry sync"]
+        retry.tap()
+        assertSendRequested(status)
+        selectSavedView(app, "View 1")
+        assertQuiet(status, "Sending one view leaves the other view unrequested")
+        app.buttons["Recent notes"].tap()
+        XCTAssertTrue(app.buttons["notes-new"].waitForExistence(timeout: 15))
+        let child = noteIdentifiers(app, prefix: "notes-saved-").subtracting(priorSaved)
+        XCTAssertEqual(child.count, 1, "Edit saves one child revision")
+        let childId = try XCTUnwrap(child.first)
+        app.buttons[parentId].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        assertTwoViewParent(app, status: status, firstURL: firstURL, secondURL: secondURL, reply: reply)
+        attachRecoveryScreenshot("Parent revision unchanged after child Done and Send")
+
+        // Relaunch readback keeps both revisions, both views and the per-view request.
+        closeNotes(app)
+        app.terminate()
+        app.launch()
+        openNotes(app)
+        XCTAssertTrue(app.buttons[childId].waitForExistence(timeout: 15))
+        app.buttons[childId].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        selectSavedView(app, "View 2")
+        XCTAssertEqual(savedContextURL(app), secondURL)
+        assertSendRequested(status)
+        selectSavedView(app, "View 1")
+        XCTAssertEqual(savedContextURL(app), firstURL)
+        XCTAssertTrue(app.images["Original saved view"].exists)
+        assertQuiet(status, "The untouched view stays unrequested after relaunch")
+        app.buttons["Recent notes"].tap()
+        XCTAssertTrue(app.buttons[parentId].waitForExistence(timeout: 15))
+        app.buttons[parentId].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 15))
+        assertTwoViewParent(app, status: status, firstURL: firstURL, secondURL: secondURL, reply: reply)
+        closeNotes(app)
+    }
+
+    @MainActor
+    private func assertTwoViewParent(_ app: XCUIApplication, status: XCUIElement,
+                                     firstURL: String, secondURL: String, reply: String) {
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "notes-view-picker").firstMatch.exists,
+                      "A two-view revision offers both views")
+        selectSavedView(app, "View 1")
+        XCTAssertEqual(savedContextURL(app), firstURL)
+        XCTAssertTrue(app.images["Original saved view"].exists)
+        XCTAssertTrue(app.staticTexts[reply].exists, "The answered first view shows its reply")
+        XCTAssertTrue(status.label.contains("Answered"), status.label)
+        selectSavedView(app, "View 2")
+        XCTAssertEqual(savedContextURL(app), secondURL)
+        XCTAssertTrue(app.images["Original saved view"].exists)
+        XCTAssertFalse(app.staticTexts[reply].exists, "A reply belongs only to its own view's request")
+        XCTAssertTrue(status.label.contains("Sent ·") || status.label.contains("Send pending"),
+                      "The second view keeps its own unanswered request B: " + status.label)
+        XCTAssertFalse(status.label.contains("Answered"), status.label)
+    }
+
+    // A repeated Send on an answered view must keep that view's request, not open a new one.
+    @MainActor
+    private func assertRequestAReused(_ app: XCUIApplication, status: XCUIElement, reply: String) {
+        let answered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists && status.label.contains("Answered") && app.staticTexts[reply].exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 15), .completed,
+                       "Send on the answered view reuses its request and reply: " + status.label)
+        XCTAssertFalse(status.label.contains("Send pending"), status.label)
+        XCTAssertFalse(status.label.contains("Sent ·"), status.label)
+    }
+
+    @MainActor
+    private func selectSavedView(_ app: XCUIApplication, _ label: String) {
+        let picker = app.descendants(matching: .any).matching(identifier: "notes-view-picker").firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 15))
+        picker.tap()
+        let choice = app.buttons[label].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 10), "The view picker offers " + label)
+        choice.tap()
+    }
+
+    @MainActor
+    private func assertSendRequested(_ status: XCUIElement) {
+        let requested = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists && (status.label.contains("Send pending") || status.label.contains("Sent ·") ||
+                status.label.contains("Retry"))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [requested], timeout: 15), .completed,
+                       "Send keeps a request for the selected view: " + status.label)
+    }
+
     @MainActor
     func testOutboundOfflineNewWindowAndDone() {
         _ = createAndDrawInOfflineWindow()
@@ -529,18 +687,47 @@ final class SurfAceResizeUITests: XCTestCase {
         waitForInk(canvas, "Undo restores ink after Erase ink") { $0 > baseline + minimumInk }
         let text = app.textViews.matching(identifier: "notes-text").firstMatch
         text.tap()
-        text.typeText(offlineNoteText)
-        XCTAssertEqual(text.value as? String, offlineNoteText)
+        text.typeText(offlineDraftPrefix)
+        XCTAssertEqual(text.value as? String, offlineDraftPrefix)
         dismissComposerKeyboard(app)
+        let firstInk = inkPixelCount(canvas)
         attachRecoveryScreenshot("Notes composer with typed text and ink")
 
-        // Park is private and quiet; the draft resumes after relaunch.
+        // Closing the sheet parks the draft. Reopening it straight away and editing
+        // further must keep the newest text and ink; an earlier park never overwrites them.
+        closeNotes(app)
+        openNotes(app)
+        let closed = noteIdentifiers(app, prefix: "notes-resume-").subtracting(priorDrafts)
+        XCTAssertEqual(closed.count, 1, "Close retains one private draft")
+        XCTAssertEqual(noteIdentifiers(app, prefix: "notes-saved-"), priorSaved, "Close saves and sends nothing")
+        let draft = try XCTUnwrap(closed.first)
+        app.buttons[draft].tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        XCTAssertEqual(text.value as? String, offlineDraftPrefix, "Reopen restores the closed draft")
+        text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
+        text.typeText(offlineDraftSuffix)
+        XCTAssertEqual(text.value as? String, offlineNoteText)
+        dismissComposerKeyboard(app)
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8))
+            .press(forDuration: 0.15, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.85)))
+        waitForInk(canvas, "A second stroke is added after reopening") { $0 > firstInk + minimumInk }
+        let newestInk = inkPixelCount(canvas)
+        closeNotes(app)
+        openNotes(app)
+        XCTAssertEqual(noteIdentifiers(app, prefix: "notes-resume-").subtracting(priorDrafts), [draft],
+                       "Close and reopen keep the same single draft")
+        app.buttons[draft].tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+        XCTAssertEqual(text.value as? String, offlineNoteText, "Reopen shows the newest text, not an earlier park")
+        waitForInk(canvas, "Reopen shows the newest ink, not an earlier park") { $0 > newestInk - minimumInk }
+        attachRecoveryScreenshot("Newest draft text and ink after Close and reopen")
+
+        // Park is private and quiet; the newest draft resumes after relaunch.
         composerButton(app, "Park").tap()
         XCTAssertTrue(app.buttons["notes-new"].waitForExistence(timeout: 15))
-        let parked = noteIdentifiers(app, prefix: "notes-resume-").subtracting(priorDrafts)
-        XCTAssertEqual(parked.count, 1, "Park retains one private draft")
+        XCTAssertEqual(noteIdentifiers(app, prefix: "notes-resume-").subtracting(priorDrafts), [draft],
+                       "Park retains one private draft")
         XCTAssertEqual(noteIdentifiers(app, prefix: "notes-saved-"), priorSaved, "Park saves and sends nothing")
-        let draft = try XCTUnwrap(parked.first)
         app.terminate()
         app.launch()
         XCTAssertTrue(legacyStatus.waitForExistence(timeout: 15))
@@ -549,8 +736,8 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 15), "The parked draft survives relaunch")
         resume.tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
-        XCTAssertEqual(text.value as? String, offlineNoteText, "Resume restores the typed text")
-        waitForInk(canvas, "Resume restores the ink") { $0 > baseline + minimumInk }
+        XCTAssertEqual(text.value as? String, offlineNoteText, "Resume restores the newest typed text")
+        waitForInk(canvas, "Resume restores the newest ink") { $0 > newestInk - minimumInk }
 
         // Quiet Done saves a revision on the device and creates no request.
         app.buttons["notes-done"].tap()
@@ -701,7 +888,9 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     private let newPaneViewMessage = "The pane has a new view. This note still holds its original capture."
-    private let offlineNoteText = "Composer offline note"
+    private let offlineDraftPrefix = "Composer offline"
+    private let offlineDraftSuffix = " note"
+    private var offlineNoteText: String { offlineDraftPrefix + offlineDraftSuffix }
     private let revisionSuffix = " revised"
     private let paneNoteText = "First card note"
     private let minimumInk = 30
