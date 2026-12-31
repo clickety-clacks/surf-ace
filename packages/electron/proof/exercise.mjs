@@ -1704,7 +1704,24 @@ productExercise: try {
         await notes.resume(original.id);
         await until(() => composerText(notes), value => value === "Composer typed note");
         assert.equal(await notes.run("active?.id"), original.id);
-        assert(await notes.run("picture?.naturalWidth > 0"), "Resume paints the draft's captured view");
+        // The viewer sets the text and active draft before it decodes the
+        // captured image; it marks the same draft ready only after painting.
+        const resumeDeadline = Date.now() + 30_000;
+        const resumePaint = () => notes.run(`({ ready, active: active?.id, strokes: strokes.length,
+          picture: picture ? { width: picture.naturalWidth, height: picture.naturalHeight, sameImage: picture.src === "data:image/png;base64," + active?.frame.image } : null,
+          canvas: [document.getElementById("sheet").width, document.getElementById("sheet").height],
+          status: document.getElementById("status").textContent, error: document.getElementById("error").textContent })`);
+        let resumed;
+        for (;;) {
+          resumed = await resumePaint();
+          if (resumed?.ready && resumed.active === original.id) break;
+          if (Date.now() > resumeDeadline) throw new Error(`Resume never readied the same draft: ${JSON.stringify(resumed)}`);
+          await pause(40);
+        }
+        assert.equal(resumed.strokes, 1, "Resume restores the draft's ink");
+        assert(resumed.picture?.width > 0, `Resume paints the draft's captured view: ${JSON.stringify(resumed)}`);
+        assert(resumed.picture.sameImage, "Resume paints the draft's original clean image");
+        assert.deepEqual(resumed.canvas, [resumed.picture.width, resumed.picture.height], "The sheet takes the captured view's size");
         await notes.press("done");
         const doneState = await until(localState, state => !draftsOf(state).some(draft => draft.id === original.id) &&
           state.notes.records.some(note => !recordsBefore.includes(note.revision.revisionId)));

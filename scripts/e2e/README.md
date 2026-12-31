@@ -204,7 +204,9 @@ checks that recent notes still list the earlier saved drawing, then exercises a
 Blank sheet with ink and Cancel, and a new note on the view with ink, stroke
 erase, Erase ink, Undo and typed text. Ink is checked by counting composer-ink
 pixels in the canvas. Park and Cancel add no saved revision; the parked draft
-resumes after relaunch with its text and ink. Before parking, the journey closes
+resumes after relaunch with its text and ink; its picture is checked only once
+that same draft is ready (bounded, reporting composer state), and must be the
+draft's original clean image at its own size. Before parking, the journey closes
 the sheet, reopens the draft at once, adds text and a second stroke, then closes
 and reopens again: the newest text and ink must be shown, survive Park and
 relaunch, and no second draft may appear. Quiet Done saves on device with no
