@@ -675,7 +675,7 @@ extension SurfAceFleetSession {
                 }
                 records.append(.init(localId: UUID().uuidString.lowercased(), remoteVerified: true, journalLinked: true,
                     sourceKey: "library/" + revisionId, fleetId: binding.fleetId, revision: revision, assets: assets,
-                    requestId: request?["requestId"]?.fleetString, history: history))
+                    requestViewId: request?["viewId"]?.fleetString, requestId: request?["requestId"]?.fleetString, history: history))
             }
         }
         guard socket === connection else { throw CancellationError() }

@@ -98,7 +98,10 @@ Edit saved view copies its exact clean bytes, capture context and ink into a
 private child draft, retaining note identity and identifying the parent revision.
 It never paints over the pane's new pixels or rewrites an earlier request/reply.
 Child saves use the ordinary Notes revision path without rebinding the original
-journal source. New captures continue the Step 2 source-associated delivery path.
+journal source. New composer captures also use ordinary Notes revisions; the
+transitional drawing controls keep their existing source-associated journal path.
+The browser selects individual captured views. Editing one preserves the other
+views, and Send retains the selected view with its own permanent retry identity.
 The original drawing controls and pre-upgrade queued material remain intact;
 legacy journal retention has not changed. Recent fleet notes use the established
 verified asset transfers and keep cached originals available offline. An old

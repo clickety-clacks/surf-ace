@@ -485,6 +485,7 @@ private struct SurfAceNotesPanel: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draftId: String?
     @State private var savedRevisionId: String?
+    @State private var savedViewId: String?
     @State private var failure: String?
     @State private var busy = false
     @State private var erasing = false
@@ -513,7 +514,15 @@ private struct SurfAceNotesPanel: View {
                 }
             }
         }
-        .task { await runtime.refreshNotesLibrary() }
+        .task {
+            if let note = runtime.savedNoteOnPane(surfaceId: surfaceId, paneId: paneId) {
+                savedRevisionId = note.revisionId; savedViewId = note.viewId
+            }
+            await runtime.refreshNotesLibrary()
+            if savedRevisionId == nil, let note = runtime.savedNoteOnPane(surfaceId: surfaceId, paneId: paneId) {
+                savedRevisionId = note.revisionId; savedViewId = note.viewId
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active, let id = draftId { run { try await runtime.parkComposer(id) } }
         }
@@ -540,7 +549,7 @@ private struct SurfAceNotesPanel: View {
             }
             Section("Saved views and replies") {
                 ForEach(runtime.recentNotes, id: \.revisionId) { note in
-                    Button { savedRevisionId = note.revisionId } label: {
+                    Button { savedRevisionId = note.revisionId; savedViewId = note.viewId } label: {
                         VStack(alignment: .leading) {
                             Text(note.revision["text"]?.fleetString?.isEmpty == false ? String((note.revision["text"]?.fleetString ?? "").prefix(80)) : "Saved view")
                             Text(note.status).font(.caption)
@@ -590,34 +599,51 @@ private struct SurfAceNotesPanel: View {
     }
 
     private func saved(_ note: SurfAceLocalNote) -> some View {
-        ScrollView {
+        let views = note.revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+        let selected = views.first(where: { $0["viewId"]?.fleetString == savedViewId }) ?? views.first
+        let selectedId = selected?["viewId"]?.fleetString
+        let requests = note.history?["requests"]?.fleetArray?.compactMap(\.fleetObject).filter {
+            $0["revisionId"]?.fleetString == note.revisionId && $0["viewId"]?.fleetString == selectedId
+        } ?? []
+        let ids = Set(requests.compactMap { $0["requestId"]?.fleetString })
+        let replies = note.history?["replies"]?.fleetArray?.compactMap(\.fleetObject).filter {
+            guard let requestId = $0["requestId"]?.fleetString else { return false }
+            return ids.contains(requestId)
+        }.compactMap { $0["text"]?.fleetString } ?? []
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Button("Recent notes") { savedRevisionId = nil }
-                Text(note.status).accessibilityIdentifier("notes-status")
+                Text(runtime.savedNoteStatus(note, viewId: selectedId)).accessibilityIdentifier("notes-status")
+                if views.count > 1 {
+                    Picker("Saved view", selection: Binding(get: { selectedId ?? "" }, set: { savedViewId = $0 })) {
+                        ForEach(Array(views.enumerated()), id: \.offset) { index, view in
+                            Text("View \(index + 1)").tag(view["viewId"]?.fleetString ?? "")
+                        }
+                    }.accessibilityIdentifier("notes-view-picker")
+                }
                 if let text = note.revision["text"]?.fleetString, !text.isEmpty { Text(text).textSelection(.enabled) }
-                if let image = savedImage(note) {
+                if let image = savedImage(note, view: selected) {
                     Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Original saved view")
                 } else {
                     Text("Saved image unavailable on this device. The original is retained; reconnect and Retry sync.")
                 }
-                if let view = note.revision["views"]?.fleetArray?.first?.fleetObject,
+                if let view = selected,
                    let context = view["context"]?.fleetObject,
                    let url = context["url"]?.fleetString { Text(url).font(.caption).textSelection(.enabled) }
                 HStack {
                     Button("Edit saved view") {
-                        run { draftId = try await runtime.editSavedNote(note); savedRevisionId = nil }
+                        run { draftId = try await runtime.editSavedNote(note, viewId: selectedId); savedRevisionId = nil }
                     }
-                    Button("Send") { run { try await runtime.sendSavedNote(note) } }
+                    Button("Send") { run { try await runtime.sendSavedNote(note, viewId: selectedId) } }
                     Button("Retry sync") { run { await runtime.refreshNotesLibrary() } }
                 }
-                Text("Replies").font(.headline)
-                ForEach(Array(note.replies.enumerated()), id: \.offset) { _, text in Text(text).textSelection(.enabled) }
+                Text("Replies to this saved view").font(.headline)
+                ForEach(Array(replies.enumerated()), id: \.offset) { _, text in Text(text).textSelection(.enabled) }
             }.padding()
         }.disabled(busy)
     }
 
-    private func savedImage(_ note: SurfAceLocalNote) -> UIImage? {
-        let view = note.revision["views"]?.fleetArray?.first?.fleetObject
+    private func savedImage(_ note: SurfAceLocalNote, view: SurfAceFleetFields?) -> UIImage? {
         let descriptor = view?["markedPreview"]?.fleetObject ?? view?["cleanImage"]?.fleetObject ??
             note.revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject
         guard let hash = descriptor?["sha256"]?.fleetString, let bytes = note.assets[hash] else { return nil }
@@ -634,7 +660,7 @@ private struct SurfAceNotesPanel: View {
     private func save(_ draft: SurfAceComposerDraft, send: Bool) {
         run {
             try await runtime.saveComposer(draft.id, send: send)
-            savedRevisionId = draft.revisionId; draftId = nil
+            savedRevisionId = draft.revisionId; savedViewId = draft.viewId; draftId = nil
         }
     }
 
@@ -664,6 +690,7 @@ private struct SurfAceComposerCanvas: View {
             ZStack {
                 if let image = UIImage(data: draft.capture.image) { Image(uiImage: image).resizable() }
                 Canvas { context, size in
+                    var context = context
                     context.scaleBy(x: size.width / width, y: size.height / height)
                     for stroke in draft.contents.strokes {
                         guard let first = stroke.points.first else { continue }
@@ -681,7 +708,7 @@ private struct SurfAceComposerCanvas: View {
                 }
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+            .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { gesture in
                 let point = SurfAceAnnotationFrameStroke.Point(
                     x: min(width, max(0, gesture.location.x / proxy.size.width * width)),
                     y: min(height, max(0, gesture.location.y / proxy.size.height * height)), pressure: 0.5)

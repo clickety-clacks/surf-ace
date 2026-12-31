@@ -696,6 +696,8 @@ struct SurfAceComposerDraft: Codable, Equatable, Sendable, Identifiable {
     var viewId: String
     var capture: SurfAceOutboundDrawingDraft
     var origin: SurfAceFleetFields
+    var baseRevision: SurfAceFleetFields?
+    var baseAssets: [String: Data]?
     var contents = SurfAceComposerContents()
     var undo: [SurfAceComposerContents] = []
     var blank = false
@@ -718,6 +720,7 @@ struct SurfAceLocalNote: Codable, Equatable, Sendable {
     var fleetId: String?
     var revision: SurfAceFleetFields
     var assets: [String: Data]
+    var requestViewId: String?
     var requestId: String?
     var saveReceipt: SurfAceFleetFields?
     var sendReceipt: SurfAceFleetFields?
@@ -726,7 +729,7 @@ struct SurfAceLocalNote: Codable, Equatable, Sendable {
 
     var noteId: String { revision["noteId"]?.fleetString ?? "" }
     var revisionId: String { revision["revisionId"]?.fleetString ?? "" }
-    var viewId: String? { revision["views"]?.fleetArray?.first?.fleetObject?["viewId"]?.fleetString }
+    var viewId: String? { requestViewId ?? revision["views"]?.fleetArray?.first?.fleetObject?["viewId"]?.fleetString }
     var status: String {
         if let failure { return "Saved on device · \(failure) · Retry" }
         let requests = history?["requests"]?.fleetArray?.compactMap(\.fleetObject) ?? []

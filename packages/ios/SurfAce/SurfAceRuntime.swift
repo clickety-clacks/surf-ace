@@ -7563,9 +7563,10 @@ extension SurfAceRuntime {
     var recentNotes: [SurfAceLocalNote] {
         _ = notesUIRevision
         let fleet = outboundFleetId
+        var seen = Set<String>()
         return (committedOutboundState?.outbound?.localNotes ?? []).filter { $0.fleetId == nil || $0.fleetId == fleet }.sorted {
             ($0.revision["savedAt"]?.fleetInteger ?? 0) > ($1.revision["savedAt"]?.fleetInteger ?? 0)
-        }
+        }.filter { seen.insert($0.revisionId).inserted }
     }
 
     func paneHasNotes(surfaceId: String, paneId: Int) -> Bool {
@@ -7575,6 +7576,17 @@ extension SurfAceRuntime {
             recentNotes.contains { note in note.revision["views"]?.fleetArray?.contains(where: {
                 $0.fleetObject?["origin"]?.fleetObject?["entryId"]?.fleetString == entryId
             }) == true }
+    }
+
+    func savedNoteOnPane(surfaceId: String, paneId: Int) -> SurfAceLocalNote? {
+        guard let outbound = committedOutboundState?.outbound,
+              let entryId = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.historyEntryId else { return nil }
+        let reference = outbound.annotationReferences?[entryId]
+        return recentNotes.first { note in
+            note.revision["views"]?.fleetArray?.contains(where: {
+                $0.fleetObject?["origin"]?.fleetObject?["entryId"]?.fleetString == entryId
+            }) == true || (reference != nil && note.legacyReference?["sourceEventId"]?.fleetString == reference?.eventId)
+        }
     }
 
     func composerHasNewPaneView(_ draft: SurfAceComposerDraft, surfaceId: String, paneId: Int) -> Bool {
@@ -7707,8 +7719,9 @@ extension SurfAceRuntime {
         notesUIRevision += 1
     }
 
-    func editSavedNote(_ note: SurfAceLocalNote) async throws -> String {
-        guard let view = note.revision["views"]?.fleetArray?.first?.fleetObject,
+    func editSavedNote(_ note: SurfAceLocalNote, viewId: String?) async throws -> String {
+        let views = note.revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+        guard let view = views.first(where: { $0["viewId"]?.fleetString == viewId }) ?? views.first,
               let clean = view["cleanImage"]?.fleetObject?["sha256"]?.fleetString,
               let image = note.assets[clean], let viewport = view["viewport"]?.fleetObject,
               let origin = view["origin"]?.fleetObject else {
@@ -7726,6 +7739,7 @@ extension SurfAceRuntime {
         let draft = SurfAceComposerDraft(id: UUID().uuidString.lowercased(), noteId: note.noteId,
             revisionId: UUID().uuidString.lowercased(), parentRevisionId: note.revisionId,
             viewId: view["viewId"]?.fleetString ?? UUID().uuidString.lowercased(), capture: capture, origin: origin,
+            baseRevision: note.revision, baseAssets: note.assets,
             contents: .init(text: note.revision["text"]?.fleetString ?? "", strokes: ink))
         try await persistComposer(draft)
         return draft.id
@@ -7744,26 +7758,8 @@ extension SurfAceRuntime {
             if let index = notes.firstIndex(where: { $0.revisionId == draft.revisionId }) {
                 if send { notes[index].requestId = notes[index].requestId ?? UUID().uuidString.lowercased() }
             } else {
-                let source = draft.capture.source(in: outbound)
-                var origin = draft.origin
-                var event: String?
-                if draft.parentRevisionId == nil {
-                    var staged = ""
-                    try outbound.editAnnotations { staged = try $0.stageDone(frame, source: source) }
-                    event = staged
-                    try outbound.archivePendingNotes()
-                    origin["frameId"] = .string(frame.frameId)
-                    origin["windowRef"] = .string(source.windowRef)
-                    origin["paneRef"] = source.paneRef.map(SurfAceLocklessJSON.string) ?? .null
-                    origin["sourceEventId"] = .string(staged)
-                    if let migration = outbound.annotationOutbox.notesMigrationFrames().first(where: { $0.2["sourceEventId"] == staged }) {
-                        origin.merge(migration.2.mapValues(SurfAceLocklessJSON.string)) { _, new in new }
-                    }
-                    if let installation = source.fleetId.flatMap({ outbound.memberships[$0]?.binding.installationId }) {
-                        origin["installationId"] = .string(installation)
-                    }
-                }
-                var assets: [String: Data] = [:]
+                // Composer saves never rewrite a legacy event or its association.
+                var assets = draft.baseAssets ?? [:]
                 func asset(_ data: Data) -> SurfAceLocklessJSON {
                     let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     assets[hash] = data
@@ -7773,25 +7769,26 @@ extension SurfAceRuntime {
                 var view: SurfAceFleetFields = ["viewId": .string(draft.viewId), "formatVersion": .integer(1),
                     "coordinateSpace": .string("viewport-points"), "viewport": try .fleetEncode(frame.viewport),
                     "presentationRevision": .integer(Int64(frame.presentationRevision)), "cleanImage": asset(frame.image),
-                    "markedPreview": asset(marked), "strokes": try .fleetEncode(frame.strokes), "origin": .object(origin),
+                    "markedPreview": asset(marked), "strokes": try .fleetEncode(frame.strokes), "origin": .object(draft.origin),
                     "context": .object(draft.capture.notesContext ?? [:])]
                 var context = draft.capture.notesContext ?? [:]
                 context["openedAt"] = .integer(draft.capture.openedAt)
                 if let url = draft.capture.url { context["url"] = .string(url) }
                 view["context"] = .object(context)
                 if let conversation = draft.capture.conversationRef { view["conversationRef"] = .string(conversation) }
-                notes.append(.init(localId: UUID().uuidString.lowercased(), savePrepared: draft.parentRevisionId != nil,
-                    journalLinked: draft.parentRevisionId != nil,
-                    sourceKey: "\(source.windowRef)/\(source.paneRef ?? "")/\(frame.frameId)", fleetId: draft.capture.fleetId,
-                    revision: ["noteId": .string(draft.noteId), "revisionId": .string(draft.revisionId),
-                        "parentRevisionId": draft.parentRevisionId.map(SurfAceLocklessJSON.string) ?? .null,
-                        "savedAt": .integer(draft.capture.updatedAt), "text": .string(draft.contents.text), "views": .array([.object(view)])],
-                    assets: assets, requestId: send ? UUID().uuidString.lowercased() : nil))
-                if let event {
-                    var references = outbound.annotationReferences ?? [:]
-                    references[frame.entryId] = .init(eventId: event, frameId: frame.frameId)
-                    outbound.annotationReferences = references
+                var views = draft.baseRevision?["views"]?.fleetArray ?? [.object(view)]
+                if let index = views.firstIndex(where: { $0.fleetObject?["viewId"]?.fleetString == draft.viewId }) {
+                    views[index] = .object(view)
                 }
+                var revision = draft.baseRevision ?? [:]
+                revision["noteId"] = .string(draft.noteId); revision["revisionId"] = .string(draft.revisionId)
+                revision["parentRevisionId"] = draft.parentRevisionId.map(SurfAceLocklessJSON.string) ?? .null
+                revision["savedAt"] = .integer(draft.capture.updatedAt); revision["text"] = .string(draft.contents.text)
+                revision["views"] = .array(views)
+                notes.append(.init(localId: UUID().uuidString.lowercased(), savePrepared: true, journalLinked: true,
+                    sourceKey: "composer/" + draft.capture.entryId + "/" + frame.frameId, fleetId: draft.capture.fleetId,
+                    revision: revision, assets: assets, requestViewId: draft.viewId,
+                    requestId: send ? UUID().uuidString.lowercased() : nil))
             }
             outbound.localNotes = notes
             outbound.composerDrafts?.removeValue(forKey: id)
@@ -7810,7 +7807,17 @@ extension SurfAceRuntime {
         }
         let size = CGSize(width: CGFloat(cg.width), height: CGFloat(cg.height))
         let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
-        let marked = UIGraphicsImageRenderer(size: size, format: format).pngData { output in
+        let originalView = draft.baseRevision?["views"]?.fleetArray?.compactMap(\.fleetObject).first {
+            $0["viewId"]?.fleetString == draft.viewId
+        }
+        let encodedInk = try SurfAceLocklessJSON.fleetEncode(draft.contents.strokes)
+        let previewHash = originalView?["markedPreview"]?.fleetObject?["sha256"]?.fleetString
+        let priorPreview = previewHash.flatMap { draft.baseAssets?[$0] }
+        let marked: Data
+        if originalView?["strokes"] == encodedInk, let priorPreview {
+            marked = priorPreview
+        } else {
+            marked = UIGraphicsImageRenderer(size: size, format: format).pngData { output in
             picture.draw(in: CGRect(origin: .zero, size: size))
             let context = output.cgContext
             context.scaleBy(x: size.width / viewport.width, y: size.height / viewport.height)
@@ -7829,6 +7836,7 @@ extension SurfAceRuntime {
                     context.strokePath()
                 }
             }
+            }
         }
         let strokes = try SurfAceLocklessJSON.fleetEncode(draft.contents.strokes).fleetDecode([OutboundAnnotationStroke].self)
         return CompletedAnnotationFrame(notesContext: draft.capture.notesContext, formatVersion: 1,
@@ -7840,12 +7848,43 @@ extension SurfAceRuntime {
             strokes: strokes, image: draft.capture.image)
     }
 
-    func sendSavedNote(_ note: SurfAceLocalNote) async throws {
+    func savedNoteStatus(_ note: SurfAceLocalNote, viewId: String?) -> String {
+        _ = notesUIRevision
+        let matching = committedOutboundState?.outbound?.localNotes?.last {
+            $0.revisionId == note.revisionId && $0.viewId == viewId && $0.requestId != nil
+        }
+        if let matching { return matching.status }
+        var display = note
+        display.requestId = nil; display.sendReceipt = nil
+        if let request = note.history?["requests"]?.fleetArray?.compactMap(\.fleetObject).last(where: {
+            $0["revisionId"]?.fleetString == note.revisionId && $0["viewId"]?.fleetString == viewId
+        }) {
+            switch request["status"]?.fleetString {
+            case "answered": return "Answered"
+            case "accepted": return "Accepted by agent"
+            default: return request["unassigned"] == .bool(true) ? "Sent · Unassigned" : "Sent · Waiting for agent"
+            }
+        }
+        return display.status
+    }
+
+    func sendSavedNote(_ note: SurfAceLocalNote, viewId: String?) async throws {
         let adapter = try ensureLocklessAdapter()
         try await adapter.outboundEdit { state in
-            guard let index = state.outbound?.localNotes?.firstIndex(where: { $0.revisionId == note.revisionId }) else { throw CancellationError() }
-            let request = state.outbound?.localNotes?[index].requestId ?? UUID().uuidString.lowercased()
-            state.outbound?.localNotes?[index].requestId = request
+            var records = state.outbound?.localNotes ?? []
+            guard records.contains(where: { $0.revisionId == note.revisionId }) else { throw CancellationError() }
+            if let index = records.firstIndex(where: { $0.revisionId == note.revisionId && $0.viewId == viewId }) {
+                records[index].requestId = records[index].requestId ?? UUID().uuidString.lowercased()
+            } else {
+                var request = note
+                request.localId = UUID().uuidString.lowercased()
+                request.requestViewId = viewId
+                request.requestId = UUID().uuidString.lowercased()
+                request.sendReceipt = nil
+                request.journalLinked = true
+                records.append(request)
+            }
+            state.outbound?.localNotes = records
         }
         notesUIRevision += 1; retryNotesSync()
     }
