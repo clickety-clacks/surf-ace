@@ -606,6 +606,23 @@ productExercise: try {
           }
         }
       }
+      // A type check followed by rm is not atomic, so a blocker is removed only
+      // once no Store write can race it: after the test observed that writer
+      // settle, or, when a step failed first, after the desktop (the only
+      // writer of this path) has been killed and has exited. Exceptional
+      // cleanup never replaces the original failure.
+      async function stopStoreWriter() {
+        if (desktop.exitCode !== null || desktop.signalCode !== null) return;
+        const exited = once(desktop, "exit");
+        desktop.kill("SIGKILL");
+        await exited;
+      }
+      async function abandonStagingBlockers(error) {
+        await stopStoreWriter();
+        await removeStagingBlocker("fifo").catch(() => {});
+        await removeStagingBlocker("directory").catch(() => {});
+        throw error;
+      }
       async function removeStagingBlocker(kind) {
         const node = await lstat(stagingPath).catch(() => undefined);
         // The Store unlinks the path after a failed write; a regular file there is its own staging.
@@ -1758,9 +1775,11 @@ productExercise: try {
             "No replacement draft is created");
           assert.deepEqual(failedState.notes.records.map(note => note.revision.revisionId), recordsBeforeFailure,
             "No saved note or request is created");
-        } finally {
-          await removeStagingBlocker("directory");
+        } catch (error) {
+          await abandonStagingBlockers(error);
         }
+        // Store writes cannot unlink the directory, so it is still this test's.
+        await removeStagingBlocker("directory");
         await pressOverlay(secondLabel, "Recent notes");
         await until(() => notes.run('document.getElementById("tools").hidden && !active'), Boolean);
         const recovered = await draftById(unflushed.id);
@@ -1851,10 +1870,11 @@ productExercise: try {
           await (await openFile(heldStaging, "r")).close();
           await until(commandLog, log => log[doneEntry]?.settled === "rejected");
           await until(() => notes.run('document.getElementById("error").textContent'), value => /EPIPE/.test(value ?? ""));
-        } finally {
-          await removeStagingBlocker("fifo");
-          await removeStagingBlocker("directory");
+        } catch (error) {
+          await abandonStagingBlockers(error);
         }
+        // Done's rejection settled after the Store's own cleanup of the FIFO.
+        await removeStagingBlocker("fifo");
         await until(() => notes.run('ready && !document.getElementById("done").disabled'), Boolean);
         assert.equal(await notes.run("active?.id"), pendingDone.id, "A failed pending Done keeps its draft active");
         assert.equal(await composerText(notes), pendingText, "A failed pending Done keeps the latest text");
