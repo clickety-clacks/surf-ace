@@ -937,25 +937,67 @@ final class SurfAceResizeUITests: XCTestCase {
         app.scrollViews.containing(.textView, identifier: "notes-text").firstMatch.buttons[label]
     }
 
-    // Hides the software keyboard and waits until no part of it is on screen, so later
-    // canvas gestures cannot land on keys. A hardware-keyboard simulator shows none.
+    private enum KeyboardPresence: Equatable {
+        case absent, offScreen, onScreen, unknown
+        var clear: Bool { self == .absent || self == .offScreen }
+    }
+
+    private func usable(_ rect: CGRect) -> Bool {
+        !rect.isNull && !rect.isInfinite && rect.width.isFinite && rect.height.isFinite &&
+            rect.minX.isFinite && rect.minY.isFinite && rect.width >= 1 && rect.height >= 1
+    }
+
+    // Classifies the software keyboard against the current app window. A keyboard element
+    // can stay in the hierarchy with its frame below the window (off screen). Missing or
+    // unusable geometry is unknown, never treated as hidden.
+    @MainActor
+    private func keyboardPresence(_ app: XCUIApplication) -> KeyboardPresence {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return .absent }
+        let window = app.windows.firstMatch
+        guard window.exists, usable(window.frame), usable(keyboard.frame) else { return .unknown }
+        return usable(keyboard.frame.intersection(window.frame)) ? .onScreen : .offScreen
+    }
+
+    // A tap target in screen coordinates, anchored at the app frame's origin.
+    @MainActor
+    private func screenCoordinate(_ app: XCUIApplication, _ point: CGPoint) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
+    }
+
+    // The hide key's frame when it is usable and lies fully inside both the current window
+    // and the current keyboard frame; otherwise nil.
+    @MainActor
+    private func visibleHideKey(_ app: XCUIApplication) -> CGRect? {
+        let keyboard = app.keyboards.firstMatch
+        let window = app.windows.firstMatch
+        let hide = keyboard.buttons.matching(NSPredicate(format: "label IN %@",
+            ["Hide keyboard", "Dismiss keyboard", "dismiss"])).firstMatch
+        guard keyboard.exists, window.exists, hide.exists else { return nil }
+        let key = hide.frame
+        guard usable(key), usable(window.frame), usable(keyboard.frame),
+              window.frame.contains(key), keyboard.frame.contains(key) else { return nil }
+        return key
+    }
+
+    // Hides the software keyboard and waits until it is absent or wholly off screen, so
+    // later canvas gestures cannot land on keys. A hardware-keyboard simulator shows none.
     @MainActor
     private func dismissComposerKeyboard(_ app: XCUIApplication) {
-        guard keyboardOnScreen(app) != .zero else { return }
-        let window = app.windows.firstMatch.frame
-        let hide = app.keyboards.firstMatch.buttons.matching(NSPredicate(format: "label IN %@",
-            ["Hide keyboard", "Dismiss keyboard", "dismiss"])).firstMatch
-        // Let a keyboard that is still moving settle: its hide key fully on screen, or no keyboard on screen.
+        // Let the keyboard settle: absent, off screen, or with its hide key fully visible.
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !hide.exists || window.contains(hide.frame) || self.keyboardOnScreen(app) == .zero
+            let presence = self.keyboardPresence(app)
+            return presence.clear || (presence == .onScreen && self.visibleHideKey(app) != nil)
         }, object: nil)
         _ = XCTWaiter.wait(for: [settled], timeout: 3)
-        if keyboardOnScreen(app) != .zero {
-            if hide.exists, window.contains(hide.frame) {
-                // Physical tap at the centre of the visible key. XCUIElement.tap() first asks
-                // accessibility to scroll the key into view, which fails for keyboard keys.
-                let key = hide.frame
-                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: key.midX, dy: key.midY)).tap()
+        let presence = keyboardPresence(app)
+        if presence.clear { return }
+        if presence == .onScreen {
+            if let key = visibleHideKey(app) {
+                // Physical tap at the centre of the visible key, read just now. XCUIElement.tap()
+                // first asks accessibility to scroll the key into view, which fails for keyboard keys.
+                screenCoordinate(app, CGPoint(x: key.midX, y: key.midY)).tap()
             } else {
                 // No hide key on screen (iPhone): drag the composer chrome; the canvas is never dragged here.
                 let chrome = app.staticTexts["Private draft · changes stay on this device until Done or Send"].firstMatch
@@ -963,21 +1005,12 @@ final class SurfAceResizeUITests: XCTestCase {
                     .press(forDuration: 0.05, thenDragTo: chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
             }
         }
+        // Unknown geometry gets no input; it must resolve to absent or off screen like any other state.
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            self.keyboardOnScreen(app) == .zero
+            self.keyboardPresence(app).clear
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed,
-                       "The software keyboard must be off screen before drawing: \(keyboardOnScreen(app))")
-    }
-
-    // The part of the software keyboard inside the app window, or .zero when none is on screen.
-    // A keyboard element can stay in the hierarchy with its frame below the window.
-    @MainActor
-    private func keyboardOnScreen(_ app: XCUIApplication) -> CGRect {
-        let keyboard = app.keyboards.firstMatch
-        guard keyboard.exists else { return .zero }
-        let overlap = keyboard.frame.intersection(app.windows.firstMatch.frame)
-        return overlap.isNull || overlap.width < 1 || overlap.height < 1 ? .zero : overlap
+                       "The software keyboard must be absent or off screen before drawing: \(keyboardPresence(app))")
     }
 
     @MainActor private var surfAce: XCUIApplication { XCUIApplication(bundleIdentifier: "co.clicketyclacks.SurfAce") }
@@ -991,23 +1024,30 @@ final class SurfAceResizeUITests: XCTestCase {
         let composer = app.scrollViews.containing(.textView, identifier: "notes-text").firstMatch
         if composer.exists { rect = rect.intersection(composer.frame) }
         rect = rect.intersection(app.windows.firstMatch.frame)
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists {
+        switch keyboardPresence(app) {
+        case .unknown:
+            // Unknown keyboard geometry yields no region, so drawing and ink capture fail visibly.
+            return .zero
+        case .onScreen:
+            let keyboard = app.keyboards.firstMatch.frame
             rect = rect.intersection(CGRect(x: rect.minX, y: rect.minY,
-                                            width: rect.width, height: max(0, keyboard.frame.minY - rect.minY)))
+                                            width: rect.width, height: max(0, keyboard.minY - rect.minY)))
+        case .absent, .offScreen:
+            break
         }
-        return rect.isNull ? .zero : rect
+        return usable(rect) ? rect : .zero
     }
 
     @MainActor
     private func drag(on canvas: XCUIElement, from start: CGVector, to end: CGVector) {
-        XCTAssertEqual(keyboardOnScreen(surfAce), .zero, "Draw only after the keyboard is off screen")
+        let keyboard = keyboardPresence(surfAce)
+        XCTAssertTrue(keyboard.clear, "Draw only when the keyboard is absent or off screen: \(keyboard)")
         let rect = visibleCanvasRect(canvas)
         XCTAssertGreaterThanOrEqual(rect.height, 120, "The composer must show enough canvas to draw: \(rect)")
         XCTAssertGreaterThanOrEqual(rect.width, 120, "The composer must show enough canvas to draw: \(rect)")
-        let origin = surfAce.coordinate(withNormalizedOffset: .zero)
+        let app = surfAce
         func point(_ v: CGVector) -> XCUICoordinate {
-            origin.withOffset(CGVector(dx: rect.minX + v.dx * rect.width, dy: rect.minY + v.dy * rect.height))
+            screenCoordinate(app, CGPoint(x: rect.minX + v.dx * rect.width, y: rect.minY + v.dy * rect.height))
         }
         point(start).press(forDuration: 0.15, thenDragTo: point(end))
     }
