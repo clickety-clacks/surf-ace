@@ -206,17 +206,18 @@ checks that recent notes still list the earlier saved drawing, then exercises a
 Blank sheet with ink and Cancel, and a new note on the view with ink, stroke
 erase, Erase ink, Undo and typed text. Ink is checked by counting composer-ink
 pixels in the canvas. Park and Cancel add no saved revision; the parked draft
-resumes after relaunch with its text and ink (each step from relaunch to the
+resumes after relaunch with its text and ink. Each step from relaunch to the
 quiet Done save has a named 60s limit, latched before evidence is gathered, that
 reports the desktop's DevTools targets, private drafts on disk and the composer's
 own state within a further 10s; the steps from the retried Done to the saved
-view's repaint are bounded the same way, and the saved view's image is checked
-only once that view is ready. Draft and Recent notes presses are verified by a
-click on the intended list entry and repeated, at most three times, only when no
-click arrived, because those lists are rebuilt on every composer update); its picture is checked only once
-that same draft is ready (each read bounded by the remaining deadline with its
-own request ID, reporting the last read and composer state), and must be the
-draft's original clean image at its own size. Before parking, the journey closes
+view's repaint are bounded the same way. The resumed draft's picture is checked
+only once that same draft is ready (each read bounded by the remaining deadline
+with its own request ID, reporting the last read and composer state), and must
+be the draft's original clean image at its own size; the saved view's image is
+checked only once that saved view is ready. Draft and Recent notes entries are
+pressed once, and a click must reach the intended list position for the intended
+entry; a missing or misplaced click fails with both recorded, because those
+lists are rebuilt on every composer update. Before parking, the journey closes
 the sheet, reopens the draft at once, adds text and a second stroke, then closes
 and reopens again: the newest text and ink must be shown, survive Park and
 relaunch, and no second draft may appear. Quiet Done saves on device with no

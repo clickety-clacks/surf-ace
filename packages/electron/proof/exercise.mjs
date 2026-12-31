@@ -680,46 +680,45 @@ productExercise: try {
           await mouse("mouseReleased", x, y, 0);
         };
         // Draft and Recent notes buttons are rebuilt on every composer state
-        // update; a press whose release lands on a rebuilt button produces no
-        // click. Verify each list click by its list and position (stable across
-        // a rebuild) and press again only when no click arrived; a click on
-        // another entry fails at once.
-        const listClick = async (list, index, what) => {
+        // update, so a press is checked rather than assumed: one press, then a
+        // click must arrive on the intended list position for the intended
+        // entry (identified through the composer's own state at click time).
+        // A missing or misplaced click fails at once with both recorded.
+        const listClick = async (list, entries, id, what) => {
           await run(`(() => {
             if (window.e2eListClicks) return true;
             window.e2eListClicks = [];
             addEventListener("click", event => {
               const button = event.target.closest?.("#drafts button, #recent button");
-              if (button) window.e2eListClicks.push({ list: button.parentElement.id,
-                index: [...button.parentElement.children].indexOf(button), text: button.textContent });
+              if (!button) return;
+              const list = button.parentElement.id;
+              const index = [...button.parentElement.children].indexOf(button);
+              window.e2eListClicks.push({ list, index, text: button.textContent,
+                id: (list === "drafts" ? state.drafts : state.notes)[index]?.id ?? null });
             }, { capture: true });
             return true;
           })()`);
-          const presses = [];
-          for (let attempt = 1; attempt <= 3; attempt++) {
-            const target = await until(() => run(`(() => {
-              const index = ${index};
-              const node = document.querySelectorAll("#${list} button")[index];
-              if (index < 0 || !node || node.disabled || !node.offsetParent) return;
-              node.scrollIntoView({ block: "center" });
-              const rect = node.getBoundingClientRect();
-              return { index, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: node.textContent,
-                seen: window.e2eListClicks.length };
-            })()`), Boolean);
-            await mouse("mousePressed", target.x, target.y, 1);
-            await mouse("mouseReleased", target.x, target.y, 0);
-            const deadline = Date.now() + 2_000;
-            let clicks = [];
-            while (Date.now() < deadline) {
-              clicks = await run(`window.e2eListClicks.slice(${target.seen})`);
-              if (clicks.length) break;
-              await pause(40);
-            }
-            presses.push({ target, clicks });
-            if (clicks.some(click => click.list === list && click.index === target.index)) return;
-            if (clicks.length) throw new Error(`The ${what} press reached another composer entry: ${JSON.stringify(presses)}`);
+          const target = await until(() => run(`(() => {
+            const index = ${entries}.findIndex(entry => entry.id === ${JSON.stringify(id)});
+            const node = document.querySelectorAll("#${list} button")[index];
+            if (index < 0 || !node || node.disabled || !node.offsetParent) return;
+            node.scrollIntoView({ block: "center" });
+            const rect = node.getBoundingClientRect();
+            return { list: "${list}", index, id: ${JSON.stringify(id)}, text: node.textContent,
+              x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, seen: window.e2eListClicks.length };
+          })()`), Boolean);
+          await mouse("mousePressed", target.x, target.y, 1);
+          await mouse("mouseReleased", target.x, target.y, 0);
+          const deadline = Date.now() + 2_000;
+          let clicks = [];
+          while (Date.now() < deadline) {
+            clicks = await run(`window.e2eListClicks.slice(${target.seen})`);
+            if (clicks.length) break;
+            await pause(40);
           }
-          throw new Error(`The ${what} press never produced a click in 3 presses: ${JSON.stringify(presses)}`);
+          if (clicks.some(click => click.list === list && click.index === target.index && click.id === id)) return;
+          throw new Error(`The ${what} press ${clicks.length ? "clicked another entry" : "produced no click within 2000ms"}: ` +
+            JSON.stringify({ intended: target, observed: clicks }));
         };
         // A bounded read: its own CDP ID and listener, removed on reply or
         // timeout, so a late reply can never answer another request (command()
@@ -750,10 +749,8 @@ productExercise: try {
           run,
           probe,
           press: (id) => click(`() => document.getElementById(${JSON.stringify(id)})`),
-          openSaved: (revisionId) => listClick("recent",
-            `state.notes.findIndex(note => note.id === ${JSON.stringify(revisionId)})`, "saved view"),
-          resume: (draftId) => listClick("drafts",
-            `state.drafts.findIndex(draft => draft.id === ${JSON.stringify(draftId)})`, "draft resume"),
+          openSaved: (revisionId) => listClick("recent", "state.notes", revisionId, "saved view"),
+          resume: (draftId) => listClick("drafts", "state.drafts", draftId, "draft resume"),
           async type(value) {
             await click(`() => document.getElementById("text")`);
             await command(socket, "Input.insertText", { text: value });
