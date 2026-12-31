@@ -121,6 +121,122 @@ assume units from an unversioned record alone. Existing journal cursors,
 consumer acknowledgements, deduplication and source-gap semantics are unchanged.
 Existing saved drawings and pending records keep their current storage and journal retention rules; upgrades do not rewrite pending records into the new format.
 
+## Read and answer Notes
+
+```sh
+surf-ace notes list --status outstanding
+surf-ace notes list --status outstanding --unassigned
+surf-ace notes wait --conversation-ref conversation:review-42
+surf-ace notes request REQUEST_ID
+surf-ace notes accept REQUEST_ID
+surf-ace notes reply REQUEST_ID "Here is the answer."
+```
+
+Send creates a durable request for the exact captured revision. Save/Done and
+pause are quiet. List/get/request/wait never accept work. `notes request`
+resolves the request's original revision; `notes get NOTE_ID --revision ID`
+reads a specified revision, while omitting `--revision` reads all revisions.
+The returned views include context, ink, verified `cleanImagePath` and
+`markedPreviewPath` files. View the marked preview directly. A later edit or
+pane replacement does not change those sent pixels or their history.
+
+Preserved legacy captures retain their original fields and context under
+`revision.legacy.record`. The CLI downloads their clean asset to
+`revision.legacy.cleanImagePath`, including older captures with an empty
+`views` array. It does not invent point units or a missing marked preview.
+A request with `viewId: null` still identifies its exact legacy revision;
+`notes request REQUEST_ID` reads that revision and preserves the null view ID.
+
+Accept records one responder, using the controller identity in your saved CLI
+state by default. Use the same state root for reply, or explicitly pass the
+same `--responder-id ID` to both. Each accept mints a fresh permanent
+`acceptanceId` for that ownership claim; `--acceptance-id ID` can supply one.
+The optional `--accepting-conversation-ref REFERENCE` records your exact accepting
+session as provenance, independently of the captured route. Acceptance is final:
+if that session ends, the request stays with its responder. The bridge never
+releases an accepted claim or returns it to the unassigned queue. Default reply uses
+only a current claim with a confirmed saved accept receipt for this exact
+state root, fleet, request and responder. A foreign replacement claim is never
+adopted from the store. If no own confirmed claim exists, reply returns
+`notes_not_accepted` before sending; reconcile an uncertain saved accept first.
+`--acceptance-id ID` deliberately selects a claim for cross-root use. A current
+legacy ID-less owner may omit it when the responder matches. Retry keeps the original claim and reply identity.
+A stale accept retry returns its original receipt and does not reacquire work.
+Concurrent waiters can see the same request;
+only one responder can accept it. Wait reconnects and queries outstanding
+work again after a disconnect. Its default is pending work; use
+`--status outstanding` to include accepted requests. A reply answers the
+request and remains on the note; it does not close the note.
+
+Accept/reply save the permanent request/responder/reply identity and text
+before sending. If the outcome is uncertain, use `notes retry OPERATION_ID`
+with the returned operation ID. `notes pending` finds saved operations if
+interruption happened before output. A reply rejected because its permanent
+reply ID already identifies different content is recorded as rejected and
+excluded from pending; the original operation remains saved. Other rejections
+retain their saved retry intent; a conflict does not transfer final ownership.
+Retry reuses the original content and identities in the original fleet. Do not issue a fresh reply for the same
+uncertain operation. `--reply-id ID` also permits a caller-supplied permanent
+reply identity. Old annotation watches, recovery and acknowledgements remain
+available throughout migration.
+
+### Optional Tightbeam bridge
+
+Only enable the bridge when that fleet should route requests to Tightbeam:
+
+```sh
+surf-ace notes bridge --tightbeam enabled
+```
+
+This opt-in command requires `tightbeam` on PATH in its normal authenticated
+session context, in the same configured org and read principal throughout.
+The installed lookup lists sessions that principal can address; it provides no
+completeness proof. Run the bridge only with visibility of every destination
+and keep that visibility stable. It cannot distinguish a hidden session from
+a retired one under an otherwise unchanged principal. Failed or malformed
+lookups never establish retirement. For Tightbeam content, pass the full session key from
+`tightbeam identity current` as `show ... --conversation-ref`, optionally
+prefixed with `tightbeam:`. Friendly chat names are never routing keys.
+Other harness references remain available through Notes list/wait.
+
+The bridge reads durable pending routed requests, resolves the captured key
+with `tightbeam list`, and sends a direct `wake --key` naming the request.
+Tightbeam delivers an idle session's prompt or queues it
+until a running session's turn boundary. A successfully resolved missing or
+retired destination becomes unassigned. Lookup and transport failures leave
+requests pending and retry with capped backoff. If a retirement races the wake,
+Tightbeam may redirect the hint: the bridge tries `cancel-wake`, records its
+cancellation readback, and unassigns the request regardless. It never counts a
+redirect as delivery to the original conversation. Its structured disposition
+reports when a redirected hint could not be recalled and may already have
+arrived. The hint contains only a durable request lookup and expected exact
+destination, never note contents, and tells a different receiving session to
+leave the request queued. The bridge saves successful dispositions,
+recovers pending work after reconnect, and keeps a blocking Notes changes
+reader open to service protocol heartbeats. It opens a separate command
+connection only during each reconciliation round and closes it afterward.
+While routed pending work remains, it also looks up exact destinations every
+30 seconds without another wake. These lookups are read-only; confirmed pending
+route retirement can commit unassignment. If acceptance wins that race, the
+service returns `applied: false` and the bridge records `unchanged`, preserving
+accepted ownership. When no routed pending work remains,
+it blocks until the store changes, without periodic Tightbeam lookups. A
+repeated wake uses the same fleet/request key. Notification deduplication does
+not prevent a still-pending request from becoming unassigned if its destination
+has since retired. It never accepts a request, and quiet saves,
+Done, pause, transfer receipts and journal acknowledgements never wake anyone.
+Accepted work is silent and is never included in bridge destination lookup or
+periodic reconciliation. It remains accepted even if the receiving session ends.
+Pending-route lookup uses the same configured Tightbeam org/read principal and
+stable visibility. The interface has no completeness flag, so unknown visibility
+or lookup failure cannot establish pending destination retirement.
+
+Old saved retirement operations stay on disk as evidence; `notes retry` refuses
+to transmit them. This does not change ordinary accept/reply recovery: uncertain
+writes keep their original identity and payload. Get preserves acceptance history
+when provided by the service.
+Stop the bridge process to opt out; requests remain queryable in the store.
+
 ## Work with panes
 
 - Use `inspect ADDRESS` for layout and current entry, `history ADDRESS` for
