@@ -7534,10 +7534,13 @@ extension SurfAceRuntime {
                 guard var outbound = state.outbound, outbound.selectedFleet == fleet else { throw CancellationError() }
                 var records = outbound.localNotes ?? []
                 for note in notes where note.fleetId == fleet {
-                    if let index = records.firstIndex(where: { $0.revisionId == note.revisionId }) {
+                    let indices = records.indices.filter { records[$0].revisionId == note.revisionId }
+                    if !indices.isEmpty {
                         // Never rewrite an old save/retry or a captured source payload.
-                        records[index].history = note.history
-                        records[index].assets.merge(note.assets) { old, _ in old }
+                        for index in indices {
+                            records[index].history = note.history
+                            records[index].assets.merge(note.assets) { old, _ in old }
+                        }
                     } else { records.append(note) }
                 }
                 outbound.localNotes = records
