@@ -169,6 +169,18 @@ fn committed(connection: &mut Connection, message: Value) -> Result<Value> {
     }
     Ok(value)
 }
+fn unassign_pending(connection: &mut Connection, request: &str) -> Result<bool> {
+    let result = committed(
+        connection,
+        json!({"type":"notes.unassign", "requestId":request}),
+    )?;
+    match result["receipt"].get("applied") {
+        Some(Value::Bool(applied)) => Ok(*applied),
+        None => Ok(true),
+        _ => Err(protocol("Invalid unassignment outcome")),
+    }
+}
+
 fn write(state: &State, connection: &mut Connection, operation: &Value) -> Result<Value> {
     // Old bridge retirement intents remain on disk as evidence, never replayed.
     if !matches!(
@@ -644,11 +656,8 @@ fn bridge(
                 if let Some(mut prior) = state::read_optional::<Value>(&path).map_err(local)? {
                     // Notification dedupe must not hide a later retirement while work is pending.
                     if !active && prior["authority"] == authority {
-                        committed(
-                            &mut connection,
-                            json!({"type":"notes.unassign", "requestId":id}),
-                        )?;
-                        prior["result"] = json!("unassigned");
+                        let applied = unassign_pending(&mut connection, id)?;
+                        prior["result"] = json!(if applied { "unassigned" } else { "unchanged" });
                         state::save_json(&path, &prior).map_err(local)?;
                     } else {
                         if active {
@@ -698,14 +707,15 @@ fn bridge(
                         Err(error) => return Err(error),
                     }
                 }
-                if unassigned {
-                    committed(
-                        &mut connection,
-                        json!({"type":"notes.unassign", "requestId":id}),
-                    )?;
-                }
+                let applied = unassigned && unassign_pending(&mut connection, id)?;
                 pending_routes |= !unassigned;
-                disposition["result"] = json!(if unassigned { "unassigned" } else { "notified" });
+                disposition["result"] = json!(if !unassigned {
+                    "notified"
+                } else if applied {
+                    "unassigned"
+                } else {
+                    "unchanged"
+                });
                 state::save_json(&path, &disposition).map_err(local)?;
                 if disposition.get("redirected").is_some() {
                     // Preserve cancellation readback and the delivery limitation in structured output.
