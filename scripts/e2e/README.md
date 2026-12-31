@@ -132,7 +132,11 @@ until its Notes receipt arrives. Because the dropped reply leaves the original
 request waiting on a live socket, it then disconnects the display once so the
 next connection replays the same persisted save and receives the receipt for
 that commit; a bounded wait reports the delivery, pending and Notes-write state
-if the original is not delivered. It then drops a journal receipt and checks
+if the original is not delivered. Within that wait, an `offline` reply from
+`read` is accepted only while the deliberately dropped journal receipt has
+disconnected the display and before any read issued after that drop succeeds;
+any other CLI
+failure fails the journey. It then drops a journal receipt and checks
 replay of the identical original frame, epoch and sequence with an explicit
 revision link, then restarts offline. It asserts unchanged revision
 identity and captured content, raw migration input custody including original
