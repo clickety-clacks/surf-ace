@@ -939,9 +939,13 @@ productExercise: try {
       let offlineReadsDuringJournalDrop = 0;
       let rejoinedAfterJournalDrop = false;
       const readAcrossJournalDrop = async () => {
+        // A read issued after the drop that succeeds closes the allowance,
+        // whether or not an offline reply was sampled; a read already in flight
+        // when the drop happens cannot close it.
+        const issuedAfterDrop = droppedJournalReceipt;
         try {
           const value = await call("read", secondLabel);
-          if (offlineReadsDuringJournalDrop) rejoinedAfterJournalDrop = true;
+          if (issuedAfterDrop) rejoinedAfterJournalDrop = true;
           return value;
         } catch (error) {
           let reply;
