@@ -205,7 +205,8 @@ Blank sheet with ink and Cancel, and a new note on the view with ink, stroke
 erase, Erase ink, Undo and typed text. Ink is checked by counting composer-ink
 pixels in the canvas. Park and Cancel add no saved revision; the parked draft
 resumes after relaunch with its text and ink; its picture is checked only once
-that same draft is ready (bounded, reporting composer state), and must be the
+that same draft is ready (each read bounded by the remaining deadline with its
+own request ID, reporting the last read and composer state), and must be the
 draft's original clean image at its own size. Before parking, the journey closes
 the sheet, reopens the draft at once, adds text and a second stroke, then closes
 and reopens again: the newest text and ink must be shown, survive Park and

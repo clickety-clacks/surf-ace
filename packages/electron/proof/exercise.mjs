@@ -671,8 +671,34 @@ productExercise: try {
           await mouse("mousePressed", x, y, 1);
           await mouse("mouseReleased", x, y, 0);
         };
+        // A bounded read: its own CDP ID and listener, removed on reply or
+        // timeout, so a late reply can never answer another request (command()
+        // reuses ID 1 and waits indefinitely).
+        let probeId = 2_000_000;
+        const probe = (expression, ms) => new Promise((resolve) => {
+          const id = ++probeId;
+          const finish = (value) => {
+            clearTimeout(timer);
+            socket.removeEventListener("message", reply);
+            resolve(value);
+          };
+          const reply = ({ data }) => {
+            const response = JSON.parse(data);
+            if (response.id !== id) return;
+            if (response.error) finish({ cdp: "error", error: response.error.message });
+            else if (response.result.exceptionDetails) finish({ cdp: "exception",
+              error: response.result.exceptionDetails.exception?.description ?? response.result.exceptionDetails.text });
+            else finish({ cdp: "ok", value: response.result.result.value });
+          };
+          const timer = setTimeout(() => finish({ cdp: "no response" }), Math.max(ms, 1));
+          socket.addEventListener("message", reply);
+          try {
+            socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
+          } catch (error) { finish({ cdp: "send failed", error: String(error) }); }
+        });
         return {
           run,
+          probe,
           press: (id) => click(`() => document.getElementById(${JSON.stringify(id)})`),
           openSaved: (revisionId) => click(`() => document.querySelectorAll("#recent button")[
             state.notes.findIndex(note => note.id === ${JSON.stringify(revisionId)})]`),
@@ -1707,15 +1733,19 @@ productExercise: try {
         // The viewer sets the text and active draft before it decodes the
         // captured image; it marks the same draft ready only after painting.
         const resumeDeadline = Date.now() + 30_000;
-        const resumePaint = () => notes.run(`({ ready, active: active?.id, strokes: strokes.length,
+        const resumePaint = () => notes.probe(`({ ready, active: active?.id, strokes: strokes.length,
           picture: picture ? { width: picture.naturalWidth, height: picture.naturalHeight, sameImage: picture.src === "data:image/png;base64," + active?.frame.image } : null,
           canvas: [document.getElementById("sheet").width, document.getElementById("sheet").height],
-          status: document.getElementById("status").textContent, error: document.getElementById("error").textContent })`);
-        let resumed;
+          status: document.getElementById("status").textContent, error: document.getElementById("error").textContent })`,
+          resumeDeadline - Date.now());
+        let resumed, lastResume;
         for (;;) {
-          resumed = await resumePaint();
+          const read = await resumePaint();
+          if (read.cdp === "ok") resumed = read.value;
+          lastResume = read;
           if (resumed?.ready && resumed.active === original.id) break;
-          if (Date.now() > resumeDeadline) throw new Error(`Resume never readied the same draft: ${JSON.stringify(resumed)}`);
+          if (Date.now() >= resumeDeadline) throw new Error(`Resume never readied the same draft within 30000ms: ` +
+            `last read ${JSON.stringify({ cdp: lastResume.cdp, error: lastResume.error })}, last state ${JSON.stringify(resumed ?? null)}`);
           await pause(40);
         }
         assert.equal(resumed.strokes, 1, "Resume restores the draft's ink");
