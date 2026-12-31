@@ -1,92 +1,147 @@
 #!/usr/bin/env python3
-"""Check A: resolve references in digest-bound native customer inventories."""
+"""Check A: resolve references in built customer documentation and exported help."""
 import argparse
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
+import posixpath
 import re
 import shlex
-import posixpath
-import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import quote as urlquote, urlsplit
 
 from customer_boundary import digest, finish
-from public_reference import proof, resolve
+from public_reference import fetch, proof, resolve
 
 RECORD = re.compile(r'\b(?:wi|asg|att|art|dr|s)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b')
 FLAGS = re.compile(r'(?<![\w-])--[a-z][a-z0-9-]*')
 URL = re.compile(r'''https?://(?:<[^>\s]+>|[^\s<>`"'\)\]])+''')
-PATH = re.compile(r'`((?:~/|/|\./|\.\./|skills/|docs/)[^`\n]+)`')
 LINK = re.compile(r'\[[^\]]*\]\(([^\s)]+)\)')
 NAME = re.compile(r'\b(skill|role|rule)\s+[`"]([a-z][\w.:-]*)[`"]')
+APPLE_DIRECTORIES = 'https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html'
 
 
 def placeholder(value):
     return bool(re.search(r'<[^>]*>|\$[\w{]|\{[^}]+\}', value))
 
 
+def code_fragments(content):
+    # Markdown fences and inline spans only. Prose mentioning the executable is
+    # not a command, and JavaScript backticks never enter this documentation set.
+    fences = re.compile(r'^\s*```[^\n]*\n(.*?)^\s*```\s*$', re.M | re.S)
+    for match in fences.finditer(content):
+        yield from match[1].replace('\\\n', ' ').splitlines()
+    prose = fences.sub('', content)
+    yield from re.findall(r'(?<!`)`([^`\n]+)`(?!`)', prose)
+
+
 def check(inventory):
     report = {key: inventory[key] for key in ('package_file', 'package_sha256', 'source_commit')}
-    report['candidate_identity'] = inventory['candidate_identity']
-    report.update(check='A', digest_kind='candidate', findings=[], errors=[],
-                  files_read=list(inventory['texts']), skipped_files=inventory['skipped_files'],
-                  runtime_references=[])
+    report.update(candidate_identity=inventory['candidate_identity'], check='A', digest_kind='candidate',
+                  findings=[], errors=[], files_read=list(inventory['texts']),
+                  skipped_files=inventory['skipped_files'], runtime_references=[])
     texts = inventory['texts']
     surfaces = [json.loads(text)['result'] for name, text in texts.items() if name.startswith('cli-help/')]
     helps = {row['name']: row['usage'] for surface in surfaces for row in surface['commands']}
-    top = '\n'.join(option for surface in surfaces for option in surface['global']['options'])
-    global_flags = set(FLAGS.findall(top))
-    files = {row['file'] for row in inventory['files']}
-    urls = {}
+    global_flags = {'--help'} | {flag for surface in surfaces for option in surface['global']['options'] for flag in FLAGS.findall(option)}
+    files = {row['file']: row for row in inventory['files']}
+    release_files = inventory.get('release_files', {})
+    links = {}
     integration = None
     integration_error = None
     config = json.loads(Path(__file__).with_name('public-integrations.json').read_text())
-    release_files = inventory.get('release_files', {})
-    # Runtime paths resolve through package-owned instructions, rather than the
-    # build runner's filesystem. Preserve the actual passage as evidence.
-    runtime_paths = {}
-    for paragraph in texts['README.md'].split('\n\n'):
-        if re.search(r'installs|default|directory|reads|exists|hook|state', paragraph, re.I):
-            for value in PATH.findall(paragraph):
-                if value.startswith(('~/', 'skills/')):
-                    runtime_paths[value] = paragraph
 
-
-    def finding(name, quote, reason):
-        row = dict(file=name, quote=quote, reason=reason)
+    def finding(name, passage, reason):
+        row = dict(file=name, quote=passage, reason=reason)
         if row not in report['findings']:
             report['findings'].append(row)
+
+    def resolved(name, passage, reason, **evidence):
+        row = dict(file=name, quote=passage, reason=reason, **evidence)
+        if row not in report['runtime_references']:
+            report['runtime_references'].append(row)
+
+    def public(url):
+        if url not in links:
+            try:
+                raw = fetch(url)
+                links[url] = dict(sha256=hashlib.sha256(raw).hexdigest())
+            except Exception as error:
+                links[url] = dict(error=str(error))
+        if 'error' in links[url]:
+            raise ValueError('Public reference does not resolve without signing in: ' + links[url]['error'])
+        return links[url]
+
+    def path_reference(name, value, source_link=False):
+        value = value.split('#')[0]
+        if not value or placeholder(value):
+            return
+        candidates = {value, posixpath.normpath(posixpath.join(posixpath.dirname(name), value))}
+        if '!/' in name:
+            archive, member = name.split('!/', 1)
+            root = member.split('/', 1)[0]
+            candidates.add(archive + '!/' + posixpath.normpath(posixpath.join(root, value)))
+        suffix = '/' + value.removeprefix('./')
+        matches = [key for key in files if key in candidates or (not value.startswith(('/', '../', '~/')) and key.endswith(suffix))]
+        if value in release_files:
+            resolved(name, value, 'Exact candidate release asset', sha256=release_files[value])
+        elif matches:
+            resolved(name, value, 'Path resolves to built archive member', members=[files[k] for k in sorted(matches)])
+        elif value in inventory.get('runtime_paths', {}):
+            resolved(name, value, 'Runtime prerequisite declared by packaged service configuration', **inventory['runtime_paths'][value])
+        elif value == '/Applications' and any('macos' in f for f in release_files):
+            try:
+                evidence = public(APPLE_DIRECTORIES)
+                resolved(name, value, 'Standard macOS installation directory documented by Apple', url=APPLE_DIRECTORIES, **evidence)
+            except ValueError as error:
+                finding(name, value, str(error))
+        elif name == 'README.md' and source_link:
+            # README belongs to the pinned public product source, rather than an
+            # unpacked archive root. Resolve its repo-relative links there.
+            target = posixpath.normpath(value).lstrip('/')
+            url = 'https://raw.githubusercontent.com/clickety-clacks/surf-ace/' + inventory['source_commit'] + '/' + urlquote(target, safe='/')
+            try:
+                resolved(name, value, 'README link resolves against pinned public product source', url=url, **public(url))
+            except ValueError as error:
+                finding(name, value, str(error))
+        else:
+            finding(name, value, 'Path absent from package and public reference evidence')
 
     for name, content in texts.items():
         for match in RECORD.finditer(content):
             finding(name, match.group(), 'Internal record identifier in shipped text')
-        for line in content.replace('\\\n', ' ').splitlines():
-            for match in re.finditer(r'(?<![\w/-])(?:\./)?(?:bin/)?surf-ace\s+([^`\n]+)', line):
-                quote = match.group()
+        fragments = list(code_fragments(content))
+        for fragment in fragments:
+            code = fragment.strip().removeprefix('$ ')
+            native = re.match(r'(?:\./)?(?:bin/)?surf-ace(?=\s|$)(.*)', code)
+            if native is None and any(code == key or code.startswith(key + ' ') for key in helps):
+                native = re.match(r'(.*)', code)
+            if native:
                 try:
-                    tokens = shlex.split(match[1])
+                    tokens = shlex.split(native[1])
                 except ValueError:
-                    continue  # Wrapped prose; the reader also sees the complete file.
+                    finding(name, code, 'Cannot parse documented command')
+                    continue
                 while tokens and tokens[0] in ('--service', '--state-root', '--provider'):
                     tokens = tokens[2:]
-                if not tokens or tokens[0].startswith('-'):
+                if not tokens or tokens == ['--help']:
                     continue
-                candidates = [key for key in helps if tokens[:len(key.split())] == key.split()]
                 if tokens[0] in ('help', 'schema'):
-                    continue  # Built-in documentation selectors exported by packaged help.
-                if not candidates:
-                    if not placeholder(tokens[0]):
-                        finding(name, quote, 'Command absent from packaged CLI help')
+                    target = ' '.join(tokens[1:])
+                    if target and not placeholder(target) and not target.isupper() and not any(k == target or k.startswith(target + ' ') for k in helps):
+                        finding(name, code, 'Documentation selector absent from packaged CLI help')
                     continue
-                command = max(candidates, key=len)
-                allowed = global_flags | set(FLAGS.findall(helps[command]))
-                for flag in FLAGS.findall(match[1]):
-                    if flag not in allowed:
-                        finding(name, quote, f'Flag {flag} absent from packaged command help')
-            external_refs = re.findall(r'`(tightbeam\s+[^`]+)`', line)
-            if 'Tightbeam' in content or 'tightbeam' in content:
-                external_refs += re.findall(r'`((?:wake|cancel-wake)(?:\s+[^`]+)?)`', line)
-            for reference in external_refs:
+                choices = [key for key in helps if tokens[:len(key.split())] == key.split()]
+                if not choices:
+                    if not placeholder(tokens[0]):
+                        finding(name, code, 'Command absent from packaged CLI help')
+                else:
+                    command = max(choices, key=len)
+                    allowed = global_flags | set(FLAGS.findall(helps[command]))
+                    for flag in FLAGS.findall(native[1]):
+                        if flag not in allowed:
+                            finding(name, code, f'Flag {flag} absent from packaged command help')
+            if re.match(r'(?:tightbeam\s+|wake(?:\s|$)|cancel-wake(?:\s|$))', code):
                 if integration is None and integration_error is None:
                     try:
                         integration = proof(config)
@@ -95,74 +150,49 @@ def check(inventory):
                 try:
                     if integration_error:
                         raise ValueError(integration_error)
-                    evidence = resolve(reference, config, integration)
-                    report['runtime_references'].append(dict(file=name, quote=reference,
-                        reason='Command and flags resolve against a pinned public integration release', **evidence))
+                    resolved(name, code, 'Command and flags resolve against pinned public integration release', **resolve(code, config, integration))
                 except ValueError as error:
-                    finding(name, reference, str(error))
-            for server in re.finditer(r'(?<![\w/-])(?:bin/)?surf-ace-server(?:\s+([^`\n]+))?', line):
-                # The packaged launcher carries its own usage string and is text,
-                # so this proof uses the built bytes without starting a server.
-                launchers = [(n, t) for n, t in texts.items() if n.endswith('/bin/surf-ace-server')]
-                if not launchers:
-                    finding(name, server[0], 'Server command absent from candidate')
+                    finding(name, code, str(error))
+            server = re.match(r'(?:\./)?(?:bin/)?surf-ace-server(?=\s|$)(.*)', code)
+            if server:
+                surface = inventory.get('command_surfaces', {}).get('surf-ace-server')
+                arguments = server[1].strip().split()
+                if (surface is None or
+                        (arguments and arguments[0] != surface['usage'].lstrip('[').split()[0]) or
+                        any(flag not in FLAGS.findall(surface['usage']) for flag in FLAGS.findall(server[1]))):
+                    finding(name, code, 'Server command/flags absent from built launcher usage')
                 else:
-                    usage = re.search(r'usage: surf-ace-server ([^"\n]+)', launchers[0][1])
-                    if not usage or any(f not in FLAGS.findall(usage[1]) for f in FLAGS.findall(server[0])):
-                        finding(name, server[0], 'Server flags absent from built launcher usage')
-            for named in NAME.finditer(line):
-                kind, value = named.groups()
-                if not placeholder(value) and not (kind == 'skill' and value == 'surf-ace'):
-                    finding(name, named.group(), f'{kind} does not resolve in this package')
-            for value in PATH.findall(line) + [x for x in LINK.findall(line) if not re.match(r'[a-z]+:|#', x)]:
-                value = value.split('#')[0]
-                if value.startswith('./bin/'):
-                    value = value.split()[0]
-                if not value or placeholder(value):
-                    continue
-                relative = posixpath.normpath(str(Path(name).parent / value))
-                if value in files or relative in files or value in release_files:
-                    continue
-                if value in runtime_paths:
-                    report['runtime_references'].append(dict(file=name, quote=value,
-                        reason='Customer runtime surface documented by packaged README' if value in runtime_paths else 'Customer Server API route, not a local file',
-                        evidence=runtime_paths.get(value, line)))
-                    continue
-                finding(name, value, 'Path is absent from archive; needs a public documented runtime resolution or rewrite')
-            for value in URL.findall(line):
-                value = value.rstrip('.,;:')
-                if placeholder(value):
-                    continue
+                    resolved(name, code, 'Command resolves against built server launcher usage', **surface)
+            if re.match(r'^(?:~/|/|\./|\.\./|skills/|docs/)', code):
+                # An executable path followed by arguments refers to that path,
+                # while documented filenames may themselves contain spaces.
+                value = code.split()[0] if re.match(r'^\S+\s+--?', code) or code.startswith('./bin/') else code
+                path_reference(name, value)
+        for kind, value in NAME.findall(content):
+            if not placeholder(value) and not (kind == 'skill' and value == 'surf-ace'):
+                finding(name, f'{kind} `{value}`', f'{kind} does not resolve in this package')
+        for value in LINK.findall(content):
+            if not re.match(r'[a-z]+:|#', value):
+                path_reference(name, value, source_link=True)
+        for value in URL.findall(content):
+            value = value.rstrip('.,;:')
+            if placeholder(value):
+                continue
+            try:
                 host = urlsplit(value).hostname or ''
-                if host.endswith(('.example', '.example.com', '.example.org', '.example.net')) or host in ('example.com', 'example.org', 'example.net'):
-                    report['runtime_references'].append(dict(file=name, quote=value, reason='Reserved documentation example domain'))
-                    continue
+                example = host == 'localhost' or host in ('example.com', 'example.org', 'example.net') or host.endswith(('.example', '.example.com', '.example.org', '.example.net'))
                 try:
                     address = ipaddress.ip_address(host)
-                    example = address.is_private or address.is_loopback
-                    if address.version == 4:
-                        example = example or address in ipaddress.ip_network('100.64.0.0/10')
+                    example = example or address.is_private or address.is_loopback
                 except ValueError:
-                    example = host == 'localhost'
+                    pass
                 if example:
-                    report['runtime_references'].append(dict(file=name, quote=value, reason='Documented customer service address; not public web'))
-                    continue
-                archive_name = value.rsplit('/', 1)[-1]
-                if value.startswith('https://github.com/clickety-clacks/surf-ace/releases/download/') and archive_name in release_files:
-                    report['runtime_references'].append(dict(file=name, quote=value,
-                        reason='Resolves to exact prepared release asset', sha256=release_files[archive_name]))
-                    continue
-                resolved = value
-                if value not in urls:
-                    try:
-                        request = urllib.request.Request(resolved, headers={'User-Agent': 'customer-package-check'})
-                        with urllib.request.urlopen(request, timeout=30) as response:
-                            urls[value] = ('Link redirects to sign-in' if re.search(r'/(login|signin|sign-in)(?:[/?]|$)', response.geturl()) else None)
-                    except Exception as error:
-                        urls[value] = f'Public link does not resolve without signing in: {error}'
-                if urls[value]:
-                    finding(name, value, urls[value])
-    report['public_links_checked'] = len(urls)
+                    resolved(name, value, 'Documentation example or local customer service address')
+                else:
+                    resolved(name, value, 'Public URL resolves without authentication', **public(value))
+            except (ValueError, OSError) as error:
+                finding(name, value, str(error))
+    report['public_links_checked'] = len(links)
     return report
 
 
@@ -175,7 +205,6 @@ def main():
     report = check(json.loads(args.inventory.read_text()))
     report['inventory_sha256'] = digest(args.inventory)
     return finish(report, args.allowlist, args.output)
-
 
 if __name__ == '__main__':
     raise SystemExit(main())

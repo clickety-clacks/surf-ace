@@ -202,6 +202,10 @@ esac
     const runGuard = (overrides = {}) => execFileAsync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script], {
       env: {
         PATH: `${temporaryDirectory}:/usr/bin:/bin`,
+        PHASE: "prepare",
+        LEGACY_PUBLISH: "false",
+        PREPARED_RUN_INPUT: "",
+        QUALIFICATION_INPUT: "",
         GITHUB_EVENT_NAME: "workflow_dispatch",
         GITHUB_REF_TYPE: "tag",
         GITHUB_REF: `refs/tags/${toolingTag}`,
@@ -243,6 +247,9 @@ esac
     assert.match(await fs.readFile(callsPath, "utf8"), /git\/tags\/d{40}/);
 
     for (const overrides of [
+      { LEGACY_PUBLISH: "true" },
+      { PHASE: "publish-prepared" },
+      { PHASE: "prepare", PREPARED_RUN_INPUT: "123", QUALIFICATION_INPUT: "456" },
       { GITHUB_EVENT_NAME: "push" },
       { GITHUB_REF_TYPE: "branch" },
       { GITHUB_REF: `refs/tags/${productTag}` },

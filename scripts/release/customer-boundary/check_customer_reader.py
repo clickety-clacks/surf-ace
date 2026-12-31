@@ -94,6 +94,12 @@ def main():
     if not isinstance(terms, list) or not terms or not all(isinstance(x, str) and x for x in terms):
         parser.error('Set CUSTOMER_READER_BLANK_TERMS to a JSON array of private terms at runtime')
     command = shlex.split(args.reader_command)
+    if '--model' in command:
+        position = command.index('--model') + 1
+        if position >= len(command) or command[position] != args.model:
+            parser.error('Reader command --model must match the reported model')
+    else:
+        command.extend(['--model', args.model])
     report = {'check': 'B', 'reader_command': command, 'reader_model': args.model,
               'inventory_sha256': digest(args.inventory), 'findings': [], 'errors': [], 'calls': [],
               'files_read': [], 'skipped_files': []}

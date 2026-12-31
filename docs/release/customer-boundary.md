@@ -9,14 +9,28 @@ The existing standalone release workflow retains its separate immutable product
 and tooling tags, native duplicate-build comparisons, Linux/macOS tests, iOS
 tests, smoke and paired upgrade gates. Assembly inventories the final manifest
 and asset bytes, including regular tar/zip members and packed Electron ASAR
-files. It records skipped binary and third-party files with reasons. The public
+files. The customer-reading scope is documentation (Markdown, plain text and manuals),
+shipped skills, public README, exported native help, release manifest/checksums
+and frozen release notes. Each implementation bundle, source map, test/support
+file, binary, third-party runtime and non-regular archive member remains in the
+file inventory with an explicit skip reason; JavaScript template literals are
+not customer instructions. Server launcher usage and systemd runtime prerequisite
+paths are exported as mechanical evidence, without feeding implementation source
+to B. The public
 README comes from the pinned product checkout; CLI help comes from executables
 in the native built archives, captured by the existing build lanes. No product
 checkout file substitutes for a packaged operating skill.
 
-Check A checks explicit CLI commands and flags against captured packaged help,
+Check A reads commands only inside Markdown code spans and fences, and checks
+those commands and flags against captured packaged help,
 relative links and paths against package entries, named skills/roles/rules,
-public HTTP links without authentication and internal record identifiers. Example
+public HTTP links without authentication and internal record identifiers.
+Archive-relative references resolve to exact inventoried members, including paths
+relative to the extraction root. Public README links resolve against that pinned
+product commit when they name source-tree files. Runtime prerequisites use exact
+packaged service declarations; the macOS Applications destination uses Apple's
+public standard-directory documentation. These are recorded resolutions, not
+checks against the release runner's own filesystem. Example
 URLs and parameterized paths are recorded or recognized as examples, not fetched
 from the release runner. Unresolved references block; rewrite them or obtain the
 product owner's explicit exact file/passage approval in
@@ -54,7 +68,9 @@ Download the qualification record, `customer-boundary-qualified-attempt-N` and c
 from that exact prepare run. Record the run ID and immutable qualification
 artifact ID. Run Check B outside CI using the existing signed-in blank-reader recipe as an
 explicit command. The command receives a prompt on stdin and emits JSON on
-stdout. Its authentication must work with a fresh empty HOME; use the existing
+stdout. It receives `--model MODEL` matching the report (an explicit existing
+`--model` argument must match). The system instruction is included in the input
+prompt; the adapter supplies its own equivalent model-system setting and isolation. Its authentication must work with a fresh empty HOME; use the existing
 signed-in reader adapter, not a copied organization configuration. It must supply
 an isolated model with the provided system prompt, no settings, tools, MCP,
 slash commands, persisted sessions or organization context. A compatible Claude

@@ -3,8 +3,10 @@ import argparse
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import struct
+import stat
 import tarfile
 import zipfile
 
@@ -59,25 +61,50 @@ def inventory(root, readme, helps, run_id, attempt):
                     run_id=str(run_id), run_attempt=str(attempt), manifest_sha256=digest(manifests[0]))
     report = dict(schema=1, package_file=manifests[0].name, package_sha256=digest(manifests[0]),
                   source_commit=manifest['source']['commit'], candidate_identity=identity,
-                  files=[], texts={'README.md': readme.read_text()}, skipped_files=[], release_files={})
-    def add(name, data):
+                  files=[], texts={'README.md': readme.read_text()}, skipped_files=[], release_files={},
+                  public_readme={'source_commit': manifest['source']['commit'],
+                    'raw_url': 'https://raw.githubusercontent.com/clickety-clacks/surf-ace/' + manifest['source']['commit'] + '/README.md'},
+                  command_surfaces={}, runtime_paths={})
+    def add(name, data, customer_text=False):
         report['files'].append(dict(file=name, sha256=hashlib.sha256(data).hexdigest()))
         if name.endswith('.asar'):
             for path, content in asar_files(data):
                 add(name + '!/' + path, content)
             return
+        leaf = name.rsplit('!/', 1)[-1]
+        parts = Path(leaf).parts
+        filename = Path(leaf).name
         reason = None
-        if ('/node_modules/' in name and '/node_modules/@surf-ace/' not in name) or '/Frameworks/' in name or 'LICENSE' in name or 'THIRD_PARTY' in name:
-            reason = 'Third-party dependency or license notice'
-        else:
+        if name.endswith('.service'):
+            content = data.decode('utf-8')
+            for match in re.finditer(r'^ExecStart=(/[^\s]+)', content, re.M):
+                report['runtime_paths'][match[1]] = dict(source_file=name, sha256=hashlib.sha256(data).hexdigest(), declaration=match[0])
+        if name.endswith('/bin/surf-ace-server'):
+            content = data.decode('utf-8')
+            usage = re.search(r'usage: surf-ace-server ([^"\n]+)', content)
+            if usage:
+                report['command_surfaces']['surf-ace-server'] = dict(source_file=name,
+                    sha256=hashlib.sha256(data).hexdigest(), usage=usage[1])
+        if '/node_modules/' in name and '/node_modules/@surf-ace/' not in name:
+            reason = 'Third-party dependency'
+        elif '/Frameworks/' in name or 'LICENSE' in filename or 'THIRD_PARTY' in filename or filename.startswith('OFL-'):
+            reason = 'Third-party runtime or license notice'
+        elif any(part in ('test', 'tests', '__tests__', 'fixtures') for part in parts) or re.search(r'\.(test|spec)\.', filename):
+            reason = 'Packaged test/support implementation; not customer instructions'
+        elif filename.endswith('.map'):
+            reason = 'Source map; not customer instructions'
+        elif not customer_text and Path(filename).suffix.lower() not in ('.md', '.markdown', '.rst', '.adoc', '.txt') and not (
+                Path(filename).suffix.lower() in ('.html', '.htm') and any(p in ('docs', 'help', 'manual') for p in parts)):
+            reason = 'Implementation or runtime asset; not customer-readable documentation'
+        if reason is None:
             try:
                 content = data.decode('utf-8')
                 if '\0' in content:
-                    reason = 'Binary (NUL bytes); CLI help inventoried separately'
+                    reason = 'Binary (NUL bytes)'
                 else:
                     report['texts'][name] = content
             except UnicodeError:
-                reason = 'Binary; CLI help inventoried separately'
+                reason = 'Not UTF-8 customer text'
         if reason:
             report['skipped_files'].append(dict(file=name, reason=reason))
     for asset in manifest['assets']:
@@ -90,20 +117,30 @@ def inventory(root, readme, helps, run_id, attempt):
                 for member in archive:
                     if member.isfile():
                         add(path.name + '!/' + member.name, archive.extractfile(member).read())
+                    elif not member.isdir():
+                        name = path.name + '!/' + member.name
+                        report['files'].append(dict(file=name, type='symlink' if member.issym() else 'non-regular', target=member.linkname))
+                        report['skipped_files'].append(dict(file=name, reason='Non-regular archive member', target=member.linkname))
         elif path.suffix == '.zip':
             with zipfile.ZipFile(path) as archive:
                 for name in sorted(archive.namelist()):
                     if not name.endswith('/'):
-                        add(path.name + '!/' + name, archive.read(name))
+                        entry = archive.getinfo(name)
+                        if stat.S_ISLNK(entry.external_attr >> 16):
+                            target = archive.read(name).decode('utf-8')
+                            report['files'].append(dict(file=path.name + '!/' + name, type='symlink', target=target))
+                            report['skipped_files'].append(dict(file=path.name + '!/' + name, reason='Symbolic link archive member', target=target))
+                        else:
+                            add(path.name + '!/' + name, archive.read(name))
         else:
             add(path.name, path.read_bytes())
-    add(manifests[0].name, manifests[0].read_bytes())
-    add('SHA256SUMS', (root / 'SHA256SUMS').read_bytes())
+    add(manifests[0].name, manifests[0].read_bytes(), customer_text=True)
+    add('SHA256SUMS', (root / 'SHA256SUMS').read_bytes(), customer_text=True)
     for path in sorted(helps.rglob('cli-help.json')):
         value = json.loads(path.read_text())['result']
         if value['global']['version'] != manifest['version']:
             raise ValueError('Packaged help version differs')
-        add('cli-help/' + path.parent.name + '.json', path.read_bytes())
+        add('cli-help/' + path.parent.name + '.json', path.read_bytes(), customer_text=True)
     for platform in ('linux', 'macos'):
         if any(a['name'].startswith('surf-ace-cli-' + platform + '-') for a in manifest['assets']):
             if not any(n.startswith('cli-help/tightbeam-cli-help-' + platform + '-') for n in report['texts']):
