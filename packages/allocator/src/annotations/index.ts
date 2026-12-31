@@ -148,7 +148,7 @@ export class AnnotationJournal {
       const metadataBytes = sourceBytes(record.sourceSequence) - (previousSource ? sourceBytes(previousSource.accepted_through) : 0);
       const metadataRows = previousSource ? 0 : 1;
       const bytes = canonicalLength + (image?.length ?? 0);
-      const usage = await retainPrefix(db, source.fleetId, head, { bytes, sourceRows: metadataRows, sourceBytes: metadataBytes });
+      const usage = await retainPrefix(db, source.fleetId, head, { bytes, sourceRows: metadataRows, sourceBytes: metadataBytes }, this.store.preserve !== undefined);
       const committedAt = (await db.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now.toISOString();
       const notesChanged = await this.store.preserve?.(db, source, sourceId, stored, image, historical, new Date(committedAt).getTime(), association) ?? false;
       const receiptBytes = Buffer.byteLength(JSON.stringify({
@@ -332,11 +332,11 @@ export class AnnotationJournal {
     });
   }
 
-  /** Existing acknowledged-history maintenance policy, with permanent idempotency receipts. */
+  /** Prefix maintenance keeps permanent idempotency receipts and recoverable Notes originals. */
   compact(fleetId: string) {
     return this.store.write(async db => {
       const head = await headFor(db, fleetId, true);
-      await retainPrefix(db, fleetId, head);
+      await retainPrefix(db, fleetId, head, undefined, this.store.preserve !== undefined);
     });
   }
 }

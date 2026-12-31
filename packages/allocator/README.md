@@ -44,9 +44,13 @@ Retained completed annotation frames are copied before startup compaction,
 one image at a time. New completed frames are preserved in the same witnessed
 transaction as their original journal receipt, including original-source
 retries. The legacy record keeps its original context and units. This service
-chunk preserves the journal's current budgets, gaps, acknowledgements and
-retention rules; independently trimming that legacy feed still requires the
-coordinated display/local-work migration and consumer transition.
+preserves the journal's budgets, source receipts, acknowledgements and explicit
+resume gaps. Under budget pressure a contiguous prefix of completed drawing
+bodies can be removed without reader acknowledgement only when the exact raw
+record and originally present image assets remain attached to a retained Notes
+revision. Unpreserved drawings stop that prefix; other record classes keep their
+existing rules. Idle maintenance retains the existing 30-day feed age. Removing
+a derived body never deletes Notes, request/reply history or retry identity.
 
 ## Build and run
 
