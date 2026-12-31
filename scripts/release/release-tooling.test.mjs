@@ -1362,10 +1362,12 @@ else:
   };
   const committedAllowlist = path.join(customerBoundary, "allowlist.json");
   assert.deepEqual(JSON.parse(await fs.readFile(committedAllowlist, "utf8")).entries, [], "the exact-approval allowlist ships empty");
-  const publish = async (candidate, evidence, reportPath, { runId = "7001", tooling = "b".repeat(40), allowlist = committedAllowlist } = {}) => {
+  const publish = async (candidate, evidence, reportPath, { runId = "7001", tooling = "b".repeat(40), allowlist = committedAllowlist, reportJson, reportUrl } = {}) => {
     const output = path.join(workspace, `publish-${Math.random().toString(16).slice(2)}.json`);
     const result = customerScript("verify_customer_reader_report.py", [
-      "--payload", candidate.outputDir, "--evidence", evidence, "--report-url", `file://${reportPath}`,
+      "--payload", candidate.outputDir, "--evidence", evidence,
+      ...(reportJson !== undefined ? ["--report-json", reportJson] : []),
+      ...(reportUrl !== undefined ? ["--report-url", reportUrl] : reportJson === undefined ? ["--report-url", `file://${reportPath}`] : []),
       "--run-id", runId, "--source-commit", TIGHTBEAM.candidateCommit, "--tooling-commit", tooling,
       "--allowlist", allowlist, "--output", output,
     ]);
@@ -1439,15 +1441,126 @@ else:
   }
   assert.ok(!(await fs.readFile(cleanB.output, "utf8")).includes("private fixture organization"), "private terms stay out of the report");
 
+  const projectionFile = path.join(workspace, "publication-projection.json");
+  const projected = customerScript("publication_projection.py", ["--report", cleanB.output,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(projected.status, 0, projected.stderr);
+  const cleanProjection = JSON.parse(await fs.readFile(projectionFile, "utf8"));
+  assert.deepEqual(cleanProjection.files_read, cleanB.report.files_read);
+  assert.deepEqual(cleanProjection.candidate_identity, cleanB.report.candidate_identity);
+  assert.equal(cleanProjection.inventory_sha256, cleanB.report.inventory_sha256);
+  assert.equal(cleanProjection.blankness_passed, true);
+  assert.deepEqual(cleanProjection.errors, []);
+  assert.deepEqual(cleanProjection.findings, []);
+  assert.equal(cleanProjection.reader_command, undefined);
+  assert.equal(cleanProjection.skipped_files, undefined);
+
   // A later publish-prepared dispatch after the report lands: no rebuild, same prepare
   // run, candidate and evidence.
   await fs.copyFile(cleanB.output, ownerReport);
   const retried = await publish(clean, assembled.evidence, ownerReport);
   assert.equal(retried.status, 0, JSON.stringify(retried.errors));
   assert.equal(retried.clean, true);
-  assert.deepEqual(retried.reader_report, cleanB.report, "publication evidence retains the exact supplied report");
+  assert.deepEqual(retried.reader_report, cleanProjection, "public evidence retains only accepted publication proof");
   assert.deepEqual(await candidateDigests(clean.outputDir), before, "publication used the bytes A and B read");
   assert.equal(JSON.parse(await fs.readFile(assembled.inventory, "utf8")).candidate_identity.run_attempt, "1");
+
+  // The release owner can submit the same B evidence inline, without hosting a URL.
+  const inlineReport = cleanProjection;
+  const inlineJson = JSON.stringify(inlineReport);
+  const inline = await publish(clean, assembled.evidence, undefined, { reportJson: inlineJson });
+  assert.equal(inline.status, 0, JSON.stringify(inline.errors));
+  assert.deepEqual(inline.reader_report, inlineReport);
+  for (const [label, options] of [
+    ["missing", { reportJson: "", reportUrl: "" }],
+    ["malformed", { reportJson: "{broken JSON" }],
+    ["both transports", { reportJson: inlineJson, reportUrl: `file://${ownerReport}` }],
+    ["mismatched candidate", { reportJson: JSON.stringify({ ...inlineReport, inventory_sha256: "0".repeat(64) }) }],
+    ["blocked", { reportJson: JSON.stringify({ ...inlineReport, clean: false }) }],
+  ]) {
+    const refusedInline = await publish(clean, assembled.evidence, undefined, options);
+    assert.equal(refusedInline.status, 1, label);
+    assert.equal(refusedInline.clean, false, label);
+    assert.ok(refusedInline.errors.length > 0, `${label} evidence is retained`);
+  }
+
+  // The actual public workflow reads authenticated event-file data, never raw report env/argv.
+  const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
+  const stepStart = workflow.indexOf("      - name: Require clean Check B for the exact candidate without rebuilding\n");
+  const runStart = workflow.indexOf("        run: |\n", stepStart) + "        run: |\n".length;
+  const runEnd = workflow.indexOf("      - name:", runStart);
+  const transportScript = workflow.slice(runStart, runEnd).replace(/^ {10}/gm, "");
+  assert.ok(!transportScript.includes("${{ inputs."), "input expressions never become shell code");
+  assert.ok(!workflow.includes("REPORT_JSON:"), "raw JSON is absent from logged step environments");
+  assert.ok(!workflow.includes("REPORT_URL:"), "access URLs are absent from logged step environments");
+  const transportRoom = await temporary(t);
+  for (const [name, target] of [["tooling", repository], ["release", clean.outputDir], ["customer-evidence", assembled.evidence]]) {
+    await fs.symlink(target, path.join(transportRoom, name), "dir");
+  }
+  const marker = "SYNTHETIC-PRIVATE-ACCESS-MATERIAL";
+  const privateReport = { ...cleanB.report, reader_command: ["private-reader", `--token=${marker}`],
+    reader_model: `/private/${marker}`, calls: [{ error: marker, recovered: true }],
+    private_metadata: { local_path: `/private/${marker}`, access_url: `bad://${marker}` } };
+  const privateReportPath = path.join(workspace, "private-reader-report.json");
+  await fs.writeFile(privateReportPath, JSON.stringify(privateReport));
+  const privateProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(privateProjection.status, 0, privateProjection.stderr);
+  assert.deepEqual(JSON.parse(await fs.readFile(projectionFile, "utf8")), cleanProjection,
+    "projection discards reader argv, local metadata and retry diagnostics");
+  const eventPath = path.join(transportRoom, "dispatch-event.json");
+  const transport = async (reportJson, reportUrl = "") => {
+    await fs.writeFile(eventPath, JSON.stringify({ inputs: { customer_reader_report_json: reportJson,
+      customer_reader_report_url: reportUrl } }));
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", transportScript], {
+      cwd: transportRoom, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
+        GITHUB_EVENT_PATH: eventPath, PREPARED_RUN_ID: "7001", PRODUCT_COMMIT: TIGHTBEAM.candidateCommit,
+        GITHUB_SHA: "b".repeat(40) },
+    });
+    const output = await fs.readFile(path.join(transportRoom, "customer-reader-verification.json"), "utf8");
+    assert.ok(!(run.stdout + run.stderr + output).includes(marker), "public logs and receipt contain no private input");
+    return { ...run, receipt: JSON.parse(output) };
+  };
+  const acceptedEvent = await transport(JSON.stringify(privateReport));
+  assert.equal(acceptedEvent.status, 0, acceptedEvent.stdout + acceptedEvent.stderr);
+  assert.deepEqual(acceptedEvent.receipt.reader_report, cleanProjection);
+  // Documented owner handoff: the projection file made privately from the full report is
+  // submitted byte-for-byte as the dispatch input; the public receipt keeps exactly those bytes.
+  const submittedProjection = await fs.readFile(projectionFile, "utf8");
+  assert.ok(!submittedProjection.includes(marker), "the owner's handoff file holds no private reader material");
+  const documentedEvent = await transport(submittedProjection);
+  assert.equal(documentedEvent.status, 0, documentedEvent.stdout + documentedEvent.stderr);
+  assert.equal(`${JSON.stringify(documentedEvent.receipt.reader_report)}\n`, submittedProjection,
+    "public evidence preserves the exact checked projection bytes");
+  // The URL transport through the same step: an authorized URL whose location is private
+  // publishes only the projection, and neither the URL nor the report's private fields are printed.
+  const privateUrlReport = path.join(workspace, `${marker}-report.json`);
+  await fs.writeFile(privateUrlReport, JSON.stringify(privateReport));
+  const urlEvent = await transport("", `file://${privateUrlReport}`);
+  assert.equal(urlEvent.status, 0, urlEvent.stdout + urlEvent.stderr);
+  assert.deepEqual(urlEvent.receipt.reader_report, cleanProjection);
+  await fs.writeFile(privateUrlReport, submittedProjection);
+  const urlProjectionEvent = await transport("", `file://${privateUrlReport}`);
+  assert.equal(urlProjectionEvent.status, 0, urlProjectionEvent.stdout + urlProjectionEvent.stderr);
+  assert.equal(`${JSON.stringify(urlProjectionEvent.receipt.reader_report)}\n`, submittedProjection,
+    "URL transport preserves the same exact checked projection bytes");
+  for (const [label, json, url] of [
+    ["missing", "", ""],
+    ["malformed", `{${marker}`, ""],
+    ["mismatched", JSON.stringify({ ...privateReport, inventory_sha256: marker }), ""],
+    ["ambiguous", JSON.stringify(privateReport), `bad://${marker}`],
+    ["access URL failure", "", `bad://${marker}`],
+  ]) {
+    const refusedEvent = await transport(json, url);
+    assert.equal(refusedEvent.status, 1, label);
+    assert.deepEqual(refusedEvent.receipt, { clean: false,
+      errors: ["Check B publication evidence refused; inspect full evidence privately."] }, label);
+  }
+  const refusedPrivateProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", path.join(workspace, marker), "--output", projectionFile]);
+  assert.equal(refusedPrivateProjection.status, 1);
+  assert.ok(!(refusedPrivateProjection.stdout + refusedPrivateProjection.stderr).includes(marker));
+  assert.deepEqual(await candidateDigests(clean.outputDir), before, "inline transport leaves candidate bytes untouched");
 
   // Blocked B: an exact reader finding blocks; only an exact approval entry clears it.
   const flagged = "Use `surf-ace list` to see panes.";
@@ -1457,8 +1570,23 @@ else:
     [{ file: `${electron}!/Surf Ace/resources/app.asar!/guide.md`, quote: flagged, allowlisted: false }]);
   const refused = await publish(clean, assembled.evidence, blockedB.output);
   assert.equal(refused.status, 1);
-  assert.match(refused.errors.join("\n"), /Check B is missing, blocked, stale or incomplete/);
-  assert.equal(refused.reader_report.clean, false, "blocked B evidence is retained with the refusal");
+  assert.match(refused.errors.join("\n"), /Check B publication evidence refused/);
+  assert.equal(refused.reader_report, undefined, "blocked raw B stays private");
+  // A blocked report carrying private explanations is refused before handoff, and through the
+  // actual workflow step, without echoing any of it.
+  const blockedPrivate = { ...blockedB.report, reader_command: ["private-reader", `--token=${marker}`],
+    findings: blockedB.report.findings.map((finding) => ({ ...finding, reason: marker })) };
+  await fs.writeFile(privateReportPath, JSON.stringify(blockedPrivate));
+  await fs.rm(projectionFile, { force: true });
+  const blockedProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(blockedProjection.status, 1, "a blocked report never becomes a public projection");
+  assert.ok(!(blockedProjection.stdout + blockedProjection.stderr).includes(marker));
+  await assert.rejects(fs.access(projectionFile), { code: "ENOENT" }, "no handoff file is written for blocked B");
+  const blockedEvent = await transport(JSON.stringify(blockedPrivate));
+  assert.equal(blockedEvent.status, 1);
+  assert.deepEqual(blockedEvent.receipt, { clean: false,
+    errors: ["Check B publication evidence refused; inspect full evidence privately."] });
   const approvals = path.join(workspace, "approved.json");
   await fs.writeFile(approvals, JSON.stringify({ entries: [{ file: blockedB.report.findings[0].file, quote: flagged,
     reason: "Fixture approval", approved_by: "product owner" }] }));
@@ -1466,6 +1594,20 @@ else:
   assert.equal(approvedB.result.status, 0);
   assert.equal((await publish(clean, assembled.evidence, approvedB.output, { allowlist: approvals })).status, 0);
   assert.equal((await publish(clean, assembled.evidence, approvedB.output)).status, 1, "approval must exist in the tooling allowlist");
+  const approvedPrivate = { ...approvedB.report, findings: approvedB.report.findings.map((finding) => ({
+    ...finding, reason: marker, approval: { private_metadata: marker }, reader_path: `/private/${marker}`,
+  })) };
+  await fs.writeFile(privateReportPath, JSON.stringify(approvedPrivate));
+  const approvedProjectionRun = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(approvedProjectionRun.status, 0, approvedProjectionRun.stderr);
+  const approvedProjectionText = await fs.readFile(projectionFile, "utf8");
+  assert.ok(!approvedProjectionText.includes(marker));
+  const approvedProjection = JSON.parse(approvedProjectionText);
+  assert.deepEqual(approvedProjection.findings, approvedB.report.findings.map(({ file, quote, quote_exact }) => ({ file, quote, quote_exact })),
+    "every exact finding remains for the existing allowlist check");
+  assert.equal((await publish(clean, assembled.evidence, undefined, { reportJson: approvedProjectionText, allowlist: approvals })).status, 0);
+  assert.equal((await publish(clean, assembled.evidence, undefined, { reportJson: approvedProjectionText })).status, 1);
 
   // A reader that knows the organization reads nothing and cannot clear publication.
   const knowing = await readB(assembled.inventory, "check-b-not-blank.json", { FIXTURE_READER_KNOWS: "1" });
@@ -1491,7 +1633,7 @@ else:
   const dirtyPublish = await publish(dirty, dirtyEvidence.evidence, dirtyB.output);
   assert.equal(dirtyPublish.status, 1);
   // Blocked A fails assembly, so qualify never freezes notes for this candidate.
-  assert.match(dirtyPublish.errors.join("\n"), /release-notes\.md|Check A is missing, blocked, stale or incomplete/);
+  assert.match(dirtyPublish.errors.join("\n"), /Check B publication evidence refused/);
 
   // Mismatched proof: B for another inventory, another run, other tooling, or changed bytes.
   assert.equal((await publish(clean, assembled.evidence, dirtyB.output)).status, 1, "B bound to another candidate");
@@ -1507,7 +1649,7 @@ else:
   await fs.writeFile(notesPath, `${frozenNotes}Edited after the reads.\n`);
   const editedNotes = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(editedNotes.status, 1);
-  assert.match(editedNotes.errors.join("\n"), /Frozen release notes are missing or differ/);
+  assert.match(editedNotes.errors.join("\n"), /Check B publication evidence refused/);
   await fs.rm(notesPath);
   assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 1, "missing frozen notes");
   await fs.writeFile(notesPath, frozenNotes);
@@ -1515,7 +1657,7 @@ else:
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "edited" }));
   const editedReceipt = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(editedReceipt.status, 1);
-  assert.match(editedReceipt.errors.join("\n"), /Retained smoke evidence differs/);
+  assert.match(editedReceipt.errors.join("\n"), /Check B publication evidence refused/);
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "tightbeam-linux" }));
   assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 0, "restored evidence publishes again");
 
@@ -1527,7 +1669,7 @@ else:
   await fs.writeFile(path.join(clean.outputDir, TIGHTBEAM_SKILL_ASSET), "# Surf Ace\nchanged after reading\n");
   const changed = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(changed.status, 1);
-  assert.match(changed.errors.join("\n"), /Candidate bytes differ/);
+  assert.match(changed.errors.join("\n"), /Check B publication evidence refused/);
 });
 
 test("customer release journey: assembly retains A evidence and the publisher reads B before publishing", async () => {
@@ -1566,7 +1708,8 @@ test("customer release journey: assembly retains A evidence and the publisher re
   assert.ok(publish.indexOf("- name: Verify prepared run and export its qualified artifact identities") <
     publish.indexOf("- name: Download customer-boundary evidence from candidate assembly"), "the handoff is verified before evidence is used");
   assert.match(job("qualify"), /CUSTOMER_BOUNDARY_ARTIFACT_ID: \$\{\{ needs\.assemble\.outputs\.customer_boundary_artifact_id \}\}/);
-  assert.match(publish, /REPORT_URL: \$\{\{ inputs\.customer_reader_report_url \}\}/);
+  assert.match(publish, /--event-path "\$GITHUB_EVENT_PATH"/);
+  assert.doesNotMatch(publish, /REPORT_JSON:|REPORT_URL:/);
   assert.match(publish, /--allowlist tooling\/scripts\/release\/customer-boundary\/allowlist\.json/);
 });
 
@@ -1663,6 +1806,266 @@ print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
     assert.equal(refused.findings.length, 5, label);
     assert.equal(refused.runtime_references.filter(({ reason }) => reason.includes("pinned public")).length, 0, label);
   }
+});
+
+test("customer release journey: the iPad skill's surf-ace commands resolve only against the pinned public CLI package", async (t) => {
+  // The release owner inventories an exported IPA whose embedded operating skill keeps
+  // its CLI instructions. Apple ships no CLI, so A resolves those commands against the
+  // actual help of a pinned public CLI package. GitHub and the package are public
+  // stand-ins answered offline; the inventory and proof code are unchanged.
+  const committed = JSON.parse(await fs.readFile(path.join(customerBoundary, "public-surf-ace.json"), "utf8"));
+  assert.match(committed.commit, /^[0-9a-f]{40}$/);
+  assert.match(committed.package_sha256, /^[0-9a-f]{64}$/);
+  assert.match(committed.manifest_sha256, /^[0-9a-f]{64}$/);
+  const scripts = await temporary(t);
+  for (const name of await fs.readdir(customerBoundary)) {
+    if (name.endsWith(".py") || name.endsWith(".json")) await fs.copyFile(path.join(customerBoundary, name), path.join(scripts, name));
+  }
+  const work = await temporary(t);
+  const publicHelp = {
+    global: { binary: "surf-ace", version: "0.3.13", options: ["--service URL", "--state-root DIR", "--provider NAME"] },
+    commands: [
+      { name: "list", usage: "list [--json]" },
+      { name: "notes list", usage: "notes list [--state open|closed] [--status pending|accepted|answered|outstanding]" },
+    ],
+  };
+  // The stand-in public CLI answers global and per-command help like the real one.
+  const publicPackage = async (label, help) => {
+    const root = path.join(work, `cli-${label}`);
+    await fs.mkdir(path.join(root, "bin"), { recursive: true });
+    await fs.writeFile(path.join(root, "bin/surf-ace"), [
+      "#!/usr/bin/env python3",
+      "import json, sys",
+      `help = json.loads(${JSON.stringify(JSON.stringify(help))})`,
+      "args = sys.argv[1:]",
+      "if args == ['--help']: print(json.dumps({'ok': True, 'result': help}))",
+      "elif args[:1] == ['help']:",
+      "    row = next(r for r in help['commands'] if r['name'] == ' '.join(args[1:]))",
+      "    print(json.dumps({'ok': True, 'result': {'global': help['global'], 'command': row}}))",
+      "else: sys.exit(2)",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const output = path.join(work, `${label}.tar.gz`);
+    await createDirectoryTarGz(root, "surf-ace-cli", output, 1790000000);
+    return fs.readFile(output);
+  };
+  const pkg = await publicPackage("pinned", publicHelp);
+  const manifest = Buffer.from(JSON.stringify({ source: { tag: committed.release_tag, commit: committed.commit },
+    assets: [{ name: committed.package, sha256: createHash("sha256").update(pkg).digest("hex"), sizeBytes: pkg.length }] }));
+  const digestOf = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const pin = { ...committed, manifest_sha256: digestOf(manifest), package_sha256: digestOf(pkg) };
+  const writePin = (value) => fs.writeFile(path.join(scripts, "public-surf-ace.json"), JSON.stringify(value));
+  await writePin(pin);
+
+  // An exported IPA: the embedded skill keeps its CLI instructions, including two
+  // that the public CLI does not support.
+  const sourceCommit = "c".repeat(40);
+  const skill = [
+    "# Surf Ace",
+    "Run `surf-ace --help` for the full surface, `surf-ace list --json` to read the fleet,",
+    "then `surf-ace notes list --status outstanding`.",
+    "Unsupported: `surf-ace notes list --frobnicate` and `surf-ace sudo`.",
+    "",
+  ].join("\n");
+  const embedded = Buffer.from(JSON.stringify({ operatingSkill: { sha256: digestOf(Buffer.from(skill)) },
+    xcodeCloudCommit: sourceCommit, xcodeCloudBuildId: "cloud-run-fixture", xcodeCloudWorkflowId: "workflow-fixture",
+    xcodeCloudBuildNumber: 142 }));
+  const app = path.join(work, "Payload");
+  const plist = (build) => `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.example.surfacefixture</string>
+<key>CFBundleShortVersionString</key><string>0.3.13</string>
+<key>CFBundleVersion</key><string>${build}</string>
+</dict></plist>
+`;
+  for (const [relative, bytes] of Object.entries({
+    "SurfAce.app/SurfAceOperatingSkill/SKILL.md": skill,
+    "SurfAce.app/SurfAceOperatingSkill/manifest.json": embedded,
+    "SurfAce.app/Info.plist": plist(142),
+    "SurfAce.app/surf-ace-source-revision.txt": `${sourceCommit}\n`,
+    "SurfAce.app/Frameworks/Dep.framework/README.md": "Run `surf-ace frobnicate`.\n",
+    "SurfAce.app/SurfAce": Buffer.from("\xcf\xfa\xed\xfe"),
+  })) {
+    await fs.mkdir(path.dirname(path.join(app, relative)), { recursive: true });
+    await fs.writeFile(path.join(app, relative), bytes);
+  }
+  const ipa = path.join(work, "SurfAce.ipa");
+  await createDirectoryZip(app, "Payload", ipa, 1790000000);
+  const identity = { source: { commit: sourceCommit }, bundle_id: "com.example.surfacefixture", version: "0.3.13",
+    processed_build: 142, processed_build_id: "build-fixture", cloud_run_id: "cloud-run-fixture",
+    cloud_workflow_id: "workflow-fixture", archive_id: "archive-fixture", archive_sha256: "a".repeat(64),
+    export_id: "export-fixture", export_sha256: "e".repeat(64), ipa_sha256: await sha256(ipa),
+    skill_sha256: digestOf(Buffer.from(skill)), embedded_manifest_sha256: digestOf(embedded) };
+
+  // The pinned public README is outside-reader context only; its own instructions never reach A.
+  const readme = "# Surf Ace\nInstall into `/Applications`, then run `surf-ace frobnicate`.\n";
+  const api = `https://api.github.com/repos/${committed.repository}`;
+  const download = `https://github.com/${committed.repository}/releases/download/${committed.release_tag}/`;
+  const github = (change = {}) => ({
+    [`${api}/releases/tags/`]: { json: { tag_name: committed.release_tag, draft: false,
+      html_url: `https://github.com/${committed.repository}/releases/tag/${committed.release_tag}`,
+      assets: [committed.manifest, committed.package].map((name) => ({ name, browser_download_url: download + name })) } },
+    [`${api}/git/ref/tags/`]: { json: { object: { type: "tag", sha: "e".repeat(40) } } },
+    [`${api}/git/tags/`]: { json: { object: { type: "commit", sha: committed.commit } } },
+    [download + committed.manifest]: { base64: manifest.toString("base64") },
+    [download + committed.package]: { base64: pkg.toString("base64") },
+    [`https://raw.githubusercontent.com/clickety-clacks/surf-ace/${sourceCommit}/README.md`]: { base64: Buffer.from(readme).toString("base64") },
+    ...change,
+  });
+  let served = 0;
+  const run = async (mode, target, publicFiles) => {
+    const routes = path.join(work, `routes-${served++}.json`);
+    await fs.writeFile(routes, JSON.stringify(publicFiles));
+    const result = spawnSync("python3", ["-c", `
+import base64, json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import check_customer_references, inventory_apple, public_surf_ace
+routes = json.load(open(sys.argv[2]))
+def get(url):
+    for prefix in sorted(routes, key=len, reverse=True):
+        if url.startswith(prefix):
+            body = routes[prefix]
+            if body is None: raise ValueError("Public reference redirects to authentication")
+            return json.dumps(body["json"]).encode() if "json" in body else base64.b64decode(body["base64"])
+    raise AssertionError("unexpected fetch " + url)
+inventory_apple.fetch = check_customer_references.fetch = get
+inventory_apple.proof = check_customer_references.surf_ace_proof = lambda: public_surf_ace.proof(get=get)
+try:
+    if sys.argv[3] == "inventory":
+        print(json.dumps(inventory_apple.inventory(Path(sys.argv[4]), json.load(open(sys.argv[5])))))
+    else:
+        print(json.dumps(check_customer_references.check(json.load(open(sys.argv[4])))))
+except ValueError as error:
+    print(json.dumps({"refused": str(error)}))
+`, scripts, routes, mode, ...target], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const identityPath = path.join(work, "identity.json");
+  await fs.writeFile(identityPath, JSON.stringify(identity));
+  const save = async (name, value) => {
+    const file = path.join(work, name);
+    await fs.writeFile(file, JSON.stringify(value));
+    return file;
+  };
+
+  // Inventory reads the exact IPA's skill, hashes every member and records the public proof.
+  const inventory = await run("inventory", [ipa, identityPath], github());
+  assert.equal(inventory.refused, undefined, inventory.refused);
+  const skillName = "Payload/SurfAce.app/SurfAceOperatingSkill/SKILL.md";
+  assert.equal(inventory.texts[skillName], skill, "the embedded skill keeps its CLI instructions");
+  assert.equal(inventory.package_sha256, identity.ipa_sha256);
+  assert.equal(inventory.candidate_identity.processed_build, 142);
+  assert.deepEqual(new Set(inventory.files.map(({ file }) => file)), new Set([skillName,
+    "Payload/SurfAce.app/SurfAceOperatingSkill/manifest.json", "Payload/SurfAce.app/Info.plist",
+    "Payload/SurfAce.app/surf-ace-source-revision.txt", "Payload/SurfAce.app/Frameworks/Dep.framework/README.md",
+    "Payload/SurfAce.app/SurfAce"]));
+  assert.equal(Object.hasOwn(inventory.texts, "Payload/SurfAce.app/Frameworks/Dep.framework/README.md"), false);
+  assert.deepEqual(inventory.public_surf_ace.pin, pin);
+  assert.deepEqual(Object.keys(inventory.public_surf_ace.command_help).sort(), ["list", "notes list"],
+    "every command in the public global help has its own help entry");
+  assert.equal(inventory.public_surf_ace.command_help["notes list"].command.usage, publicHelp.commands[1].usage);
+  assert.equal(inventory.public_readme.sha256, digestOf(Buffer.from(readme)));
+  const inventoryPath = await save("inventory.json", inventory);
+
+  // A repeats the public proof and checks each command and its flags against that command's help.
+  const a = await run("check", [inventoryPath], github());
+  assert.deepEqual(a.errors, []);
+  assert.deepEqual(a.findings.map(({ file, quote, reason }) => [file, quote, reason]).sort(), [
+    [skillName, "surf-ace notes list --frobnicate", "Flag --frobnicate absent from packaged command help"],
+    [skillName, "surf-ace sudo", "Command absent from packaged CLI help"],
+  ].sort(), "only the unsupported command and flag block; the public README's own text is not checked by A");
+  const pinned = a.runtime_references.filter(({ reason }) => reason.includes("pinned public Surf Ace package"));
+  assert.deepEqual(pinned.map(({ quote, command }) => [quote, command ?? null]).sort(), [
+    ["surf-ace --help", null],
+    ["surf-ace list --json", "list"],
+    ["surf-ace notes list --status outstanding", "notes list"],
+    ["surf-ace notes list --frobnicate", "notes list"],
+  ].sort());
+  for (const reference of pinned) assert.deepEqual(reference.pin, pin);
+  const notesHashes = new Set(pinned.filter(({ command }) => command === "notes list").map((row) => row.help_entry_sha256));
+  assert.equal(notesHashes.size, 1, "each reference cites the same per-command help entry");
+  assert.match([...notesHashes][0], /^[0-9a-f]{64}$/);
+  assert.deepEqual(a.public_surf_ace, inventory.public_surf_ace, "A's report carries the public proof beside the Apple identity");
+  assert.equal(a.candidate_identity.ipa_sha256, identity.ipa_sha256);
+  assert.equal(a.files_read.includes("README.md"), false);
+
+  // B reads the same inventory, including the pinned public README as context.
+  const reader = path.join(work, "reader.py");
+  await fs.writeFile(reader, String.raw`import json, sys
+prompt = sys.stdin.read()
+if "checked_terms" in prompt:
+    print(json.dumps({"tools": [], "known_terms": [], "checked_terms": json.loads(prompt.rsplit("\n", 1)[1])}))
+else:
+    print(json.dumps({"org_specific": False, "findings": []}))
+`);
+  const b = customerScript("check_customer_reader.py", [inventoryPath, "--reader-command", `python3 -I ${reader}`,
+    "--model", "fixture-model", "--output", path.join(work, "b.json")],
+  { CUSTOMER_READER_BLANK_TERMS: JSON.stringify(["private fixture organization"]) });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.deepEqual(new Set(JSON.parse(await fs.readFile(path.join(work, "b.json"), "utf8")).files_read),
+    new Set([skillName, "README.md"]));
+
+  // A changed pin, a different public release or different help blocks the iPad bundle.
+  const mismatchedPkg = await run("inventory", [ipa, identityPath], github({
+    [download + committed.package]: { base64: (await publicPackage("other", { ...publicHelp, commands: [publicHelp.commands[0]] })).toString("base64") } }));
+  assert.equal(mismatchedPkg.refused, "Surf Ace public package digest differs");
+  await writePin({ ...pin, commit: "f".repeat(40) });
+  assert.equal((await run("inventory", [ipa, identityPath], github())).refused, "Surf Ace public tag differs from pinned commit");
+  await writePin({ ...pin, package_sha256: "0".repeat(64) });
+  assert.equal((await run("inventory", [ipa, identityPath], github())).refused, "Surf Ace public package digest differs");
+  const changedPin = await run("check", [inventoryPath], github());
+  assert.ok(changedPin.errors.includes("Surf Ace public package digest differs"), "A repeats the proof under the changed pin");
+  await writePin(pin);
+  const widened = structuredClone(publicHelp);
+  widened.commands[1].usage += " [--frobnicate]";
+  const help = structuredClone(inventory);
+  help.public_surf_ace.command_help["notes list"].command.usage = widened.commands[1].usage;
+  for (const [label, change, routes, error] of [
+    ["inventoried help no longer matches the public package", help, github(), "Inventoried public Surf Ace proof differs from public release"],
+    ["the public tag moved", inventory, github({ [`${api}/git/tags/`]: { json: { object: { type: "commit", sha: "f".repeat(40) } } } }),
+      "Surf Ace public tag differs from pinned commit"],
+    ["the public release is a draft", inventory, github({ [`${api}/releases/tags/`]: { json: { tag_name: committed.release_tag, draft: true } } }),
+      "Surf Ace CLI proof requires a published release"],
+  ]) {
+    const refused = await run("check", [await save(`refused-${label.replaceAll(" ", "-")}.json`, change)], routes);
+    assert.deepEqual(refused.errors, [error], label);
+    assert.equal(refused.runtime_references.filter(({ reason }) => reason.includes("pinned public Surf Ace")).length, 0, label);
+    assert.ok(refused.findings.some(({ quote }) => quote === "surf-ace list --json"), `${label}: supported commands no longer resolve`);
+  }
+  const tamperedReadme = structuredClone(inventory);
+  tamperedReadme.texts["README.md"] += "Edited.\n";
+  assert.deepEqual((await run("check", [await save("readme.json", tamperedReadme)], github())).errors,
+    ["Apple public README context identity differs"]);
+  for (const [label, change, refusal] of [
+    ["a different IPA", { ipa_sha256: "0".repeat(64) }, "IPA differs from exact build identity"],
+    ["a different skill", { skill_sha256: "0".repeat(64) }, "Embedded skill/manifest differs from archive/build identity"],
+    ["a different processed build", { processed_build: 143 }, "Embedded skill/manifest differs from archive/build identity"],
+  ]) {
+    const changed = await save(`identity-${label.replaceAll(" ", "-")}.json`, { ...identity, ...change });
+    assert.equal((await run("inventory", [ipa, changed], github())).refused, refusal, label);
+  }
+
+  // Desktop packages keep resolving against their own packaged CLI help, never the public proof.
+  const desktop = await customerCandidate(t, {
+    cliGuide: "# CLI\nRun `surf-ace notes list --status outstanding`; never `surf-ace list --nope`.\n",
+    appGuide: "# Packaged app\nUse `surf-ace list` to see panes.\n",
+  });
+  const desktopPath = path.join(work, "desktop.json");
+  assert.equal(customerScript("customer_boundary.py", ["--payload", desktop.outputDir, "--readme", desktop.readme,
+    "--helps", desktop.helps, "--run-id", "7002", "--attempt", "1", "--output", desktopPath]).status, 0);
+  const desktopInventory = JSON.parse(await fs.readFile(desktopPath, "utf8"));
+  assert.equal(Object.hasOwn(desktopInventory, "public_surf_ace"), false);
+  const local = await run("check", [desktopPath], {});
+  assert.deepEqual(local.errors, []);
+  assert.equal(local.public_surf_ace, undefined);
+  assert.deepEqual(local.findings.map(({ quote, reason }) => [quote, reason]),
+    [["surf-ace list --nope", "Flag --nope absent from packaged command help"]], "local help still decides desktop flags");
+  const borrowed = await run("check", [await save("desktop-borrowed.json",
+    { ...desktopInventory, public_surf_ace: inventory.public_surf_ace })], github());
+  assert.deepEqual(borrowed.errors, ["Public CLI proof requires an Apple bundle inventory"]);
 });
 
 test("customer release journey: readers see only shipped documentation and A resolves concrete references", async (t) => {
