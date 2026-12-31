@@ -1,6 +1,6 @@
 # Notes service contract (store-v1)
 
-Implementation contract for [the normative Notes spec](../../specs/notes.md).
+Implementation contract for [the normative Notes spec](https://github.com/clickety-clacks/surf-ace/blob/9a28c3115d7418b961c7eb4dad6b37e019d9b96e/specs/notes.md).
 Messages use the existing outbound WebSocket session and `v: 1` envelope. The
 schema is `outbound.schema.json`; generated TypeScript types are exported from
 `@surf-ace/protocol/outbound`. The service advertises `notes: ["store-v1"]`.
