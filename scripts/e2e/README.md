@@ -120,7 +120,7 @@ already-known source event and verifies migration idempotency: no additional
 revision, unchanged sent original and source identity, stable request identity,
 and intact request/reply history across restart and retry. That restart is
 offline, so the pane's controls are titled "Pending name"; the retry control is
-selected by the pane's stable view ID. One 30-second deadline covers finding
+selected by the pane's stable view ID. One 30-second deadline covers discovering
 those controls and pressing a visible, nonempty Retry Notes sync control; on
 failure it reports the pane ID, the available controls and the last observed
 control state. Startup migration

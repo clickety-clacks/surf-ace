@@ -848,18 +848,30 @@ productExercise: try {
       await until(noteStatusText, text => text?.includes("Saved on device"));
       async function pressOfflineNotesRetry(paneView, timeout = 30_000) {
         const deadline = Date.now() + timeout;
-        let titles = [], observed;
+        const attemptLimit = () => Math.max(250, Math.min(5_000, deadline - Date.now()));
+        // Every wait in this step is bounded: a pending promise is not a rejection.
+        const within = (operation, what) => Promise.race([operation, pause(attemptLimit())
+          .then(() => { throw new Error(`${what} did not respond`); })]);
+        let titles = [], observed, discovery;
         for (;;) {
-          const targets = await targetList().catch(() => []);
+          let targets = [];
+          try {
+            // Target discovery (port file, /json/list and its body) under the same deadline.
+            targets = await within((async () => {
+              const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+              const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(attemptLimit()) });
+              return response.json();
+            })(), "DevTools target discovery");
+            discovery = undefined;
+          } catch (error) { discovery = String(error); }
           titles = targets.filter(({ url }) => url.includes("/overlay.html?part=controls"))
             .map(({ title, url }) => ({ title, pane: new URL(url).searchParams.get("pane") }));
           const target = targets.find(({ url, title }) => url.includes("/overlay.html?part=controls") &&
             title === "Pending name" && new URL(url).searchParams.get("pane") === paneView);
           if (target) {
             const socket = new WebSocket(target.webSocketDebuggerUrl);
-            // Each attempt is bounded too: a target closed mid-call never replies.
-            const bounded = (operation) => Promise.race([operation, pause(Math.max(250, Math.min(5_000, deadline - Date.now())))
-              .then(() => { throw new Error("controls target did not respond"); })]);
+            // A target closed mid-call never replies.
+            const bounded = (operation) => within(operation, "controls target");
             try {
               await bounded(once(socket, "open"));
               observed = (await bounded(command(socket, "Runtime.evaluate", { returnByValue: true, expression: `(() => {
@@ -881,7 +893,7 @@ productExercise: try {
             } finally { socket.close(); }
           }
           if (Date.now() > deadline) throw new Error(`Offline Retry Notes sync was not actionable for pane ${paneView}: ` +
-            JSON.stringify({ controls: titles, observed }));
+            JSON.stringify({ discovery, controls: titles, observed }));
           await pause(100);
         }
       }
