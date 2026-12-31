@@ -973,14 +973,14 @@ final class SurfAceResizeUITests: XCTestCase {
             .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
     }
 
-    // Where to tap the docked iPad keyboard's Hide keyboard key, or nil when that key cannot
-    // be placed on the visible keyboard. The keyboard's own frame is current, but the key's
-    // accessibility y can lag by one keyboard height: on an iPad Pro 13-inch in portrait the
-    // keyboard spanned y 1028-1373 while the key reported y 1638, i.e. 1293 + 345. Its width,
-    // height and horizontal span (881-1032.5, flush with the keyboard's right edge) matched
-    // the bottom-right key. So a key frame inside the keyboard is used as is; otherwise the key
-    // is placed in the keyboard's bottom row by its reported column and size, never by its
-    // stale y.
+    // Where to tap the docked iPad keyboard's Hide keyboard key, or nil when its drawn position
+    // is not established. A key frame inside the current keyboard is used as is. The only
+    // reconstruction accepted is the one observed on an iPad Pro 13-inch in portrait: the
+    // keyboard spanned y 1028-1373 (height 345) while the key reported {881, 1638, 151.5, 68},
+    // exactly one keyboard height below its drawn place (retained frame: x 884-1028,
+    // y 1291-1352). The key is moved up by the keyboard's own height in the same sample and
+    // accepted only if it then sits in the keyboard's bottom-right corner; any other placement,
+    // orientation or keyboard shape returns nil, and the caller stops.
     @MainActor
     private func hideKeyTapPoint(_ app: XCUIApplication) -> CGPoint? {
         let keyboard = app.keyboards.firstMatch
@@ -991,15 +991,17 @@ final class SurfAceResizeUITests: XCTestCase {
         let board = keyboard.frame, screen = window.frame, key = hide.frame
         guard usable(board), usable(screen), usable(key), screen.contains(board) else { return nil }
         if board.contains(key) { return CGPoint(x: key.midX, y: key.midY) }
-        // Docked, full-width keyboard at the bottom of the window, with the key in its
-        // bottom-right column and no taller than a key row.
-        guard abs(board.maxY - screen.maxY) <= 8, abs(board.width - screen.width) <= 1,
-              key.minX >= board.minX, abs(key.maxX - board.maxX) <= 2,
-              key.height >= 30, key.height * 3 <= board.height else { return nil }
-        // In the retained 60 s frame of that run the drawn key spans y 1291-1352 (x 884-1028), about
-        // 21 pt above the keyboard's bottom edge, so this lands within a few points of its centre.
-        let bottomMargin: CGFloat = 16
-        return CGPoint(x: key.midX, y: board.maxY - bottomMargin - key.height / 2)
+        // Portrait window with a docked, full-width keyboard at its bottom edge.
+        guard screen.height > screen.width, abs(board.maxY - screen.maxY) <= 8,
+              abs(board.width - screen.width) <= 1 else { return nil }
+        // A key-sized frame flush with the keyboard's right edge, lying exactly one keyboard
+        // height below a bottom-row position.
+        let drawn = key.offsetBy(dx: 0, dy: -board.height)
+        guard key.minY >= board.maxY, abs(key.maxX - board.maxX) <= 2,
+              (60...76).contains(key.height), (120...200).contains(key.width),
+              drawn.minX >= board.minX, drawn.minY >= board.minY, drawn.maxY <= board.maxY,
+              board.maxY - drawn.maxY <= 24 else { return nil }
+        return CGPoint(x: drawn.midX, y: drawn.midY)
     }
 
     // Hides the software keyboard and waits until it is absent or wholly off screen, so
