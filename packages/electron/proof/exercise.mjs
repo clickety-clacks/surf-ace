@@ -1645,6 +1645,10 @@ productExercise: try {
           await notes.ink();
           await until(() => notes.run('document.getElementById("error").textContent'), value => /EISDIR/.test(value ?? ""));
           pendingStrokes = await until(() => notes.run("strokes.map(stroke => stroke.strokeId)"), ids => ids?.length === 1);
+          // Drain every text/ink autosave against the failing directory before
+          // installing the FIFO, so only Done's write can be held by it.
+          await until(() => notes.run("Promise.allSettled([...pendingCommands]).then(() => pendingCommands.size)"),
+            size => size === 0);
           assert.deepEqual(await draftById(pendingDone.id), persistedPending, "The newest edits are only in the composer");
           await rm(heldStaging, { recursive: true });
           await exec("mkfifo", [heldStaging]);
@@ -1657,10 +1661,13 @@ productExercise: try {
             return true;
           })()`), "The composer prepares external navigation");
           await notes.press("done");
+          // Done is the composer's only pending command, and its Store write is held on the FIFO.
+          await until(() => notes.run('pendingCommands.size === 1 && document.getElementById("done").disabled'), Boolean);
           const taskDir = `/proc/${desktop.pid}/task`;
           await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
             readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
           (waits) => waits.includes("wait_for_partner"));
+          assert(await notes.run("pendingCommands.size === 1"), "Done is still pending when navigation starts");
           await pressOverlay(secondLabel, "Recent notes");
           await until(() => notes.run("window.e2eNavigationRequested === true"), Boolean);
           // Release the held Done writer into a closed pipe: that write fails.
