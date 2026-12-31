@@ -260,7 +260,8 @@ try {
             return box && { width: Math.ceil(box.width), height: Math.ceil(box.height) };
           })()`),
           controls(`(() => {
-            const button = [...document.querySelectorAll("button")].find((item) => item.offsetParent && item.getAttribute("aria-label") === "Draw on pane");
+            // The pane's note entry control (overlay.js parts.draw), labelled for the Notes composer.
+            const button = [...document.querySelectorAll("button")].find((item) => item.offsetParent && item.getAttribute("aria-label") === "New note on this view");
             const box = button?.getBoundingClientRect();
             return box && innerWidth > 0 && { width: innerWidth, height: innerHeight, x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
           })()`),
@@ -286,7 +287,7 @@ try {
       await pause(250);
       const where = await controls("window.surfAceSeen");
       assert(where && Math.abs(where[0] - box.x) <= 2 && Math.abs(where[1] - box.y) <= 2,
-        `Draw on pane is not at the bottom of the ${pane.width}x${pane.height} pane: at ${button.x},${button.y} the controls saw ${JSON.stringify(where)}`);
+        `New note on this view is not at the bottom of the ${pane.width}x${pane.height} pane: at ${button.x},${button.y} the controls saw ${JSON.stringify(where)}`);
       // Everything above the controls is the page's: just above them, and halfway up the pane. A pane shorter
       // than the wrapped controls has none of that: they fill it from its bottom.
       const full = place.y <= inset;
