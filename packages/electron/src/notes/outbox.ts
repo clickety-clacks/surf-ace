@@ -4,6 +4,7 @@ import type { AnnotationSource, CompletedAnnotationFrame } from "../annotations/
 
 export type LocalNote = {
   localId?: string;
+  composerDraftId?: string;
   migration?: NoteMigration;
   remoteVerified?: boolean;
   originalRevision?: NotesRevision;

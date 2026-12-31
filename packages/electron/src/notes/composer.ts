@@ -96,7 +96,8 @@ export class NotesComposer {
       active: state.noteDrafts?.find(draft => draft.id === this.active),
       drafts: (state.noteDrafts ?? []).map(draft => ({ id: draft.id, text: draft.text, openedAt: draft.frame.openedAt })),
       notes: records.filter(note => !this.paneFilter || note.revision.views.some(view =>
-        view.origin.windowRef === this.paneFilter!.windowRef && view.origin.paneRef === this.paneFilter!.paneRef))
+        view.origin.windowRef === this.paneFilter!.windowRef && view.origin.paneRef === this.paneFilter!.paneRef) ||
+          (note.migration?.source.windowRef === this.paneFilter.windowRef && note.migration.source.paneRef === this.paneFilter.paneRef))
         .toSorted((a, b) => b.revision.savedAt - a.revision.savedAt)
         .map(note => ({ id: note.revision.revisionId, revision: note.revision, assets: note.assets,
           status: noteStatus(note), replies: note.history?.replies ?? [], legacy: note.migration?.frame })),
@@ -152,7 +153,14 @@ export class NotesComposer {
     }
     await this.transaction(state => {
       const draft = state.noteDrafts?.find(draft => draft.id === command.id);
-      if (!draft) throw new Error("Draft unavailable");
+      if (!draft) {
+        const committed = state.notes?.records.find(note => note.composerDraftId === command.id);
+        if (committed && (command.action === "done" || command.action === "send")) {
+          if (command.action === "send") committed.requestId ??= randomUUID();
+          return;
+        }
+        throw new Error("Draft unavailable");
+      }
       if (command.action === "blankImage" && !draft.frame.image && command.preview) draft.frame.image = command.preview;
       if (command.action === "update" || command.action === "done" || command.action === "send" || command.action === "park") {
         if (command.text !== undefined) draft.text = command.text;
@@ -166,6 +174,7 @@ export class NotesComposer {
           command.action === "send", draft.text);
         // Composer revisions are independent of the legacy journal. Historical
         // source context is preserved, but its event must never be rebound to an edit.
+        saved.composerDraftId = draft.id;
         saved.savePrepared = true;
         saved.journalLinked = true;
         if (draft.parent) {

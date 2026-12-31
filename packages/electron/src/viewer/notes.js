@@ -50,9 +50,9 @@ async function display(data, force = false) {
   if (selected && !active && selected.revision.views.length > 1) {
     selected.revision.views.forEach((_view, index) => button($("views"), `View ${index + 1}`, () => { viewIndex = index; return display(state, true); }));
   }
-  const context = selected?.revision.views[viewIndex]?.context;
+  const context = selected?.revision.views[viewIndex]?.context ?? selected?.legacy?.notesContext;
   $("context").textContent = selected ? [new Date(selected.revision.savedAt).toLocaleString(),
-    context?.url, context?.page !== undefined ? `Page ${context.page}` : "", context?.selection].filter(Boolean).join("\n") : "";
+    context?.url ?? selected?.legacy?.url, context?.page !== undefined ? `Page ${context.page}` : "", context?.selection].filter(Boolean).join("\n") : "";
   $("status").textContent = active ? "Private draft saved on device" : selected?.status || "Select a saved note or resume a private draft";
   text.value = active?.text ?? selected?.revision.text ?? "";
   const view = selected?.revision.views[viewIndex];
