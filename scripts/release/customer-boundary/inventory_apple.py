@@ -8,6 +8,7 @@ import plistlib
 import zipfile
 from customer_boundary import digest
 from public_surf_ace import proof
+from public_reference import fetch
 
 
 def inventory(ipa, identity):
@@ -54,6 +55,14 @@ def inventory(ipa, identity):
             else:
                 reason = 'App runtime asset, signature or dependency metadata'
             result['skipped_files'].append(dict(file=name, reason=reason))
+    # README supplies outside-reader context; it is not shipped in this IPA.
+    readme_url = ('https://raw.githubusercontent.com/clickety-clacks/surf-ace/' +
+                  result['source_commit'] + '/README.md')
+    readme = fetch(readme_url)
+    result['texts']['README.md'] = readme.decode()
+    result['public_readme'] = dict(source_commit=result['source_commit'], url=readme_url,
+                                   sha256=hashlib.sha256(readme).hexdigest(),
+                                   purpose='Context from pinned public source')
     result['public_surf_ace'] = proof()
     return result
 

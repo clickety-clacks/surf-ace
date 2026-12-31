@@ -223,4 +223,6 @@ command help. This evidence stays in inventory and A's report alongside the
 exact Apple archive/build identity. A independently repeats the public proof and
 checks each command's flags against its own help. Changed pins, help, commands
 or flags block. Desktop inventories continue using their packaged CLI help.
-Run Check B over this same inventory with the existing off-CI reader command.
+The pinned public-source README is included as context for B; Apple A checks
+the archived guide rather than source-context installation paths. Run Check B
+over this same inventory with the existing off-CI reader command.

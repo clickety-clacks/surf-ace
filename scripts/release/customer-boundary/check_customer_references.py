@@ -123,6 +123,15 @@ def check(inventory):
             finding(name, value, 'Path is absent from archive; needs a public documented runtime resolution or rewrite')
 
     for name, content in texts.items():
+        # Apple A checks the archived guide. The pinned README is separate
+        # source context for B, rather than an Apple package member.
+        if name == 'README.md' and report.get('public_surf_ace'):
+            context = inventory.get('public_readme', {})
+            if (context.get('source_commit') != inventory['source_commit'] or
+                    context.get('sha256') != hashlib.sha256(content.encode()).hexdigest()):
+                report['errors'].append('Apple public README context identity differs')
+            report['files_read'].remove(name)
+            continue
         for match in RECORD.finditer(content):
             finding(name, match.group(), 'Internal record identifier in shipped text')
         fragments = list(code_fragments(content))
