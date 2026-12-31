@@ -1046,18 +1046,21 @@ productExercise: try {
         "A lost Notes receipt must block linked frame append");
       assert((await localState()).annotations.windows.flatMap(window => window.pending)
         .some(item => item.sourceEventId === queued.sourceEventId), "Pending original remains recoverable");
-      holdNotesSaveReceipt = undefined;
       // The discarded reply left the original notes.save request awaiting on a
-      // live socket. Disarming the drop cannot restore it; disconnect the
-      // attached display sockets once so the next connection replays the same
-      // persisted save.
-      const writesBeforeReconnect = displayWrites.length;
+      // live socket. Disconnect the attached display sockets once so the next
+      // connection replays the same persisted save. The display may have a
+      // second save of this revision in flight on the old connection (its
+      // annotation and Notes delivery paths both save it), so the drop stays
+      // armed until those sockets are gone: no receipt may reach the old
+      // connection, and only writes after the disconnect count as the replay.
       // The display is online here, so a list sampled right after terminate
       // can still report the old connection. The fleet's directory revision
       // advances when it marks the display offline and again when it rejoins;
       // only an online listing at a later revision is the reconnect.
       const revisionBeforeReconnect = (await call("list")).revision;
+      const writesBeforeReconnect = displayWrites.length;
       for (const socket of desktopSockets) socket.terminate();
+      holdNotesSaveReceipt = undefined;
       await until(() => call("list"), (value) => value.revision > revisionBeforeReconnect && value.windows?.[0]?.online);
       let lastRead;
       // The proxy deliberately terminates the display when it drops the linked
