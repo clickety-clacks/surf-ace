@@ -120,8 +120,10 @@ already-known source event and verifies migration idempotency: no additional
 revision, unchanged sent original and source identity, stable request identity,
 and intact request/reply history across restart and retry. That restart is
 offline, so the pane's controls are titled "Pending name"; the retry control is
-selected by the pane's stable view ID, with a bounded lookup that lists the
-available controls if it is missing. Startup migration
+selected by the pane's stable view ID. One 30-second deadline covers finding
+those controls and pressing a visible, nonempty Retry Notes sync control; on
+failure it reports the pane ID, the available controls and the last observed
+control state. Startup migration
 cannot manufacture an explicit edit. The active-draft child recovery path
 requires a Done transaction that committed locally but returned an uncertain
 failure, followed by added ink and another Done. The existing filesystem-failure
