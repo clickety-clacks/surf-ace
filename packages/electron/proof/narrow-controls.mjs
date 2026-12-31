@@ -385,20 +385,20 @@ try {
       await exec(mouseTool, ["click", "1"]);
       // The action is complete only once Notes shows its result, not on the page's first load: Blank sheet
       // when its draft accepts writing (disabled while the blank image is prepared), Recent notes when the
-      // lists hold still with no draft. A visible error fails either (a failed preparation keeps Cancel enabled).
+      // lists are rendered with no draft: the status, empty until the first display, then names that state.
+      // A visible error fails either (a failed preparation keeps Cancel enabled).
       const state = `(() => {
         const text = document.getElementById("text"), tools = document.getElementById("tools");
         if (document.readyState !== "complete" || !document.getElementById("drafts")) return null;
-        return { error: document.getElementById("error").textContent, draft: !tools.hidden, text: text.value,
+        return { error: document.getElementById("error").textContent, status: document.getElementById("status").textContent,
+          draft: !tools.hidden, text: text.value,
           writable: !text.hidden && !text.readOnly && !text.disabled && !document.getElementById("done").disabled };
       })()`;
       const opened = await until(`${what}: ${name} opened Notes`, async () => {
         const one = await notesPage(state);
         if (one?.error) return one;
         if (name === "Blank sheet") return one?.draft && one.writable && one;
-        await pause(300);
-        const two = await notesPage(state);
-        return one && JSON.stringify(one) === JSON.stringify(two) && two;
+        return one?.status === "Select a saved note or resume a private draft" && one;
       });
       await screen(`${what.replaceAll(/\W+/g, "-")}-${name === "Blank sheet" ? "blank" : "recent"}`);
       assert(!opened.error, `${what}: ${name} reported an error: ${opened.error}`);
