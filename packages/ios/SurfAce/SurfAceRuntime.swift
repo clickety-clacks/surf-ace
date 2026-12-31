@@ -410,6 +410,12 @@ final class SurfAceRuntime {
 
     @ObservationIgnored private lazy var outboundSession = SurfAceFleetSession(runtime: self, fixture: fleetDiscoveryFixture)
     @ObservationIgnored private var notesSession: (id: UUID, fleetId: String, exchange: (String, SurfAceLocalNote) async throws -> SurfAceFleetFields)?
+    var composerEdits: [String: SurfAceComposerDraft] = [:]
+    var composerFailures: [String: String] = [:]
+    var notesUIRevision = 0
+    @ObservationIgnored private var composerWrites: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var composerWriteTokens: [String: UUID] = [:]
+    @ObservationIgnored var readNotesLibrary: (() async throws -> [SurfAceLocalNote])?
     @ObservationIgnored private var notesDeliveryTask: Task<Void, Never>?
     @ObservationIgnored private var notesChanged = false
     @ObservationIgnored private var outboundDeliveryStorage: OutboundAnnotationDelivery?
@@ -7455,6 +7461,7 @@ extension SurfAceRuntime {
     }
 
     private func projectOutboundAnnotationFeedback(_ state: SurfAceLocklessAuthorityState) {
+        notesUIRevision += 1
         guard let outbound = state.outbound else { return }
         for surface in surfaces {
             for pane in surface.panes {
@@ -7489,11 +7496,475 @@ extension SurfAceRuntime {
 }
 
 extension SurfAceRuntime {
+    func refreshNotesLibrary() async {
+        do {
+            let adapter = try ensureLocklessAdapter()
+            try await adapter.outboundEdit { state in
+                guard var outbound = state.outbound else { throw CancellationError() }
+                try outbound.materializePendingNotes()
+                var records = outbound.localNotes ?? []
+                for (entry, reference) in outbound.annotationReferences ?? [:] {
+                    let retained = records.contains { note in
+                        note.sourceKey.hasSuffix("/" + reference.frameId) ||
+                        note.legacyReference?["sourceEventId"]?.fleetString == reference.eventId ||
+                        note.revision["views"]?.fleetArray?.contains(where: {
+                            $0.fleetObject?["origin"]?.fleetObject?["frameId"]?.fleetString == reference.frameId
+                        }) == true
+                    }
+                    if !retained {
+                        let id = UUID().uuidString.lowercased()
+                        records.append(.init(localId: UUID().uuidString.lowercased(),
+                            legacyReference: ["sourceEventId": .string(reference.eventId), "frameId": .string(reference.frameId), "entryId": .string(entry)],
+                            sourceKey: "saved/" + reference.frameId, fleetId: outbound.selectedFleet,
+                            revision: ["noteId": .string(id), "revisionId": .string(id), "views": .array([])], assets: [:],
+                            failure: "Original saved drawing retained; reconnect to recover its store view"))
+                    }
+                }
+                outbound.localNotes = records
+                state.outbound = outbound
+            }
+            notesUIRevision += 1
+        } catch { composerFailures["library"] = error.localizedDescription }
+        retryNotesSync()
+        guard let readNotesLibrary else { return }
+        do {
+            let notes = try await readNotesLibrary()
+            let fleet = outboundFleetId
+            let adapter = try ensureLocklessAdapter()
+            try await adapter.outboundEdit { state in
+                guard var outbound = state.outbound, outbound.selectedFleet == fleet else { throw CancellationError() }
+                var records = outbound.localNotes ?? []
+                for note in notes where note.fleetId == fleet {
+                    let indices = records.indices.filter { records[$0].revisionId == note.revisionId }
+                    if !indices.isEmpty {
+                        // Never rewrite an old save/retry or a captured source payload.
+                        for index in indices {
+                            records[index].history = note.history
+                            records[index].assets.merge(note.assets) { old, _ in old }
+                        }
+                    } else { records.append(note) }
+                }
+                outbound.localNotes = records
+                state.outbound = outbound
+            }
+            composerFailures["library"] = nil
+            projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+        } catch { composerFailures["library"] = error.localizedDescription }
+    }
+
+    func composerDraft(_ id: String) -> SurfAceComposerDraft? {
+        _ = notesUIRevision
+        return composerEdits[id] ?? committedOutboundState?.outbound?.composerDrafts?[id]
+    }
+
+    var parkedNotes: [SurfAceComposerDraft] {
+        _ = notesUIRevision
+        var drafts = committedOutboundState?.outbound?.composerDrafts ?? [:]
+        drafts.merge(composerEdits) { _, new in new }
+        return drafts.values.sorted { $0.capture.updatedAt > $1.capture.updatedAt }
+    }
+
+    var recentNotes: [SurfAceLocalNote] {
+        _ = notesUIRevision
+        let fleet = outboundFleetId
+        var seen = Set<String>()
+        return (committedOutboundState?.outbound?.localNotes ?? []).filter { $0.fleetId == nil || $0.fleetId == fleet }.sorted {
+            ($0.revision["savedAt"]?.fleetInteger ?? 0) > ($1.revision["savedAt"]?.fleetInteger ?? 0)
+        }.filter { seen.insert($0.revisionId).inserted }
+    }
+
+    func paneHasNotes(surfaceId: String, paneId: Int) -> Bool {
+        _ = notesUIRevision
+        guard let entryId = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.historyEntryId else { return false }
+        return committedOutboundState?.outbound?.annotationReferences?[entryId] != nil ||
+            recentNotes.contains { note in note.revision["views"]?.fleetArray?.contains(where: {
+                $0.fleetObject?["origin"]?.fleetObject?["entryId"]?.fleetString == entryId
+            }) == true }
+    }
+
+    func savedNoteOnPane(surfaceId: String, paneId: Int) -> SurfAceLocalNote? {
+        guard let outbound = committedOutboundState?.outbound,
+              let entryId = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible.historyEntryId else { return nil }
+        let reference = outbound.annotationReferences?[entryId]
+        return recentNotes.first { note in
+            note.revision["views"]?.fleetArray?.contains(where: {
+                $0.fleetObject?["origin"]?.fleetObject?["entryId"]?.fleetString == entryId
+            }) == true || (reference != nil && note.legacyReference?["sourceEventId"]?.fleetString == reference?.eventId)
+        }
+    }
+
+    func composerHasNewPaneView(_ draft: SurfAceComposerDraft, surfaceId: String, paneId: Int) -> Bool {
+        guard !draft.blank, let entry = committedOutboundState?.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible else { return false }
+        return entry.historyEntryId != draft.capture.entryId ||
+            draft.capture.notesContext?["contentRevision"]?.fleetInteger != entry.revision
+    }
+
+    func beginNoteComposer(surfaceId: String, paneId: Int, blank: Bool) async throws -> String {
+        let adapter = try ensureLocklessAdapter()
+        if let pane = pane(surfaceId: surfaceId, paneId: paneId), pane.annotationMode {
+            // Finish the transitional drawing quietly before entering the independent composer.
+            setAnnotationMode(surfaceId: surfaceId, paneId: paneId, enabled: false,
+                              fingerDrawEnabled: false, source: "notes-composer")
+            await annotationModeTasks["\(surfaceId):\(paneId)"]?.value
+            guard !pane.annotationMode else {
+                throw SurfAceFleetError("drawing_save_pending", "The earlier drawing is retained. Retry Done before opening a new note.")
+            }
+        }
+        let snapshot = adapter.committedRegistrationSnapshot()
+        guard let pane = pane(surfaceId: surfaceId, paneId: paneId), let outbound = snapshot.outbound,
+              let window = outbound.windows[surfaceId], let ref = window.panes[pane.paneLineageId],
+              let entry = snapshot.liveSurfaces[surfaceId]?.panes[String(paneId)]?.history.visible else {
+            throw SurfAceFleetError("capture_unavailable", "The original view is unavailable. Blank sheets remain available in a pane.")
+        }
+        let capture: SurfAceOutboundDrawingDraft
+        if blank {
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 800, height: 600), format: format).pngData { output in
+                UIColor.white.setFill(); output.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
+            }
+            capture = .init(entryId: "blank:" + UUID().uuidString.lowercased(), frameId: UUID().uuidString.lowercased(),
+                windowRef: window.ref, paneRef: ref, fleetId: outbound.selectedFleet, url: nil,
+                presentationRevision: 1, openedAt: timestampNow(), updatedAt: timestampNow(),
+                viewport: ["x": .integer(0), "y": .integer(0), "width": .integer(800), "height": .integer(600),
+                    "scale": .integer(1), "scrollOffset": .object(["x": .integer(0), "y": .integer(0)])], image: image)
+        } else {
+            capture = try await freezeOutboundDrawing(pane, entry: entry, windowRef: window.ref,
+                paneRef: ref, fleet: outbound.selectedFleet, openedAt: timestampNow())
+        }
+        let source = capture.source(in: outbound)
+        var origin: SurfAceFleetFields = ["windowRef": .string(source.windowRef), "paneRef": .string(source.paneRef ?? ref),
+            "entryId": .string(capture.entryId), "frameId": .string(capture.frameId)]
+        if let value = source.windowAssignment { origin["windowAssignment"] = try .fleetEncode(value) }
+        if let value = source.paneAssignment { origin["paneAssignment"] = try .fleetEncode(value) }
+        let draft = SurfAceComposerDraft(id: UUID().uuidString.lowercased(), noteId: UUID().uuidString.lowercased(),
+            revisionId: UUID().uuidString.lowercased(), viewId: UUID().uuidString.lowercased(), capture: capture, origin: origin, blank: blank)
+        try await persistComposer(draft)
+        return draft.id
+    }
+
+    @discardableResult
+    private func persistComposer(_ draft: SurfAceComposerDraft) async throws -> SurfAceComposerDraft {
+        let adapter = try ensureLocklessAdapter()
+        let persisted = try await adapter.outboundEdit { state in
+            guard var outbound = state.outbound else { throw CancellationError() }
+            var value = draft
+            if let current = outbound.composerDrafts?[draft.id] {
+                if (current.editGeneration ?? 0) > (value.editGeneration ?? 0) { return current }
+                value.capture.windowRef = current.capture.windowRef
+                value.capture.paneRef = current.capture.paneRef
+                value.capture.fleetId = current.capture.fleetId
+            }
+            // An edit may have arrived while an earlier Save was suspended.
+            // Once that Save commits, all later buffers become its child.
+            if let saved = outbound.localNotes?.first(where: { $0.revisionId == value.revisionId }) {
+                let view = saved.revision["views"]?.fleetArray?.compactMap(\.fleetObject).first {
+                    $0["viewId"]?.fleetString == value.viewId
+                }
+                let ink = try SurfAceLocklessJSON.fleetEncode(value.contents.strokes)
+                if saved.revision["text"]?.fleetString != value.contents.text || view?["strokes"] != ink {
+                    if let current = outbound.composerDrafts?[draft.id], current.parentRevisionId == value.revisionId {
+                        value.revisionId = current.revisionId
+                    } else {
+                        value.revisionId = UUID().uuidString.lowercased()
+                    }
+                    value.parentRevisionId = saved.revisionId
+                    value.baseRevision = saved.revision
+                    value.baseAssets = saved.assets
+                    if let origin = view?["origin"]?.fleetObject { value.origin = origin }
+                }
+            }
+            var drafts = outbound.composerDrafts ?? [:]; drafts[draft.id] = value
+            outbound.composerDrafts = drafts
+            outbound.retainDrawingSource(value.capture)
+            state.outbound = outbound
+            return value
+        }
+        if (composerEdits[draft.id]?.editGeneration ?? 0) <= (persisted.editGeneration ?? 0) {
+            composerEdits[draft.id] = persisted
+            composerFailures[draft.id] = nil
+        }
+        return persisted
+    }
+
+    private func enqueueComposer<T: Sendable>(_ id: String,
+        operation: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let previous = composerWrites[id]
+        let token = UUID()
+        composerWriteTokens[id] = token
+        let job = Task { @MainActor in
+            await previous?.value
+            return try await operation()
+        }
+        composerWrites[id] = Task { @MainActor in
+            do { _ = try await job.value }
+            catch { composerFailures[id] = error.localizedDescription }
+            if composerWriteTokens[id] == token {
+                composerWrites[id] = nil
+                composerWriteTokens[id] = nil
+            }
+        }
+        return job
+    }
+
+    func changeComposer(_ id: String, text: String? = nil, strokes: [SurfAceAnnotationFrameStroke]? = nil,
+                        undo: Bool = false, erase: Bool = false, checkpoint: Bool = true) {
+        guard var draft = composerDraft(id) else { return }
+        let old = draft.contents
+        if undo {
+            guard let previous = draft.undo.popLast() else { return }
+            draft.contents = previous
+        } else {
+            if let text { draft.contents.text = text }
+            if let strokes { draft.contents.strokes = strokes }
+            if erase { draft.contents.strokes = [] }
+            guard old != draft.contents else { return }
+            if checkpoint { draft.undo.append(old) }
+        }
+        // A locally committed revision is immutable even when the caller lost its result.
+        if let saved = committedOutboundState?.outbound?.localNotes?.first(where: { $0.revisionId == draft.revisionId }) {
+            draft.parentRevisionId = draft.revisionId
+            draft.revisionId = UUID().uuidString.lowercased()
+            draft.baseRevision = saved.revision
+            draft.baseAssets = saved.assets
+            if let original = saved.revision["views"]?.fleetArray?.compactMap(\.fleetObject).first(where: {
+                $0["viewId"]?.fleetString == draft.viewId
+            })?["origin"]?.fleetObject {
+                draft.origin = original
+            }
+        }
+        draft.editGeneration = (draft.editGeneration ?? 0) + 1
+        draft.capture.updatedAt = timestampNow()
+        composerEdits[id] = draft
+        let captured = draft
+        _ = enqueueComposer(id) { try await self.persistComposer(captured) }
+    }
+
+    func parkComposer(_ id: String) async throws {
+        let job = enqueueComposer(id) {
+            guard let draft = self.composerDraft(id) else { return }
+            _ = try await self.persistComposer(draft)
+        }
+        try await job.value
+    }
+
+    func cancelComposer(_ id: String) async throws {
+        let generation = composerDraft(id)?.editGeneration ?? 0
+        let job = enqueueComposer(id) {
+            // Another window may have resumed and changed the same private draft.
+            guard (self.composerDraft(id)?.editGeneration ?? 0) <= generation else { return }
+            let adapter = try self.ensureLocklessAdapter()
+            try await adapter.outboundEdit { state in
+                if (state.outbound?.composerDrafts?[id]?.editGeneration ?? 0) <= generation {
+                    state.outbound?.composerDrafts?.removeValue(forKey: id)
+                }
+            }
+            if (self.composerEdits[id]?.editGeneration ?? 0) <= generation {
+                self.composerEdits.removeValue(forKey: id); self.composerFailures.removeValue(forKey: id)
+            }
+            self.notesUIRevision += 1
+        }
+        try await job.value
+    }
+
+    func editSavedNote(_ note: SurfAceLocalNote, viewId: String?) async throws -> String {
+        let views = note.revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+        guard let view = views.first(where: { $0["viewId"]?.fleetString == viewId }) ?? views.first,
+              let clean = view["cleanImage"]?.fleetObject?["sha256"]?.fleetString,
+              let image = note.assets[clean], let viewport = view["viewport"]?.fleetObject,
+              let origin = view["origin"]?.fleetObject else {
+            throw SurfAceFleetError("notes_original_unavailable", "The saved original is retained, but its editable captured view is unavailable. Reconnect and Retry sync.")
+        }
+        let capture = SurfAceOutboundDrawingDraft(notesContext: view["context"]?.fleetObject,
+            conversationRef: view["conversationRef"]?.fleetString, entryId: origin["entryId"]?.fleetString ?? note.revisionId,
+            frameId: UUID().uuidString.lowercased(), windowRef: origin["windowRef"]?.fleetString ?? "",
+            paneRef: origin["paneRef"]?.fleetString ?? "", fleetId: note.fleetId,
+            url: view["context"]?.fleetObject?["url"]?.fleetString,
+            presentationRevision: Int(view["presentationRevision"]?.fleetInteger ?? 1),
+            openedAt: view["context"]?.fleetObject?["openedAt"]?.fleetInteger ?? timestampNow(), updatedAt: timestampNow(),
+            viewport: viewport, image: image)
+        let ink = try view["strokes"]?.fleetDecode([SurfAceAnnotationFrameStroke].self) ?? []
+        let draft = SurfAceComposerDraft(id: UUID().uuidString.lowercased(), noteId: note.noteId,
+            revisionId: UUID().uuidString.lowercased(), parentRevisionId: note.revisionId,
+            viewId: view["viewId"]?.fleetString ?? UUID().uuidString.lowercased(), capture: capture, origin: origin,
+            baseRevision: note.revision, baseAssets: note.assets,
+            contents: .init(text: note.revision["text"]?.fleetString ?? "", strokes: ink))
+        try await persistComposer(draft)
+        return draft.id
+    }
+
+    func saveComposer(_ id: String, send: Bool) async throws -> String {
+        let job = enqueueComposer(id) { try await self.commitComposer(id, send: send) }
+        return try await job.value
+    }
+
+    private func commitComposer(_ id: String, send: Bool) async throws -> String {
+        guard let edited = composerDraft(id) else { throw CancellationError() }
+        // Persist private bytes before rendering or touching either delivery outbox.
+        let draft = try await persistComposer(edited)
+        let frame = try composerFrame(draft)
+        let adapter = try ensureLocklessAdapter()
+        try await adapter.outboundEdit { state in
+            guard var outbound = state.outbound else { throw CancellationError() }
+            var notes = outbound.localNotes ?? []
+            if let index = notes.firstIndex(where: { $0.revisionId == draft.revisionId }) {
+                if send { notes[index].requestId = notes[index].requestId ?? UUID().uuidString.lowercased() }
+            } else {
+                // Composer saves never rewrite a legacy event or its association.
+                var assets = draft.baseAssets ?? [:]
+                func asset(_ data: Data) -> SurfAceLocklessJSON {
+                    let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    assets[hash] = data
+                    return .object(["sha256": .string(hash), "byteLength": .string(String(data.count)), "mediaType": .string("image/png")])
+                }
+                guard let marked = frame.markedPreview.flatMap({ Data(base64Encoded: $0) }) else { throw CancellationError() }
+                let originalView = draft.baseRevision?["views"]?.fleetArray?.compactMap(\.fleetObject).first {
+                    $0["viewId"]?.fleetString == draft.viewId
+                }
+                var view = originalView ?? [:]
+                view["viewId"] = .string(draft.viewId); view["formatVersion"] = .integer(1)
+                view["coordinateSpace"] = .string("viewport-points")
+                if let originalViewport = originalView?["viewport"] { view["viewport"] = originalViewport }
+                else { view["viewport"] = try .fleetEncode(frame.viewport) }
+                view["presentationRevision"] = .integer(Int64(frame.presentationRevision))
+                view["cleanImage"] = originalView?["cleanImage"] ?? asset(frame.image)
+                let priorHash = originalView?["markedPreview"]?.fleetObject?["sha256"]?.fleetString
+                if let priorHash, draft.baseAssets?[priorHash] == marked {
+                    view["markedPreview"] = originalView?["markedPreview"]
+                } else { view["markedPreview"] = asset(marked) }
+                view["strokes"] = try .fleetEncode(frame.strokes)
+                view["origin"] = .object(draft.origin)
+                var context = draft.capture.notesContext ?? [:]
+                if draft.baseRevision == nil {
+                    context["openedAt"] = .integer(draft.capture.openedAt)
+                    if let url = draft.capture.url { context["url"] = .string(url) }
+                }
+                view["context"] = .object(context)
+                if let conversation = draft.capture.conversationRef { view["conversationRef"] = .string(conversation) }
+                var views = draft.baseRevision?["views"]?.fleetArray ?? [.object(view)]
+                if let index = views.firstIndex(where: { $0.fleetObject?["viewId"]?.fleetString == draft.viewId }) {
+                    views[index] = .object(view)
+                }
+                var revision = draft.baseRevision ?? [:]
+                revision["noteId"] = .string(draft.noteId); revision["revisionId"] = .string(draft.revisionId)
+                revision["parentRevisionId"] = draft.parentRevisionId.map(SurfAceLocklessJSON.string) ?? .null
+                revision["savedAt"] = .integer(draft.capture.updatedAt); revision["text"] = .string(draft.contents.text)
+                revision["views"] = .array(views)
+                notes.append(.init(localId: UUID().uuidString.lowercased(), savePrepared: true, journalLinked: true,
+                    sourceKey: "composer/" + draft.capture.entryId + "/" + frame.frameId, fleetId: draft.capture.fleetId,
+                    revision: revision, assets: assets, requestViewId: draft.viewId,
+                    requestId: send ? UUID().uuidString.lowercased() : nil))
+            }
+            outbound.localNotes = notes
+            if (outbound.composerDrafts?[id]?.editGeneration ?? 0) <= (draft.editGeneration ?? 0) {
+                outbound.composerDrafts?.removeValue(forKey: id)
+            }
+            state.outbound = outbound
+        }
+        if (composerEdits[id]?.editGeneration ?? 0) <= (draft.editGeneration ?? 0) {
+            composerEdits.removeValue(forKey: id); composerFailures.removeValue(forKey: id)
+        }
+        projectOutboundAnnotationFeedback(adapter.committedRegistrationSnapshot())
+        outboundAnnotationDelivery.wake(); retryNotesSync()
+        return draft.revisionId
+    }
+
+    private func composerFrame(_ draft: SurfAceComposerDraft) throws -> CompletedAnnotationFrame {
+        let viewport = try SurfAceLocklessJSON.object(draft.capture.viewport).fleetDecode(OutboundAnnotationViewport.self)
+        guard let picture = UIImage(data: draft.capture.image), let cg = picture.cgImage else {
+            throw SurfAceFleetError("capture_unavailable", "Original capture retained; image cannot be opened")
+        }
+        let size = CGSize(width: CGFloat(cg.width), height: CGFloat(cg.height))
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+        let originalView = draft.baseRevision?["views"]?.fleetArray?.compactMap(\.fleetObject).first {
+            $0["viewId"]?.fleetString == draft.viewId
+        }
+        let encodedInk = try SurfAceLocklessJSON.fleetEncode(draft.contents.strokes)
+        let previewHash = originalView?["markedPreview"]?.fleetObject?["sha256"]?.fleetString
+        let priorPreview = previewHash.flatMap { draft.baseAssets?[$0] }
+        let marked: Data
+        if originalView?["strokes"] == encodedInk, let priorPreview {
+            marked = priorPreview
+        } else {
+            marked = UIGraphicsImageRenderer(size: size, format: format).pngData { output in
+            picture.draw(in: CGRect(origin: .zero, size: size))
+            let context = output.cgContext
+            context.scaleBy(x: size.width / viewport.width, y: size.height / viewport.height)
+            context.setStrokeColor(UIColor(red: 242/255, green: 101/255, blue: 76/255, alpha: 1).cgColor)
+            context.setFillColor(UIColor(red: 242/255, green: 101/255, blue: 76/255, alpha: 1).cgColor)
+            context.setLineCap(.round); context.setLineJoin(.round)
+            for stroke in draft.contents.strokes {
+                guard let first = stroke.points.first else { continue }
+                let width = max(2, (first.pressure.flatMap { $0 == 0 ? nil : $0 } ?? 0.5) * 6)
+                context.setLineWidth(width)
+                if stroke.points.count == 1 {
+                    context.fillEllipse(in: CGRect(x: first.x - width/2, y: first.y - width/2, width: width, height: width))
+                } else {
+                    context.beginPath(); context.move(to: CGPoint(x: first.x, y: first.y))
+                    for point in stroke.points.dropFirst() { context.addLine(to: CGPoint(x: point.x, y: point.y)) }
+                    context.strokePath()
+                }
+            }
+            }
+        }
+        let strokes = try SurfAceLocklessJSON.fleetEncode(draft.contents.strokes).fleetDecode([OutboundAnnotationStroke].self)
+        return CompletedAnnotationFrame(notesContext: draft.capture.notesContext, formatVersion: 1,
+            coordinateSpace: "viewport-points", conversationRef: draft.capture.conversationRef,
+            markedPreview: marked.base64EncodedString(), entryId: draft.capture.entryId,
+            presentationRevision: draft.capture.presentationRevision, frameId: draft.capture.frameId,
+            contextKey: draft.capture.url ?? draft.capture.entryId, url: draft.capture.url,
+            openedAt: draft.capture.openedAt, updatedAt: draft.capture.updatedAt, viewport: viewport,
+            strokes: strokes, image: draft.capture.image)
+    }
+
+    func savedNoteStatus(_ note: SurfAceLocalNote, viewId: String?) -> String {
+        _ = notesUIRevision
+        let matching = committedOutboundState?.outbound?.localNotes?.last {
+            $0.revisionId == note.revisionId && $0.viewId == viewId && $0.requestId != nil
+        }
+        if let matching { return matching.status }
+        var display = note
+        display.requestId = nil; display.sendReceipt = nil
+        if let request = note.history?["requests"]?.fleetArray?.compactMap(\.fleetObject).last(where: {
+            $0["revisionId"]?.fleetString == note.revisionId && $0["viewId"]?.fleetString == viewId
+        }) {
+            switch request["status"]?.fleetString {
+            case "answered": return "Answered"
+            case "accepted": return "Accepted by agent"
+            default: return request["unassigned"] == .bool(true) ? "Sent · Unassigned" : "Sent · Waiting for agent"
+            }
+        }
+        return display.status
+    }
+
+    func sendSavedNote(_ note: SurfAceLocalNote, viewId: String?) async throws {
+        let adapter = try ensureLocklessAdapter()
+        try await adapter.outboundEdit { state in
+            var records = state.outbound?.localNotes ?? []
+            guard records.contains(where: { $0.revisionId == note.revisionId }) else { throw CancellationError() }
+            let priorRequestId = note.history?["requests"]?.fleetArray?.compactMap(\.fleetObject).last(where: {
+                $0["revisionId"]?.fleetString == note.revisionId && $0["viewId"]?.fleetString == viewId
+            })?["requestId"]?.fleetString
+            if let index = records.firstIndex(where: { $0.revisionId == note.revisionId && $0.viewId == viewId }) {
+                records[index].requestId = records[index].requestId ?? priorRequestId ?? UUID().uuidString.lowercased()
+            } else {
+                var request = note
+                request.localId = UUID().uuidString.lowercased()
+                request.requestViewId = viewId
+                request.requestId = priorRequestId ?? UUID().uuidString.lowercased()
+                request.sendReceipt = nil
+                request.journalLinked = true
+                records.append(request)
+            }
+            state.outbound?.localNotes = records
+        }
+        notesUIRevision += 1; retryNotesSync()
+    }
+
     func setNotesSession(fleetId: String?, exchange: ((String, SurfAceLocalNote) async throws -> SurfAceFleetFields)? = nil) {
         notesDeliveryTask?.cancel()
         notesDeliveryTask = nil
         if let fleetId, let exchange { notesSession = (UUID(), fleetId, exchange) }
-        else { notesSession = nil }
+        else { notesSession = nil; readNotesLibrary = nil }
         retryNotesSync()
     }
 

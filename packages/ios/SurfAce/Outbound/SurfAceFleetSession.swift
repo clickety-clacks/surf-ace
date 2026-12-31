@@ -146,11 +146,16 @@ final class SurfAceFleetSession {
         switch operation {
         case "notes.save":
             var uploads: [SurfAceLocklessJSON] = []
-            for bytes in note.assets.values {
+            let views = note.revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+            var descriptors = views.flatMap { [$0["cleanImage"], $0["markedPreview"]].compactMap { $0?.fleetObject } }
+            if let clean = note.revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject { descriptors.append(clean) }
+            for (hash, bytes) in note.assets {
+                guard let descriptor = descriptors.first(where: { $0["sha256"]?.fleetString == hash }) else { continue }
                 let file = runtime.outboundAnnotationTransferFile()
                 files.append(file)
                 try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
-                let blob = try await socket.offerFile(file, mediaType: "image/png")
+                let mediaType = descriptor["mediaType"]?.fleetString ?? "image/png"
+                let blob = try await socket.offerFile(file, mediaType: mediaType)
                 uploads.append(try .fleetEncode(blob))
             }
             fields = ["revision": .object(note.revision), "uploads": .array(uploads)]
@@ -395,6 +400,10 @@ final class SurfAceFleetSession {
                         guard let self, self.connection === socket else { throw CancellationError() }
                         return try await self.exchangeNote(operation, note: note, on: socket)
                     }
+                    runtime.readNotesLibrary = { [weak self] in
+                        guard let self, self.connection === socket else { throw CancellationError() }
+                        return try await self.readNotesLibrary(on: socket)
+                    }
                     notesWatcher = Task { [weak self] in await self?.watchNotes(on: socket) }
                 }
                 if runtime.outboundInventoryRevision == confirmed { return }
@@ -633,6 +642,49 @@ extension SurfAceFleetSession {
         if candidates > 0 { throw SurfAceFleetError("notes_recovery_mismatch", "Historical candidates differ from original bytes or context; original retained") }
         if migration == nil { throw SurfAceFleetError("notes_recovery_unavailable", "Original saved drawing is not yet recoverable from the fleet; retry sync after service recovery") }
         return ["missing": .bool(true)]
+    }
+
+    private func readNotesLibrary(on socket: SurfAceFleetConnection) async throws -> [SurfAceLocalNote] {
+        guard let runtime, let binding else { throw CancellationError() }
+        let listing = try await socket.exchange("notes.list", fields: [:])
+        try listing.require("notes.listed")
+        var records: [SurfAceLocalNote] = []
+        for summary in listing.fields["notes"]?.fleetArray ?? [] {
+            guard socket === connection else { throw CancellationError() }
+            guard let id = summary.fleetObject?["noteId"]?.fleetString else { continue }
+            let result = try await socket.exchange("notes.get", fields: ["noteId": .string(id)])
+            try result.require("notes.got")
+            for value in result.fields["revisions"]?.fleetArray ?? [] {
+                guard let revision = value.fleetObject, let revisionId = revision["revisionId"]?.fleetString else { continue }
+                var assets: [String: Data] = [:]
+                let views = revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+                var descriptors = views.flatMap { [$0["cleanImage"], $0["markedPreview"]].compactMap { $0?.fleetObject } }
+                if let clean = revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject { descriptors.append(clean) }
+                for asset in descriptors {
+                    guard let hash = asset["sha256"]?.fleetString, assets[hash] == nil else { continue }
+                    let answer = try await socket.exchange("notes.asset.get", fields: ["asset": .object(asset)])
+                    try answer.require("notes.asset")
+                    guard let value = answer.fields["asset"] else { throw SurfAceFleetError("invalid_transfer", "Saved image descriptor missing") }
+                    let blob = try value.fleetDecode(SurfAceFleetBlob.self)
+                    guard blob.sha256 == hash, blob.byteLength == asset["byteLength"]?.fleetString else {
+                        throw SurfAceFleetError("invalid_transfer", "Saved image identity mismatch; original retained")
+                    }
+                    let directory = runtime.outboundAnnotationTransferFile()
+                    defer { try? FileManager.default.removeItem(at: directory) }
+                    let file = try await socket.receiveFile(blob, into: directory)
+                    assets[hash] = try Data(contentsOf: file)
+                }
+                let history = result.fields
+                let request = history["requests"]?.fleetArray?.compactMap(\.fleetObject).last {
+                    $0["revisionId"]?.fleetString == revisionId
+                }
+                records.append(.init(localId: UUID().uuidString.lowercased(), remoteVerified: true, journalLinked: true,
+                    sourceKey: "library/" + revisionId, fleetId: binding.fleetId, revision: revision, assets: assets,
+                    requestViewId: request?["viewId"]?.fleetString, requestId: request?["requestId"]?.fleetString, history: history))
+            }
+        }
+        guard socket === connection else { throw CancellationError() }
+        return records
     }
 
     private func linkNote(_ note: SurfAceLocalNote, on socket: SurfAceFleetConnection) async throws -> SurfAceFleetFields {

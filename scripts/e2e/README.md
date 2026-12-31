@@ -177,6 +177,61 @@ seeded case is not selected by the basic three-journey Apple adapter and remains
 uncompiled/unexecuted until release qualification explicitly selects it using
 the existing UI-test procedure in `packages/ios/README.md`.
 
+Step 3 of the Notes redesign extends two existing Apple Resize UI journeys
+through the pane's Notes marker and composer sheet. After its Step 1/2 offline
+Send and relaunch assertions, `testOutboundRotationBackgroundAndOfflineDone`
+checks that recent notes still list the earlier saved drawing, then exercises a
+Blank sheet with ink and Cancel, and a new note on the view with ink, stroke
+erase, Erase ink, Undo and typed text. Ink is checked by counting composer-ink
+pixels in the canvas. Park and Cancel add no saved revision; the parked draft
+resumes after relaunch with its text and ink. Before parking, the journey closes
+the sheet, reopens the draft at once, adds text and a second stroke, then closes
+and reopens again: the newest text and ink must be shown, survive Park and
+relaunch, and no second draft may appear. Quiet Done saves on device with no
+Send-pending, accepted or answered state. The pane marker then reads Saved
+notes and reopens that saved view with its replies section. Edit saved view opens the saved text and ink as a separate child
+revision with the same capture URL context; its Send stays Send pending (or
+visibly retryable) through Retry sync and relaunch, while the original revision
+keeps its text and stays unsent. The Step 2 saved view's pending Send is
+rechecked after that relaunch. `testOutboundBrowserLinkBackToEarlierURL` parks a
+note on the first card, follows the in-page link, and requires the resumed draft
+to report the new pane view while keeping its text and ink. Park and open
+current view starts a separate empty draft. Quiet Done then saves the original
+capture, before the existing Browser Back assertions run.
+
+The seeded `testOutboundTwoViewSavedRevisionEditAndSend` covers a saved revision
+with two views. With the isolated service running, qualification seeds one open
+note through the public Notes protocol (`notes.save` with uploads, as
+`packages/allocator/exercise-notes.mjs` does): two views with distinct context
+URLs and images. It then sends and answers the first view as request A
+(`notes.send`, `notes.accept`, `notes.reply`), sends the second view as the newest
+unanswered request B, and passes `text`, `firstURL`, `secondURL` and
+`reply` as JSON in `SURF_ACE_PROOF_TWO_VIEW_NOTE`. The journey browses both views
+(own image, context, the reply only on the answered view, and B's sent status on
+the second). Send on the answered first view must keep Answered with its reply
+through Retry sync and relaunch, which shows A was reused rather than a new
+request opened; B stays unanswered on the second view. It then edits the second
+view, and checks that the child's Done keeps both views with the untouched
+first view's context and image, no copied reply and no request. Send on the edited
+view stays pending through Retry sync and relaunch while the other view stays
+unrequested. The parent keeps its answered first view and reply, and its second view's
+request B. Like the prior-delivered case, it is not selected by the basic Apple
+adapter and needs explicit release-qualification selection.
+
+These are authored assertions reconciled with PR 352 source
+`73887132c79154462a5db46c99965e7823cbd9c3` (per-draft write queue, selected-view
+request reuse); they are not compiled or executed evidence. Limits: the Resize UI target builds for iPhone and iPad only, so
+Vision Pro blank-sheet and composer behavior is not covered by this journey.
+Offline coverage cannot observe fleet receipt, agent acceptance or replies.
+Request identity is not visible in the UI, so the journey checks a stable saved
+revision and pending status rather than the request ID. The UI cannot count requests, so
+"no third request" rests on the retained Answered status; an exact count needs a
+`notes list` readback or a component proof. Asset identity is not
+visible in the UI; preserved originals are checked through their displayed image
+and context. The browser fixture has
+no responder. Replies are covered only for the seeded two-view note; an answer
+arriving on a display-sent child still needs a fleet journey with a responder.
+
 The existing receipt/order recovery phase also injects the agreed
 `notes_link_pending` response before forwarding the first explicitly linked
 frame. It requires the display to retry the same frame, epoch, event, sequence

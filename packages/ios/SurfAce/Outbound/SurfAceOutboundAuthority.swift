@@ -109,6 +109,8 @@ struct SurfAceOutboundWindow: Codable, Equatable, Sendable {
 }
 
 struct SurfAceOutboundState: Codable, Equatable, Sendable {
+    // Private drafts are never included in Notes delivery or journal staging.
+    var composerDrafts: [String: SurfAceComposerDraft]?
     var localNotes: [SurfAceLocalNote]?
     var noteMigrationArchive: [String: SurfAceLocklessJSON]?
     var noteMigrationOrder: [String]?
@@ -161,6 +163,9 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         for ref in drawingDrafts?.keys.sorted() ?? [] where drawingDrafts?[ref]?.fleetId == nil {
             drawingDrafts?[ref]?.fleetId = fleetId
         }
+        for id in composerDrafts?.keys.sorted() ?? [] where composerDrafts?[id]?.capture.fleetId == nil {
+            composerDrafts?[id]?.capture.fleetId = fleetId
+        }
         inventoryRevision += 1
     }
 
@@ -173,6 +178,9 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
         current?.location = location
         for draft in (drawingDrafts ?? [:]).values where draft.fleetId == binding.fleetId {
             retainDrawingSource(draft)
+        }
+        for draft in (composerDrafts ?? [:]).values where draft.capture.fleetId == binding.fleetId {
+            retainDrawingSource(draft.capture)
         }
         try repairUnsubmittedRefs(through: highestRef)
     }
@@ -235,6 +243,12 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
             draft.windowRef = localMoves[draft.windowRef] ?? draft.windowRef
             draft.paneRef = localMoves[draft.paneRef] ?? draft.paneRef
             drawingDrafts?[draft.paneRef] = draft
+        }
+        for id in composerDrafts?.keys.sorted() ?? [] {
+            guard var draft = composerDrafts?[id] else { continue }
+            draft.capture.windowRef = localMoves[draft.capture.windowRef] ?? draft.capture.windowRef
+            draft.capture.paneRef = localMoves[draft.capture.paneRef] ?? draft.capture.paneRef
+            composerDrafts?[id] = draft
         }
         guard var member = current else { return }
         member.releases = member.releases.map { release in
@@ -319,10 +333,15 @@ struct SurfAceOutboundState: Codable, Equatable, Sendable {
     }
 
     private mutating func moveDraft(from previous: String, to next: String, in window: String) {
-        guard var draft = drawingDrafts?.removeValue(forKey: previous) else { return }
-        draft.windowRef = window
-        draft.paneRef = next
-        drawingDrafts?[next] = draft
+        if var draft = drawingDrafts?.removeValue(forKey: previous) {
+            draft.windowRef = window
+            draft.paneRef = next
+            drawingDrafts?[next] = draft
+        }
+        for id in composerDrafts?.keys.sorted() ?? [] where composerDrafts?[id]?.capture.paneRef == previous {
+            composerDrafts?[id]?.capture.windowRef = window
+            composerDrafts?[id]?.capture.paneRef = next
+        }
     }
 
     mutating func reconcileWindows(_ live: [String: SurfAceLocklessSurfaceMaterial]) throws {
@@ -664,6 +683,29 @@ struct SurfAceOutboundJournalOrigin: Codable, Equatable, Sendable {
     }
 }
 
+struct SurfAceComposerContents: Codable, Equatable, Sendable {
+    var text = ""
+    var strokes: [SurfAceAnnotationFrameStroke] = []
+}
+
+struct SurfAceComposerDraft: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    var editGeneration: Int64?
+    var noteId: String
+    var revisionId: String
+    var parentRevisionId: String?
+    var viewId: String
+    var capture: SurfAceOutboundDrawingDraft
+    var origin: SurfAceFleetFields
+    var baseRevision: SurfAceFleetFields?
+    var baseAssets: [String: Data]?
+    var contents = SurfAceComposerContents()
+    var undo: [SurfAceComposerContents] = []
+    var blank = false
+
+    var title: String { contents.text.isEmpty ? (blank ? "Blank sheet" : "Captured view") : String(contents.text.prefix(80)) }
+}
+
 // Kept in installation custody, independently of pane history and journal staging.
 struct SurfAceLocalNote: Codable, Equatable, Sendable {
     var localId: String?
@@ -679,6 +721,7 @@ struct SurfAceLocalNote: Codable, Equatable, Sendable {
     var fleetId: String?
     var revision: SurfAceFleetFields
     var assets: [String: Data]
+    var requestViewId: String?
     var requestId: String?
     var saveReceipt: SurfAceFleetFields?
     var sendReceipt: SurfAceFleetFields?
@@ -687,7 +730,7 @@ struct SurfAceLocalNote: Codable, Equatable, Sendable {
 
     var noteId: String { revision["noteId"]?.fleetString ?? "" }
     var revisionId: String { revision["revisionId"]?.fleetString ?? "" }
-    var viewId: String? { revision["views"]?.fleetArray?.first?.fleetObject?["viewId"]?.fleetString }
+    var viewId: String? { requestViewId ?? revision["views"]?.fleetArray?.first?.fleetObject?["viewId"]?.fleetString }
     var status: String {
         if let failure { return "Saved on device · \(failure) · Retry" }
         let requests = history?["requests"]?.fleetArray?.compactMap(\.fleetObject) ?? []

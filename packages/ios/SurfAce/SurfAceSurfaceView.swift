@@ -477,6 +477,275 @@ func surfAceSplitChildBounds(parent: CGRect, direction: SurfAceLayoutDirection,
                   width: parent.width, height: parent.height * fraction)
 }
 
+private struct SurfAceNotesPanel: View {
+    @Bindable var runtime: SurfAceRuntime
+    let surfaceId: String
+    let paneId: Int
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var draftId: String?
+    @State private var savedRevisionId: String?
+    @State private var savedViewId: String?
+    @State private var failure: String?
+    @State private var busy = false
+    @State private var erasing = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let id = draftId, let draft = runtime.composerDraft(id) {
+                    editor(draft)
+                } else if let id = savedRevisionId, let note = runtime.recentNotes.first(where: { $0.revisionId == id }) {
+                    saved(note)
+                } else { library }
+            }
+            .navigationTitle(draftId != nil ? "Note" : "Recent notes")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let message = failure ?? draftId.flatMap({ runtime.composerFailures[$0] }) ?? runtime.composerFailures["library"] {
+                    VStack {
+                        Text(message).font(.caption).accessibilityIdentifier("notes-error")
+                        Button("Retry sync") { run { await runtime.refreshNotesLibrary() } }
+                    }.padding().frame(maxWidth: .infinity).background(.regularMaterial)
+                }
+            }
+        }
+        .task {
+            if let note = runtime.savedNoteOnPane(surfaceId: surfaceId, paneId: paneId) {
+                savedRevisionId = note.revisionId; savedViewId = note.viewId
+            }
+            await runtime.refreshNotesLibrary()
+            if savedRevisionId == nil, let note = runtime.savedNoteOnPane(surfaceId: surfaceId, paneId: paneId) {
+                savedRevisionId = note.revisionId; savedViewId = note.viewId
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, let id = draftId { run { try await runtime.parkComposer(id) } }
+        }
+        .onDisappear {
+            if let id = draftId { Task { try? await runtime.parkComposer(id) } }
+        }
+    }
+
+    private var library: some View {
+        List {
+            Section {
+                Button("New note on this view") { newNote(blank: false) }.accessibilityIdentifier("notes-new")
+                Button("Blank sheet") { newNote(blank: true) }.accessibilityIdentifier("notes-blank")
+                Button("Refresh notes") { run { await runtime.refreshNotesLibrary() } }
+            }
+            Section("Private drafts on this device") {
+                ForEach(runtime.parkedNotes) { draft in
+                    Button {
+                        draftId = draft.id; savedRevisionId = nil
+                    } label: {
+                        VStack(alignment: .leading) { Text(draft.title); Text("Resume private draft").font(.caption) }
+                    }.accessibilityIdentifier("notes-resume-" + draft.id)
+                }
+            }
+            Section("Saved views and replies") {
+                ForEach(runtime.recentNotes, id: \.revisionId) { note in
+                    Button { savedRevisionId = note.revisionId; savedViewId = note.viewId } label: {
+                        VStack(alignment: .leading) {
+                            Text(note.revision["text"]?.fleetString?.isEmpty == false ? String((note.revision["text"]?.fleetString ?? "").prefix(80)) : "Saved view")
+                            Text(note.status).font(.caption)
+                        }
+                    }.accessibilityIdentifier("notes-saved-" + note.revisionId)
+                }
+            }
+        }
+        .disabled(busy)
+    }
+
+    private func editor(_ draft: SurfAceComposerDraft) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Private draft · changes stay on this device until Done or Send").font(.caption)
+                if runtime.composerHasNewPaneView(draft, surfaceId: surfaceId, paneId: paneId) {
+                    Text("The pane has a new view. This note still holds its original capture.")
+                    Button("Park and open current view") {
+                        run {
+                            try await runtime.parkComposer(draft.id)
+                            draftId = try await runtime.beginNoteComposer(surfaceId: surfaceId, paneId: paneId, blank: false)
+                        }
+                    }
+                }
+                TextEditor(text: Binding(get: { runtime.composerDraft(draft.id)?.contents.text ?? "" },
+                    set: { runtime.changeComposer(draft.id, text: $0) }))
+                    .frame(minHeight: 100).border(.secondary.opacity(0.3))
+                    .accessibilityLabel("Note text").accessibilityIdentifier("notes-text")
+                HStack {
+                    Button("Undo") { runtime.changeComposer(draft.id, undo: true) }.disabled(draft.undo.isEmpty)
+                    Button(erasing ? "Draw" : "Erase stroke") { erasing.toggle() }
+                    Button("Erase ink") { runtime.changeComposer(draft.id, erase: true) }
+                }
+                SurfAceComposerCanvas(draft: draft, erasing: erasing) { strokes, checkpoint in
+                    runtime.changeComposer(draft.id, strokes: strokes, checkpoint: checkpoint)
+                }
+                .accessibilityIdentifier("notes-canvas")
+                HStack {
+                    Button("Cancel") { run { try await runtime.cancelComposer(draft.id); draftId = nil } }
+                    Button("Park") { run { try await runtime.parkComposer(draft.id); draftId = nil } }
+                    Spacer()
+                    Button("Done") { save(draft, send: false) }.accessibilityIdentifier("notes-done")
+                    Button("Send") { save(draft, send: true) }.accessibilityIdentifier("notes-send")
+                }
+            }.padding()
+        }.disabled(busy)
+    }
+
+    private func saved(_ note: SurfAceLocalNote) -> some View {
+        let views = note.revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+        let selected = views.first(where: { $0["viewId"]?.fleetString == savedViewId }) ?? views.first
+        let selectedId = selected?["viewId"]?.fleetString
+        let requests = note.history?["requests"]?.fleetArray?.compactMap(\.fleetObject).filter {
+            $0["revisionId"]?.fleetString == note.revisionId && $0["viewId"]?.fleetString == selectedId
+        } ?? []
+        let ids = Set(requests.compactMap { $0["requestId"]?.fleetString })
+        let replies = note.history?["replies"]?.fleetArray?.compactMap(\.fleetObject).filter {
+            guard let requestId = $0["requestId"]?.fleetString else { return false }
+            return ids.contains(requestId)
+        }.compactMap { $0["text"]?.fleetString } ?? []
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Button("Recent notes") { savedRevisionId = nil }
+                Text(runtime.savedNoteStatus(note, viewId: selectedId)).accessibilityIdentifier("notes-status")
+                if views.count > 1 {
+                    Picker("Saved view", selection: Binding(get: { selectedId ?? "" }, set: { savedViewId = $0 })) {
+                        ForEach(Array(views.enumerated()), id: \.offset) { index, view in
+                            Text("View \(index + 1)").tag(view["viewId"]?.fleetString ?? "")
+                        }
+                    }.accessibilityIdentifier("notes-view-picker")
+                }
+                if let text = note.revision["text"]?.fleetString, !text.isEmpty { Text(text).textSelection(.enabled) }
+                if let image = savedImage(note, view: selected) {
+                    Image(uiImage: image).resizable().scaledToFit().accessibilityLabel("Original saved view")
+                } else {
+                    Text("Saved image unavailable on this device. The original is retained; reconnect and Retry sync.")
+                }
+                if let view = selected,
+                   let context = view["context"]?.fleetObject,
+                   let url = context["url"]?.fleetString { Text(url).font(.caption).textSelection(.enabled) }
+                HStack {
+                    Button("Edit saved view") {
+                        run { draftId = try await runtime.editSavedNote(note, viewId: selectedId); savedRevisionId = nil }
+                    }
+                    Button("Send") { run { try await runtime.sendSavedNote(note, viewId: selectedId) } }
+                    Button("Retry sync") { run { await runtime.refreshNotesLibrary() } }
+                }
+                Text("Replies to this saved view").font(.headline)
+                ForEach(Array(replies.enumerated()), id: \.offset) { _, text in Text(text).textSelection(.enabled) }
+            }.padding()
+        }.disabled(busy)
+    }
+
+    private func savedImage(_ note: SurfAceLocalNote, view: SurfAceFleetFields?) -> UIImage? {
+        let descriptor = view?["markedPreview"]?.fleetObject ?? view?["cleanImage"]?.fleetObject ??
+            note.revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject
+        guard let hash = descriptor?["sha256"]?.fleetString, let bytes = note.assets[hash] else { return nil }
+        return UIImage(data: bytes)
+    }
+
+    private func newNote(blank: Bool) {
+        run {
+            draftId = try await runtime.beginNoteComposer(surfaceId: surfaceId, paneId: paneId, blank: blank)
+            savedRevisionId = nil
+        }
+    }
+
+    private func save(_ draft: SurfAceComposerDraft, send: Bool) {
+        run {
+            savedRevisionId = try await runtime.saveComposer(draft.id, send: send)
+            savedViewId = draft.viewId; draftId = nil
+        }
+    }
+
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+        busy = true; failure = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await action() } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct SurfAceComposerCanvas: View {
+    let draft: SurfAceComposerDraft
+    let erasing: Bool
+    let changed: ([SurfAceAnnotationFrameStroke], Bool) -> Void
+    @State private var strokeId: String?
+    @State private var samples: [SurfAceAnnotationFrameStroke.Point] = []
+    @State private var startedAt: Int64 = 0
+    @State private var erased = false
+
+    private var width: Double { draft.capture.viewport["width"]?.fleetNumber ?? 1 }
+    private var height: Double { draft.capture.viewport["height"]?.fleetNumber ?? 1 }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                if let image = UIImage(data: draft.capture.image) { Image(uiImage: image).resizable() }
+                Canvas { context, size in
+                    var context = context
+                    context.scaleBy(x: size.width / width, y: size.height / height)
+                    for stroke in draft.contents.strokes {
+                        guard let first = stroke.points.first else { continue }
+                        let thickness = max(2, (first.pressure.flatMap { $0 == 0 ? nil : $0 } ?? 0.5) * 6)
+                        var path = Path(); path.move(to: CGPoint(x: first.x, y: first.y))
+                        if stroke.points.count == 1 {
+                            path.addEllipse(in: CGRect(x: first.x - thickness/2, y: first.y - thickness/2, width: thickness, height: thickness))
+                            context.fill(path, with: .color(Color(red: 242/255, green: 101/255, blue: 76/255)))
+                        } else {
+                            for point in stroke.points.dropFirst() { path.addLine(to: CGPoint(x: point.x, y: point.y)) }
+                            context.stroke(path, with: .color(Color(red: 242/255, green: 101/255, blue: 76/255)),
+                                style: StrokeStyle(lineWidth: thickness, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                let point = SurfAceAnnotationFrameStroke.Point(
+                    x: min(width, max(0, gesture.location.x / proxy.size.width * width)),
+                    y: min(height, max(0, gesture.location.y / proxy.size.height * height)), pressure: 0.5)
+                if erasing {
+                    let remaining = draft.contents.strokes.filter { !hits($0, point) }
+                    if remaining != draft.contents.strokes { changed(remaining, !erased); erased = true }
+                } else {
+                    if strokeId == nil { strokeId = UUID().uuidString.lowercased(); startedAt = now }
+                    samples.append(point)
+                    let xs = samples.map(\.x), ys = samples.map(\.y)
+                    let minX = xs.min() ?? point.x, minY = ys.min() ?? point.y
+                    let stroke = SurfAceAnnotationFrameStroke(strokeId: strokeId!, points: samples,
+                        bbox: .init(x: minX, y: minY, width: (xs.max() ?? minX) - minX, height: (ys.max() ?? minY) - minY),
+                        startedAt: startedAt, endedAt: now)
+                    changed(draft.contents.strokes.filter { $0.strokeId != stroke.strokeId } + [stroke], samples.count == 1)
+                }
+            }.onEnded { _ in strokeId = nil; samples = []; erased = false })
+        }
+        .aspectRatio(width / height, contentMode: .fit)
+    }
+
+    private var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    private func hits(_ stroke: SurfAceAnnotationFrameStroke, _ point: SurfAceAnnotationFrameStroke.Point) -> Bool {
+        guard let first = stroke.points.first else { return false }
+        var previous = first
+        for next in stroke.points {
+            let dx = next.x - previous.x, dy = next.y - previous.y
+            let length = dx*dx + dy*dy
+            let t = length == 0 ? 0 : min(1, max(0, ((point.x-previous.x)*dx + (point.y-previous.y)*dy) / length))
+            if hypot(point.x - previous.x - t*dx, point.y - previous.y - t*dy) <= 8 { return true }
+            previous = next
+        }
+        return false
+    }
+}
+
 struct SurfAceRegistrySettingsView: View {
     let runtime: SurfAceRuntime
     @State private var text = ""
@@ -1853,6 +2122,7 @@ private struct SurfAcePaneControls: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var fontSizePopoverVisible = false
     @State private var registrySettingsVisible = false
+    @State private var notesVisible = false
 
     var body: some View {
         SurfAcePaneControlsLayout {
@@ -1960,6 +2230,18 @@ private struct SurfAcePaneControls: View {
                 .accessibilityIdentifier("surf-ace-registry-settings")
                 .sheet(isPresented: $registrySettingsVisible) {
                     SurfAceRegistrySettingsView(runtime: runtime)
+                }
+
+                Button {
+                    notesVisible = true
+                } label: {
+                    Image(systemName: runtime.paneHasNotes(surfaceId: surface.surfaceId, paneId: pane.paneId) ? "note.text" : "square.and.pencil")
+                }
+                .buttonStyle(SurfAceGlassButtonStyle())
+                .accessibilityLabel(runtime.paneHasNotes(surfaceId: surface.surfaceId, paneId: pane.paneId) ? "Saved notes" : "Notes")
+                .accessibilityIdentifier("surf-ace-notes")
+                .sheet(isPresented: $notesVisible) {
+                    SurfAceNotesPanel(runtime: runtime, surfaceId: surface.surfaceId, paneId: pane.paneId)
                 }
 
                 Button {
