@@ -1032,18 +1032,20 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
   assert.match(aggregateCompareJob, /continue-on-error: true/);
   const assemblerStart = workflow.indexOf("  assemble:\n");
   const publishStart = workflow.indexOf("  publish:\n", assemblerStart);
-  const assemblerJob = workflow.slice(assemblerStart, publishStart);
+  const qualifyStart = workflow.indexOf("  qualify:\n", assemblerStart);
+  const assemblerJob = workflow.slice(assemblerStart, qualifyStart);
+  const qualifyJob = workflow.slice(qualifyStart, publishStart);
   const publishJob = workflow.slice(publishStart);
   for (const dependency of ["test-ios", "summarize-ios-tests", "compare-linux", "compare-macos", "compare-all-assets"]) {
     assert.ok(assemblerJob.includes(`- ${dependency}\n`), `final assembly does not wait for ${dependency}`);
   }
   for (const dependency of ["test-ios", "summarize-ios-tests", "smoke-linux", "smoke-macos", "assemble"]) {
-    assert.ok(publishJob.includes(`- ${dependency}\n`), `publish does not wait for ${dependency}`);
+    assert.ok(qualifyJob.includes(`- ${dependency}\n`), `qualification does not wait for ${dependency}`);
   }
   assert.match(workflow, /needs\.smoke-linux\.outputs\.gate_state == 'passed'/);
   assert.match(workflow, /needs\.smoke-macos\.outputs\.gate_state == 'passed'/);
-  assert.match(publishJob, /needs\.assemble\.outputs\.has_linux == 'true'/);
-  assert.match(publishJob, /needs\.assemble\.outputs\.has_macos == 'true'/);
+  assert.match(qualifyJob, /needs\.assemble\.outputs\.has_linux == 'true'/);
+  assert.match(qualifyJob, /needs\.assemble\.outputs\.has_macos == 'true'/);
   assert.match(publishJob, /verifyTightbeamOperatingSkillManifest\(manifest\)/);
   assert.match(publishJob, /OPERATING_SKILL_SHA256/);
   assert.match(publishJob, /Surf Ace operating skill asset:/);
@@ -1068,7 +1070,7 @@ test("stable v0.2.8 documentation stays historical and release gates bind the se
 
 test("publication requires every platform gate and both packaged desktop candidates", async () => {
   const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
-  const publish = workflow.slice(workflow.indexOf("\n  publish:\n"));
+  const publish = workflow.slice(workflow.indexOf("\n  qualify:\n"), workflow.indexOf("\n  publish:\n"));
   const condition = publish.match(/^    if: >-\n\s+\$\{\{([\s\S]+?)\}\}/m)?.[1];
   assert.ok(condition, "publish job contains its gate condition");
   const dependencyList = publish.match(/^    needs:\n((?:      - [^\n]+\n)+)/m)?.[1];
@@ -1084,7 +1086,7 @@ test("publication requires every platform gate and both packaged desktop candida
   // Evaluate the actual boolean expression, translating hyphenated needs keys
   // and modeling the Actions success() status function over direct dependencies.
   const expression = condition.replace(/needs\.([a-z-]+)\./g, 'needs["$1"].');
-  const inputs = { publish_release: true, run_smoke: true, run_linux_smoke_only: false };
+  const inputs = { phase: "prepare", run_smoke: true, run_linux_smoke_only: false };
   const needs = Object.fromEntries(dependencies.map((name) => [name, { result: "success", outputs: {} }]));
   needs["smoke-linux"].outputs.gate_state = "passed";
   needs["smoke-macos"].outputs.gate_state = "passed";
@@ -1095,7 +1097,7 @@ test("publication requires every platform gate and both packaged desktop candida
     needs,
     success: () => Object.values(needs).every(({ result }) => result === "success"),
   });
-  assert.equal(eligible(), true, "a complete passing release can publish");
+  assert.equal(eligible(), true, "a complete passing release can qualify for later publication");
   for (const job of requiredJobs) {
     for (const result of ["failure", "cancelled", "skipped"]) {
       needs[job].result = result;
@@ -1114,9 +1116,9 @@ test("publication requires every platform gate and both packaged desktop candida
     assert.equal(eligible(), false, `${job} has no passing ${output}`);
     needs[job].outputs[output] = passing;
   }
-  inputs.publish_release = false;
-  assert.equal(eligible(), false, "verification runs cannot publish");
-  inputs.publish_release = true;
+  inputs.phase = "publish-prepared";
+  assert.equal(eligible(), false, "publish-prepared cannot build a new qualification");
+  inputs.phase = "prepare";
   inputs.run_linux_smoke_only = true;
   assert.equal(eligible(), false, "Linux-only runs cannot publish");
 });

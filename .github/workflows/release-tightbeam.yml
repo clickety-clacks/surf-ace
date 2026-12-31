@@ -3,6 +3,18 @@ name: Build standalone Surf Ace release
 on:
   workflow_dispatch:
     inputs:
+      phase:
+        description: Prepare and qualify retained bytes, or publish that exact prepared candidate.
+        required: true
+        type: choice
+        options: [prepare, publish-prepared]
+        default: prepare
+      prepared_run_id:
+        description: Publish-prepared only; run that produced the qualified candidate.
+        type: string
+      qualification_artifact_id:
+        description: Publish-prepared only; immutable release-qualification artifact ID from that run.
+        type: string
       product_tag:
         description: Unique immutable product source tag; its version determines public asset names.
         required: true
@@ -26,12 +38,12 @@ on:
         type: boolean
         default: false
       publish_release:
-        description: Publish the complete release after all required platform checks and both smokes pass.
+        description: Retired input; true is refused. Use phase prepare then publish-prepared.
         required: true
         type: boolean
         default: false
       customer_reader_report_url:
-        description: Reserved owner-controlled Check B report URL; rerun only publisher after the off-CI read.
+        description: Publish-prepared only; clean off-CI Check B report for the retained candidate.
         type: string
       upgrade_first_commit:
         description: Full product commit of the retained first redesign candidate
@@ -79,11 +91,21 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PHASE: ${{ inputs.phase }}
+          LEGACY_PUBLISH: ${{ inputs.publish_release }}
+          PREPARED_RUN_INPUT: ${{ inputs.prepared_run_id }}
+          QUALIFICATION_INPUT: ${{ inputs.qualification_artifact_id }}
           PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           PRODUCT_TAG_INPUT: ${{ inputs.product_tag }}
           TOOLING_TAG_INPUT: ${{ inputs.tooling_tag }}
         run: |
           set -euo pipefail
+          test "$LEGACY_PUBLISH" != true || { echo 'publish_release is retired; select prepare or publish-prepared' >&2; exit 1; }
+          case "$PHASE" in
+            prepare) test -z "$PREPARED_RUN_INPUT$QUALIFICATION_INPUT" ;;
+            publish-prepared) [[ "$PREPARED_RUN_INPUT" =~ ^[0-9]+$ ]] && [[ "$QUALIFICATION_INPUT" =~ ^[0-9]+$ ]] ;;
+            *) exit 1 ;;
+          esac
           [[ "${PRODUCT_COMMIT_INPUT}" =~ ^[a-f0-9]{40}$ ]]
           if [[ "${PRODUCT_TAG_INPUT}" =~ ^surf-ace-v([0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?)-(r[1-9][0-9]*)$ ]]; then
             product_version="${BASH_REMATCH[1]}"
@@ -129,6 +151,7 @@ jobs:
           printf 'version_name_mismatch=%s\n' "${version_name_mismatch}" >> "${GITHUB_OUTPUT}"
 
   build-linux:
+    if: ${{ inputs.phase == 'prepare' }}
     needs: guard
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
@@ -254,7 +277,7 @@ jobs:
         run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling" "${GITHUB_WORKSPACE}/build"
 
   build-macos:
-    if: ${{ !inputs.run_linux_smoke_only }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only }}
     needs: guard
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
@@ -595,7 +618,7 @@ jobs:
   test-ios:
     name: iOS XCTest (${{ matrix.lane }})
     needs: guard
-    if: ${{ !inputs.run_linux_smoke_only && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
@@ -726,7 +749,7 @@ jobs:
         run: rm -rf -- "$GITHUB_WORKSPACE/$IOS_JOB_PATH" "$IOS_EVIDENCE_DIR"
 
   summarize-ios-tests:
-    if: ${{ !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
     needs: [guard, test-ios]
     outputs:
       state: ${{ steps.summarize.outputs.state }}
@@ -796,7 +819,7 @@ jobs:
           printf 'provenance=%s\nstate=%s\n' "$provenance" "$state" >> "$GITHUB_OUTPUT"
 
   retain-macos-job-logs:
-    if: ${{ always() && !inputs.run_linux_smoke_only }}
+    if: ${{ inputs.phase == 'prepare' && always() && !inputs.run_linux_smoke_only }}
     needs: [build-macos]
     continue-on-error: true
     permissions:
@@ -953,7 +976,7 @@ jobs:
           fi
 
   compare-linux:
-    if: ${{ always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && always() && needs.guard.result == 'success' }}
     needs: [build-linux, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1028,7 +1051,7 @@ jobs:
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
   compare-macos:
-    if: ${{ !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
     needs: [build-linux, build-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1121,7 +1144,7 @@ jobs:
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
   compare-all-assets:
-    if: ${{ always() && !inputs.run_linux_smoke_only }}
+    if: ${{ inputs.phase == 'prepare' && always() && !inputs.run_linux_smoke_only }}
     needs: [build-linux, build-macos, guard]
     continue-on-error: true
     outputs:
@@ -1196,7 +1219,7 @@ jobs:
 
   assemble-linux:
     needs: [compare-linux, guard]
-    if: ${{ needs.guard.result == 'success' && needs.compare-linux.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && needs.guard.result == 'success' && needs.compare-linux.outputs.gate_state == 'passed' }}
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
@@ -1284,7 +1307,7 @@ jobs:
 
   assemble-macos:
     needs: [compare-macos, guard]
-    if: ${{ !inputs.run_linux_smoke_only && needs.guard.result == 'success' && needs.compare-macos.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && needs.guard.result == 'success' && needs.compare-macos.outputs.gate_state == 'passed' }}
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
@@ -1369,7 +1392,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   smoke-linux:
-    if: ${{ (inputs.run_smoke || inputs.run_linux_smoke_only) && needs.assemble-linux.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && (inputs.run_smoke || inputs.run_linux_smoke_only) && needs.assemble-linux.outputs.gate_state == 'passed' }}
     needs: [assemble-linux, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1462,7 +1485,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   smoke-macos:
-    if: ${{ !inputs.run_linux_smoke_only && inputs.run_smoke && needs.assemble-macos.outputs.gate_state == 'passed' && needs.assemble-linux.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && inputs.run_smoke && needs.assemble-macos.outputs.gate_state == 'passed' && needs.assemble-linux.outputs.gate_state == 'passed' }}
     needs: [assemble-linux, assemble-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1577,7 +1600,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   assemble:
-    if: ${{ always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && always() && needs.guard.result == 'success' }}
     needs:
       - guard
       - build-linux
@@ -1830,7 +1853,7 @@ jobs:
 
   upgrade-linux:
     if: >-
-      ${{ inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      ${{ inputs.phase == 'prepare' && inputs.run_smoke && !inputs.run_linux_smoke_only &&
       needs.assemble.outputs.has_linux == 'true' &&
       needs.assemble.outputs.has_macos == 'true' }}
     needs: [assemble, guard]
@@ -1848,7 +1871,7 @@ jobs:
 
   upgrade-macos:
     if: >-
-      ${{ inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      ${{ inputs.phase == 'prepare' && inputs.run_smoke && !inputs.run_linux_smoke_only &&
       needs.assemble.outputs.has_linux == 'true' &&
       needs.assemble.outputs.has_macos == 'true' }}
     needs: [assemble, guard]
@@ -1862,9 +1885,9 @@ jobs:
       second_run: ${{ github.run_id }}
       second_artifact_id: ${{ needs.assemble.outputs.candidate_artifact_id }}
 
-  publish:
+  qualify:
     if: >-
-      ${{ success() && inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      ${{ inputs.phase == 'prepare' && success() && inputs.run_smoke && !inputs.run_linux_smoke_only &&
       needs.smoke-linux.outputs.gate_state == 'passed' &&
       needs.smoke-macos.outputs.gate_state == 'passed' &&
       needs.summarize-ios-tests.outputs.state == 'passed' &&
@@ -1906,6 +1929,32 @@ jobs:
       IOS_TEST_BUILD_B: ${{ needs.summarize-ios-tests.outputs.build_b }}
       ALL_ASSETS_COMPARE_STATE: ${{ needs.compare-all-assets.outputs.state }}
       VERSION_NAME_MISMATCH: ${{ needs.guard.outputs.version_name_mismatch }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Save the qualified candidate identity and existing gate results
+        env:
+          CUSTOMER_BOUNDARY_ARTIFACT_ID: ${{ needs.assemble.outputs.customer_boundary_artifact_id }}
+          UPGRADE_LINUX_ARTIFACT_ID: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+          UPGRADE_MACOS_ARTIFACT_ID: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          keys = "CANDIDATE_ARTIFACT_ID UPGRADE_FIRST_COMMIT UPGRADE_FIRST_RUN UPGRADE_FIRST_ARTIFACT_ID PRODUCT_COMMIT PRODUCT_TAG PRODUCT_VERSION TOOLING_TAG HAS_LINUX HAS_MACOS COMPONENTS LINUX_STATUS MACOS_STATUS SKILL_STATUS IOS_TEST_STATE IOS_TEST_BUILD_A IOS_TEST_BUILD_B ALL_ASSETS_COMPARE_STATE VERSION_NAME_MISMATCH CUSTOMER_BOUNDARY_ARTIFACT_ID UPGRADE_LINUX_ARTIFACT_ID UPGRADE_MACOS_ARTIFACT_ID".split()
+          value = dict(schema=1, prepare_run_id=os.environ['GITHUB_RUN_ID'], prepare_attempt=os.environ['GITHUB_RUN_ATTEMPT'], tooling_commit=os.environ['GITHUB_SHA'], repository=os.environ['GITHUB_REPOSITORY'], environment={key: os.environ[key] for key in keys})
+          with open('qualification.json', 'w') as f:
+              json.dump(value, f, indent=2)
+          PYTHON
+      - name: Retain qualified release handoff without publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-qualification-attempt-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    if: ${{ inputs.phase == 'publish-prepared' && needs.guard.result == 'success' }}
+    needs: guard
     environment: tightbeam-release
     runs-on: ubuntu-24.04
     permissions:
@@ -1925,17 +1974,39 @@ jobs:
         with:
           path: source
           persist-credentials: false
-          ref: ${{ env.PRODUCT_COMMIT }}
+          ref: ${{ inputs.product_commit }}
+      - name: Download exact qualification record
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ inputs.qualification_artifact_id }}
+          merge-multiple: true
+          path: qualification
+      - name: Verify prepared run and export its qualified artifact identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARED_RUN_INPUT: ${{ inputs.prepared_run_id }}
+          QUALIFICATION_INPUT: ${{ inputs.qualification_artifact_id }}
+          EXPECTED_PRODUCT: ${{ inputs.product_commit }}
+        run: |
+          python3 tooling/scripts/release/customer-boundary/verify_prepared_release.py \
+            qualification/qualification.json --run-id "$PREPARED_RUN_INPUT" \
+            --artifact-id "$QUALIFICATION_INPUT" --product-commit "$EXPECTED_PRODUCT"
       - name: Download the smoke-approved release candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
           artifact-ids: ${{ env.CANDIDATE_ARTIFACT_ID }}
           merge-multiple: true
           path: release
       - name: Download customer-boundary evidence from candidate assembly
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.assemble.outputs.customer_boundary_artifact_id }}
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.CUSTOMER_BOUNDARY_ARTIFACT_ID }}
           merge-multiple: true
           path: customer-evidence
       - name: Require clean Check B for the exact candidate without rebuilding
@@ -1945,7 +2016,7 @@ jobs:
           set -euo pipefail
           python3 tooling/scripts/release/customer-boundary/verify_customer_reader_report.py \
             --payload release --evidence customer-evidence --report-url "$REPORT_URL" \
-            --run-id "$GITHUB_RUN_ID" --source-commit "$PRODUCT_COMMIT" --tooling-commit "$GITHUB_SHA" \
+            --run-id "$PREPARED_RUN_ID" --source-commit "$PRODUCT_COMMIT" --tooling-commit "$GITHUB_SHA" \
             --allowlist tooling/scripts/release/customer-boundary/allowlist.json --output customer-reader-verification.json
       - name: Retain clean or blocked Check B publication evidence
         if: always()
@@ -1958,13 +2029,17 @@ jobs:
       - name: Download the paired Linux evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.UPGRADE_LINUX_ARTIFACT_ID }}
           merge-multiple: true
           path: upgrade-linux
       - name: Download the paired macOS evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.UPGRADE_MACOS_ARTIFACT_ID }}
           merge-multiple: true
           path: upgrade-macos
       - name: Pin Node
@@ -2011,11 +2086,11 @@ jobs:
             const receipt = JSON.parse(await fs.readFile(`upgrade-${platform}/receipt.json`, "utf8"));
             const { first, second, result } = receipt;
             assert.equal(receipt.platform, platform);
-            assert.equal(receipt.run, process.env.GITHUB_RUN_ID);
+            assert.equal(receipt.run, process.env.PREPARED_RUN_ID);
             assert.equal(first.run, process.env.UPGRADE_FIRST_RUN);
             assert.equal(first.artifactId, process.env.UPGRADE_FIRST_ARTIFACT_ID);
             assert.equal(first.commit, process.env.UPGRADE_FIRST_COMMIT);
-            assert.equal(second.run, process.env.GITHUB_RUN_ID);
+            assert.equal(second.run, process.env.PREPARED_RUN_ID);
             assert.equal(second.artifactId, process.env.CANDIDATE_ARTIFACT_ID);
             assert.equal(second.commit, manifest.source.commit);
             assert.equal(second.version, manifest.version);
