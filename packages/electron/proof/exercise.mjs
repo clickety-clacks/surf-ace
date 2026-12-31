@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open as openFile, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -1622,6 +1622,69 @@ productExercise: try {
         await until(() => notes.run("ready && strokes.length === 1"), Boolean);
         await notes.press("cancel");
         await until(localState, state => !draftsOf(state).some(draft => draft.id === unflushed.id));
+
+        // External navigation while Done is still persisting, and that Done
+        // later fails. Edits made while autosave fails (staging directory)
+        // exist only in the composer and in Done's payload. The existing
+        // staging FIFO then holds Done's write (wait_for_partner); opening and
+        // closing its reader fails that write with EPIPE. The latest text/ink
+        // must stay on the active draft, and an ordinary Done retry saves them.
+        known = await draftIds();
+        await pressOverlay(secondLabel, "New note on this view");
+        const pendingDone = await newDraft(known);
+        await notes.type("Pending Done note");
+        await until(() => draftById(pendingDone.id), draft => draft?.text === "Pending Done note");
+        const persistedPending = await draftById(pendingDone.id);
+        const pendingText = "Pending Done note with unsaved edits";
+        const recordsBeforePending = await outboxIds();
+        const heldStaging = profileStore + ".new";
+        let pendingStrokes;
+        await mkdir(heldStaging);
+        try {
+          await notes.type(" with unsaved edits");
+          await notes.ink();
+          await until(() => notes.run('document.getElementById("error").textContent'), value => /EISDIR/.test(value ?? ""));
+          pendingStrokes = await until(() => notes.run("strokes.map(stroke => stroke.strokeId)"), ids => ids?.length === 1);
+          assert.deepEqual(await draftById(pendingDone.id), persistedPending, "The newest edits are only in the composer");
+          await rm(heldStaging, { recursive: true });
+          await exec("mkfifo", [heldStaging]);
+          // Observe when the external entry point reaches the composer; the
+          // product's own navigation preparation still runs unchanged.
+          assert(await notes.run(`(() => {
+            if (typeof window.prepareNotesNavigation !== "function") return false;
+            const prepare = window.prepareNotesNavigation;
+            window.prepareNotesNavigation = (...args) => { window.e2eNavigationRequested = true; return prepare(...args); };
+            return true;
+          })()`), "The composer prepares external navigation");
+          await notes.press("done");
+          const taskDir = `/proc/${desktop.pid}/task`;
+          await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
+            readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
+          (waits) => waits.includes("wait_for_partner"));
+          await pressOverlay(secondLabel, "Recent notes");
+          await until(() => notes.run("window.e2eNavigationRequested === true"), Boolean);
+          // Release the held Done writer into a closed pipe: that write fails.
+          await (await openFile(heldStaging, "r")).close();
+          await until(() => notes.run('document.getElementById("error").textContent'), value => /EPIPE/.test(value ?? ""));
+        } finally {
+          await rm(heldStaging, { recursive: true, force: true });
+        }
+        await until(() => notes.run('ready && !document.getElementById("done").disabled'), Boolean);
+        assert.equal(await notes.run("active?.id"), pendingDone.id, "A failed pending Done keeps its draft active");
+        assert.equal(await composerText(notes), pendingText, "A failed pending Done keeps the latest text");
+        assert.deepEqual(await notes.run("strokes.map(stroke => stroke.strokeId)"), pendingStrokes,
+          "A failed pending Done keeps the latest ink");
+        assert.deepEqual(await outboxIds(), recordsBeforePending, "The failed Done saved no note or request");
+        assert(await draftById(pendingDone.id), "The private draft survives the failed Done");
+        await notes.press("done");
+        const retried = (await until(localState, state => !draftsOf(state).some(draft => draft.id === pendingDone.id) &&
+          state.notes.records.some(note => note.revision.text === pendingText))).notes.records
+          .find(note => note.revision.text === pendingText);
+        assert.equal(retried.requestId, undefined, "The retried Done stays quiet");
+        assert.deepEqual(retried.revision.views[0].strokes.map(stroke => stroke.strokeId), pendingStrokes);
+        await pressOverlay(secondLabel, "Recent notes");
+        await until(() => notes.run(`document.getElementById("tools").hidden &&
+          state.notes.some(note => note.id === ${JSON.stringify(retried.revision.revisionId)})`), Boolean);
 
         responder = new WS(address);
         await once(responder, "open");

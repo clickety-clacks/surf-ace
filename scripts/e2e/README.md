@@ -212,7 +212,11 @@ profile's staging path a directory so private autosaves fail deterministically
 (not a stall), then opens Recent notes from the pane: the original draft stays
 active with its newest text and ink, and no replacement draft, preview, note or
 request is committed. After the fixture is removed the same transition flushes
-those edits and they resume intact. Because the pane's draw control now opens the composer, the Step 1/2
+those edits and they resume intact. A second case makes edits while autosave
+fails, then holds Done's write on the existing staging FIFO and presses Recent
+notes once the composer has received that request. Closing the FIFO's reader
+fails the held write. The draft must stay active with its latest text and ink,
+nothing is saved, and an ordinary Done retry saves them quietly. Because the pane's draw control now opens the composer, the Step 1/2
 sections enter the transitional pane drawing path through the pane's own
 drawing toggle, and Send after Done uses the saved note's Send in the composer.
 These are authored assertions; syntax checks do not establish a journey pass.
