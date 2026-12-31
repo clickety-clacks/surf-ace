@@ -661,7 +661,7 @@ productExercise: try {
         picture: picture ? [picture.naturalWidth, picture.naturalHeight] : null,
         drafts: [...document.querySelectorAll("#drafts button")].map(button => button.textContent),
         recent: [...document.querySelectorAll("#recent button")].map(button => button.textContent),
-        clicks: window.e2eListClicks ?? null })`;
+        gestures: window.e2eGestures ?? null })`;
       async function composer() {
         const { socket } = await debugTarget(({ url }) => url.endsWith("/notes.html"));
         const run = async (expression) => (await command(socket, "Runtime.evaluate",
@@ -683,10 +683,16 @@ productExercise: try {
         // update, so a press is checked rather than assumed: one press, then a
         // click must arrive on the intended list position for the intended
         // entry (identified through the composer's own state at click time).
-        // A missing or misplaced click fails at once with both recorded.
+        // The composer records every press, release and click it receives,
+        // with its actual recipient (list entry or any other element), so a
+        // missing, misplaced or retargeted gesture fails at once with what was
+        // delivered. The 2s click window is kept by the composer's own clock,
+        // separately from the bounded DevTools reads that retrieve its record,
+        // so a slow reply cannot shorten the window or hide what it observed.
         // Every DevTools call in a list press is bounded (15s overall to find
-        // the entry, 2s for the click to arrive); an unanswered call fails the
-        // press with what was observed instead of waiting for the job deadline.
+        // the entry, 5s per dispatch, the window plus 5s to retrieve it, 5s
+        // for a fallback readback); an unanswered call fails the press with
+        // what was observed instead of waiting for the job deadline.
         const listClick = async (list, entries, id, what) => {
           const deadline = Date.now() + 15_000;
           const left = () => Math.max(1, deadline - Date.now());
@@ -701,7 +707,7 @@ productExercise: try {
           // The composer target can be discovered before its script has
           // defined state or built its lists, so an absent state or entry is
           // polled (bounded); any other exception still fails the press. The
-          // click listener is installed in the same evaluation that measures
+          // gesture recorder is installed in the same evaluation that measures
           // the entry, so it lives in the document that receives the press.
           let target;
           while (!target) {
@@ -710,21 +716,30 @@ productExercise: try {
               const index = ${entries}.findIndex(entry => entry.id === ${JSON.stringify(id)});
               const node = document.querySelectorAll("#${list} button")[index];
               if (index < 0 || !node || node.disabled || !node.offsetParent) return null;
-              if (!window.e2eListClicks) {
-                window.e2eListClicks = [];
-                addEventListener("click", event => {
-                  const button = event.target.closest?.("#drafts button, #recent button");
-                  if (!button) return;
+              if (!window.e2eGestures) {
+                window.e2eGestures = [];
+                window.e2eRecipient = (element) => {
+                  if (!element?.tagName) return { element: String(element) };
+                  const button = element.closest?.("#drafts button, #recent button");
+                  const described = { element: element.tagName.toLowerCase() + (element.id ? "#" + element.id : "")
+                    + (typeof element.className === "string" && element.className ? "." + element.className.split(/\\s+/).join(".") : ""),
+                    connected: element.isConnected };
+                  if (!button) return described;
                   const list = button.parentElement.id;
                   const index = [...button.parentElement.children].indexOf(button);
-                  window.e2eListClicks.push({ list, index, text: button.textContent,
-                    id: (list === "drafts" ? state.drafts : state.notes)[index]?.id ?? null });
+                  return { ...described, list, index, text: button.textContent,
+                    id: (list === "drafts" ? state.drafts : state.notes)[index]?.id ?? null };
+                };
+                for (const type of ["mousedown", "mouseup", "click"]) addEventListener(type, event => {
+                  window.e2eGestures.push({ type, t: performance.now(), x: event.clientX, y: event.clientY,
+                    ...window.e2eRecipient(event.target) });
                 }, { capture: true });
               }
               node.scrollIntoView({ block: "center" });
               const rect = node.getBoundingClientRect();
-              return { list: "${list}", index, id: ${JSON.stringify(id)}, text: node.textContent,
-                x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, seen: window.e2eListClicks.length };
+              const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+              return { list: "${list}", index, id: ${JSON.stringify(id)}, text: node.textContent, x, y,
+                hit: window.e2eRecipient(document.elementFromPoint(x, y)), seen: window.e2eGestures.length };
             })()`, left(), "find the entry");
             if (!target && Date.now() >= deadline) fail("found no enabled entry within 15000ms", { list, id });
             if (!target) await pause(40);
@@ -734,21 +749,35 @@ productExercise: try {
               { type, x: target.x, y: target.y, button: "left", buttons, clickCount: 1 }, 5_000);
             if (reply.cdp !== "ok") fail(`could not dispatch ${type}`, { intended: target, reply });
           }
-          // A missing click is reported only from a successful read; an
-          // unreadable composer is reported as such, with its last reply.
-          const arrival = Date.now() + 2_000;
-          let clicks = [], readOk = false, lastReply;
-          while (Date.now() < arrival) {
-            lastReply = await probe(`window.e2eListClicks.slice(${target.seen})`, Math.max(1, arrival - Date.now()));
-            if (lastReply.cdp === "ok") { readOk = true; clicks = lastReply.value; }
-            if (clicks.length) break;
-            await pause(40);
-          }
+          // The composer watches for 2000ms by its own clock from its first
+          // observation after the release, and keeps that start, so a
+          // fallback readback still judges clicks against the same window.
+          const windowMs = 2_000;
+          const record = `({ start: window.e2eObserveStart ?? null, now: performance.now(),
+            gestures: window.e2eGestures.slice(${target.seen}) })`;
+          const observed = await within("Runtime.evaluate", { returnByValue: true, awaitPromise: true,
+            expression: `new Promise(resolve => {
+              window.e2eObserveStart = performance.now();
+              const check = () => {
+                const clicked = window.e2eGestures.slice(${target.seen}).some(gesture => gesture.type === "click");
+                if (clicked || performance.now() - window.e2eObserveStart >= ${windowMs}) resolve(${record});
+                else setTimeout(check, 20);
+              };
+              check();
+            })` }, windowMs + 5_000);
+          const readback = observed.cdp === "ok" ? null : await probe(record, 5_000);
+          const evidence = observed.cdp === "ok" ? observed.value : readback.cdp === "ok" ? readback.value : null;
+          const replies = { observed: observed.cdp === "ok" ? "ok" : observed, readback };
+          if (!evidence) fail("could not read the composer's gestures", { intended: target, replies });
+          const gestures = evidence.gestures;
+          const clicks = evidence.start === null ? []
+            : gestures.filter(gesture => gesture.type === "click" && gesture.t - evidence.start <= windowMs);
           if (clicks.some(click => click.list === list && click.index === target.index && click.id === id)) return;
-          if (clicks.length) fail("clicked another entry", { intended: target, observed: clicks });
-          if (!readOk || lastReply?.cdp !== "ok") fail("could not read the composer's clicks within 2000ms",
-            { intended: target, lastReply, readOk });
-          fail("produced no click within 2000ms", { intended: target, observed: clicks });
+          const details = { intended: target, gestures, start: evidence.start, now: evidence.now, replies };
+          if (clicks.length) fail(clicks.some(click => click.list)
+            ? "clicked another entry" : "delivered its click outside the lists", details);
+          if (evidence.start === null) fail("could not start observing the composer's clicks", details);
+          fail(`produced no click within ${windowMs}ms`, details);
         };
         // A bounded read: its own CDP ID and listener, removed on reply or
         // timeout, so a late reply can never answer another request (command()
