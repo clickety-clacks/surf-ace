@@ -9,7 +9,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("notes reply", "notes reply REQUEST_ID TEXT [--responder-id ID] [--reply-id ID] [--acceptance-id ID]", "Save and send an independently identified reply; answer the request without closing the note"),
     ("notes wait", "notes wait [--state open|closed] [--status pending|outstanding] [--unassigned] [--conversation-ref REFERENCE] [--responder-id ID]", "Block for available work; reconnect and query again after connection loss; accept separately"),
     ("notes pending", "notes pending", "Recover saved uncertain Notes operations in the selected fleet"),
-    ("notes retry", "notes retry OPERATION_ID", "Retry a saved accept or reply with its original identity and payload; obsolete retirement operations remain retained and are not transmitted"),
+    ("notes retry", "notes retry OPERATION_ID", "Retry a saved accept or reply with its original identity and payload."),
     ("notes bridge", "notes bridge --tightbeam enabled", "Opt in to deduplicated direct Tightbeam wakes for durable pending routed requests; accepted work stays silent; requires the Tightbeam CLI"),
     ("list", "list", "Read the selected fleet directory"),
     ("fleet switch", "fleet switch --to URL --expect-fleet FLEET_ID", "Select another fleet after confirming its identity"),

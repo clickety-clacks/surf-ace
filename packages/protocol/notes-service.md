@@ -99,27 +99,21 @@ request. Save, Done, pauses, receipts, and feed changes never invoke this hook.
 A restarted bridge recovers pending requests with list/wait. A duplicate wake
 is only a hint to retrieve the same durable request, never a second request.
 
-## Migration and retention
+## Upgrades and retention
 
-New Notes use the authoritative store immediately. Closed notes, original
-assets and request/reply history remain for 30 days after closure; open notes
-are never automatically deleted. The derived Notes feed is independent of
-readers from its creation. The existing annotation journal and legacy surfaces
-keep their existing dedupe, gap, retention and consumer rules during migration.
-They must not be trimmed independently until existing saved drawings and all
-pending local work are durably readable through the store, with original retry
-identities preserved. Service-side journal preservation and display-side local
-migration must both be established before that transition. Neither a receipt
-nor a feed acknowledgement proves completion of that migration.
+Upgrades within an existing outbound fleet preserve the service databases and
+display and CLI profiles. Saved drawings keep their original images, context,
+geometry and ink. Pending local work keeps its original identity and ordered
+retry across restart; an upgrade does not replace it with a new operation.
 
-## Component order
-
-The service/shared schema lands first. Display and CLI/bridge consumers may
-branch from the exact contract commit and own their separate presentation and
-local-queue changes. They must not edit allocator/service or shared schema
-files concurrently; route needed contract corrections to the service owner.
-Integrate the finished service before consumers, then join migration evidence
-before changing legacy feed retention. Step 3 composer work is separate.
+The Notes store is authoritative. Closed notes, original assets and request/reply
+history remain for 30 days after closure; open notes are never automatically
+deleted. The derived Notes feed is independent of readers. The annotation
+journal retains source identities, deduplication, consumer acknowledgements and
+explicit gaps. Redundant drawing bodies follow the
+[preserved-drawing retention rules](#preserved-drawing-feed-bodies) below. A
+receipt or feed acknowledgement alone does not establish that an original
+drawing and its assets are independently preserved.
 
 ### Legacy frame representation
 
@@ -145,19 +139,18 @@ must not replace that event with a new journal event. Reconcile its store note
 by the exported legacy identity after source receipt. If a saved local record
 has no remaining journal operation, first query/reconcile its existing store
 revision. Preserve locally held material that is absent from the store through
-`notes.save`, retaining original fields and any known original event identity. Imported authoritative Notes do not
-relax the legacy journal's consumer/retention rules in this service chunk;
-local preservation evidence and the consumer transition still belong to the
-coordinated migration before those rules can change.
+`notes.save`, retaining original fields and any known original event identity.
+A local import alone does not permit removal of a journal body; original
+delivery, reconciliation and redundant feed bodies follow the
+[preserved-drawing retention rules](#preserved-drawing-feed-bodies).
 
 ## Final acceptance ownership
 
 Acceptance is final. Once accepted, the request stays with that responder even
 if its accepting conversation ends before a reply. The service and optional
-bridge do not reclaim it or return it to the pending/unassigned queue. There is
-no accepted-retirement operation in the shared protocol; the draft-only
-`notes.requeue` message is unsupported and returns `invalid_message` without
-changing any claim, history, receipt or feed sequence.
+bridge do not reclaim it or return it to the pending/unassigned queue. An
+unsupported requeue operation returns `invalid_message` without changing any
+claim, history, receipt or feed sequence.
 
 Capture routing and acceptance identity are separate. Acceptors may retain an
 explicit permanent claim ID across retries:
@@ -284,6 +277,8 @@ rejection or a reason to emit a source gap. New dual-delivered captures therefor
 save Notes before the linked append; pre-upgrade pending journal deliveries keep
 their original append-first migration path. Alias projection changes produce a
 feed reset when needed.
+
+### Preserved drawing feed bodies
 
 After durable backfill, redundant completed drawing bodies in the legacy journal
 may be trimmed from its contiguous prefix under the existing budgets regardless
