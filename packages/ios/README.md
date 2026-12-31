@@ -104,5 +104,6 @@ legacy journal retention has not changed. Recent fleet notes use the established
 verified asset transfers and keep cached originals available offline. An old
 record without a recoverable editable view stays retained with a visible error.
 
-This shared Apple UI serves iOS and Vision Pro. Written journey coverage,+unsigned compilation, simulator interaction and attended device acceptance are
+This shared Apple UI serves iOS and Vision Pro. Written journey coverage,
+unsigned compilation, simulator interaction and attended device acceptance are
 separate evidence. Full journeys run for release qualification only.

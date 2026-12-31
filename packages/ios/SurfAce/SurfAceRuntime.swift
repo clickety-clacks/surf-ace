@@ -7496,6 +7496,34 @@ extension SurfAceRuntime {
 
 extension SurfAceRuntime {
     func refreshNotesLibrary() async {
+        do {
+            let adapter = try ensureLocklessAdapter()
+            try await adapter.outboundEdit { state in
+                guard var outbound = state.outbound else { throw CancellationError() }
+                try outbound.materializePendingNotes()
+                var records = outbound.localNotes ?? []
+                for (entry, reference) in outbound.annotationReferences ?? [:] {
+                    let retained = records.contains { note in
+                        note.sourceKey.hasSuffix("/" + reference.frameId) ||
+                        note.legacyReference?["sourceEventId"]?.fleetString == reference.eventId ||
+                        note.revision["views"]?.fleetArray?.contains(where: {
+                            $0.fleetObject?["origin"]?.fleetObject?["frameId"]?.fleetString == reference.frameId
+                        }) == true
+                    }
+                    if !retained {
+                        let id = UUID().uuidString.lowercased()
+                        records.append(.init(localId: UUID().uuidString.lowercased(),
+                            legacyReference: ["sourceEventId": .string(reference.eventId), "frameId": .string(reference.frameId), "entryId": .string(entry)],
+                            sourceKey: "saved/" + reference.frameId, fleetId: outbound.selectedFleet,
+                            revision: ["noteId": .string(id), "revisionId": .string(id), "views": .array([])], assets: [:],
+                            failure: "Original saved drawing retained; reconnect to recover its store view"))
+                    }
+                }
+                outbound.localNotes = records
+                state.outbound = outbound
+            }
+            notesUIRevision += 1
+        } catch { composerFailures["library"] = error.localizedDescription }
         retryNotesSync()
         guard let readNotesLibrary else { return }
         do {
