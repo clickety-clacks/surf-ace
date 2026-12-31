@@ -950,7 +950,8 @@ final class SurfAceResizeUITests: XCTestCase {
         } else {
             // No hide key (iPhone): drag the composer chrome; the canvas is never dragged here.
             let chrome = app.staticTexts["Private draft · changes stay on this device until Done or Send"].firstMatch
-            chrome.press(forDuration: 0.05, thenDragTo: chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
+            chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: chrome.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 4)))
         }
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed,
