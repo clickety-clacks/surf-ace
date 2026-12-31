@@ -128,7 +128,8 @@ final class SurfAceResizeUITests: XCTestCase {
     // note through the public Notes protocol before launch (notes.save with uploads,
     // as packages/allocator/exercise-notes.mjs does). Its revision has two views with
     // different context URLs and distinct clean/marked images. Send its first view and
-    // answer that request (notes.send, notes.accept, notes.reply). Pass the seeded text,
+    // answer that request A (notes.send, notes.accept, notes.reply), then send its second
+    // view as the newest request B, left unanswered. Pass the seeded text,
     // both URLs and the reply as JSON keys text, firstURL, secondURL and reply in
     // SURF_ACE_PROOF_TWO_VIEW_NOTE. Do not reseed between launches.
     @MainActor
@@ -152,6 +153,16 @@ final class SurfAceResizeUITests: XCTestCase {
         // Browsing: each saved view shows its own original, context and replies.
         fleetNote.tap()
         XCTAssertTrue(status.waitForExistence(timeout: 15))
+        assertTwoViewParent(app, status: status, firstURL: firstURL, secondURL: secondURL, reply: reply)
+
+        // Sending the answered first view again reuses request A: its answer and reply stay,
+        // and the newer request B on the second view is untouched.
+        selectSavedView(app, "View 1")
+        let savedViewControls = app.scrollViews.containing(.staticText, identifier: "notes-status").firstMatch
+        savedViewControls.buttons["Send"].tap()
+        assertRequestAReused(app, status: status, reply: reply)
+        savedViewControls.buttons["Retry sync"].tap()
+        assertRequestAReused(app, status: status, reply: reply)
         assertTwoViewParent(app, status: status, firstURL: firstURL, secondURL: secondURL, reply: reply)
 
         // Edit the second view only; Done saves a child that keeps both views.
@@ -234,7 +245,21 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertEqual(savedContextURL(app), secondURL)
         XCTAssertTrue(app.images["Original saved view"].exists)
         XCTAssertFalse(app.staticTexts[reply].exists, "A reply belongs only to its own view's request")
-        assertQuiet(status, "The second view of the parent has no request")
+        XCTAssertTrue(status.label.contains("Sent ·") || status.label.contains("Send pending"),
+                      "The second view keeps its own unanswered request B: " + status.label)
+        XCTAssertFalse(status.label.contains("Answered"), status.label)
+    }
+
+    // A repeated Send on an answered view must keep that view's request, not open a new one.
+    @MainActor
+    private func assertRequestAReused(_ app: XCUIApplication, status: XCUIElement, reply: String) {
+        let answered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            status.exists && status.label.contains("Answered") && app.staticTexts[reply].exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [answered], timeout: 15), .completed,
+                       "Send on the answered view reuses its request and reply: " + status.label)
+        XCTAssertFalse(status.label.contains("Send pending"), status.label)
+        XCTAssertFalse(status.label.contains("Sent ·"), status.label)
     }
 
     @MainActor

@@ -203,15 +203,19 @@ The seeded `testOutboundTwoViewSavedRevisionEditAndSend` covers a saved revision
 with two views. With the isolated service running, qualification seeds one open
 note through the public Notes protocol (`notes.save` with uploads, as
 `packages/allocator/exercise-notes.mjs` does): two views with distinct context
-URLs and images. It then sends and answers the first view (`notes.send`,
-`notes.accept`, `notes.reply`) and passes `text`, `firstURL`, `secondURL` and
+URLs and images. It then sends and answers the first view as request A
+(`notes.send`, `notes.accept`, `notes.reply`), sends the second view as the newest
+unanswered request B, and passes `text`, `firstURL`, `secondURL` and
 `reply` as JSON in `SURF_ACE_PROOF_TWO_VIEW_NOTE`. The journey browses both views
-(own image, context, and the reply only on the answered view), edits the second
+(own image, context, the reply only on the answered view, and B's sent status on
+the second). Send on the answered first view must keep Answered with its reply
+through Retry sync and relaunch, which shows A was reused rather than a new
+request opened; B stays unanswered on the second view. It then edits the second
 view, and checks that the child's Done keeps both views with the untouched
 first view's context and image, no copied reply and no request. Send on the edited
 view stays pending through Retry sync and relaunch while the other view stays
-unrequested. The parent keeps its answered first view, reply and unrequested
-second view. Like the prior-delivered case, it is not selected by the basic Apple
+unrequested. The parent keeps its answered first view and reply, and its second view's
+request B. Like the prior-delivered case, it is not selected by the basic Apple
 adapter and needs explicit release-qualification selection.
 
 These are authored assertions written against PR 352 source
@@ -220,7 +224,9 @@ evidence. Limits: the Resize UI target builds for iPhone and iPad only, so
 Vision Pro blank-sheet and composer behavior is not covered by this journey.
 Offline coverage cannot observe fleet receipt, agent acceptance or replies.
 Request identity is not visible in the UI, so the journey checks a stable saved
-revision and pending status rather than the request ID. Asset identity is not
+revision and pending status rather than the request ID. The UI cannot count requests, so
+"no third request" rests on the retained Answered status; an exact count needs a
+`notes list` readback or a component proof. Asset identity is not
 visible in the UI; preserved originals are checked through their displayed image
 and context. The browser fixture has
 no responder. Replies are covered only for the seeded two-view note; an answer
