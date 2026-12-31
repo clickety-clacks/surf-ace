@@ -846,6 +846,57 @@ productExercise: try {
         } finally { overlay.socket.close(); }
       };
       await until(noteStatusText, text => text?.includes("Saved on device"));
+      async function pressOfflineNotesRetry(paneView, timeout = 30_000) {
+        const deadline = Date.now() + timeout;
+        const attemptLimit = () => Math.max(250, Math.min(5_000, deadline - Date.now()));
+        // Every wait in this step is bounded: a pending promise is not a rejection.
+        const within = (operation, what) => Promise.race([operation, pause(attemptLimit())
+          .then(() => { throw new Error(`${what} did not respond`); })]);
+        let titles = [], observed, discovery;
+        for (;;) {
+          let targets = [];
+          try {
+            // Target discovery (port file, /json/list and its body) under the same deadline.
+            targets = await within((async () => {
+              const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+              const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(attemptLimit()) });
+              return response.json();
+            })(), "DevTools target discovery");
+            discovery = undefined;
+          } catch (error) { discovery = String(error); }
+          titles = targets.filter(({ url }) => url.includes("/overlay.html?part=controls"))
+            .map(({ title, url }) => ({ title, pane: new URL(url).searchParams.get("pane") }));
+          const target = targets.find(({ url, title }) => url.includes("/overlay.html?part=controls") &&
+            title === "Pending name" && new URL(url).searchParams.get("pane") === paneView);
+          if (target) {
+            const socket = new WebSocket(target.webSocketDebuggerUrl);
+            // A target closed mid-call never replies.
+            const bounded = (operation) => within(operation, "controls target");
+            try {
+              await bounded(once(socket, "open"));
+              observed = (await bounded(command(socket, "Runtime.evaluate", { returnByValue: true, expression: `(() => {
+                const control = document.querySelector('[title="Retry Notes sync"]');
+                if (!control) return { present: false };
+                const rect = control.getBoundingClientRect();
+                return { present: true, text: control.textContent, hidden: control.hidden, disabled: !!control.disabled,
+                  visible: !!control.offsetParent && rect.width > 0 && rect.height > 0,
+                  point: [rect.x + rect.width / 2, rect.y + rect.height / 2] };
+              })()` }))).result.value;
+              if (observed?.present && observed.text && !observed.hidden && !observed.disabled && observed.visible) {
+                const [x, y] = observed.point;
+                await bounded(command(socket, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 }));
+                await bounded(command(socket, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 }));
+                return observed.text;
+              }
+            } catch (error) {
+              observed = { error: String(error) }; // the target can disappear while the display repaints
+            } finally { socket.close(); }
+          }
+          if (Date.now() > deadline) throw new Error(`Offline Retry Notes sync was not actionable for pane ${paneView}: ` +
+            JSON.stringify({ discovery, controls: titles, observed }));
+          await pause(100);
+        }
+      }
 
       const delta = (await localState()).annotations.windows.flatMap(({ pending }) => pending)
         .find((item) => item.kind === "live_delta" && item.delta.frameId === queued.frame.frameId);
@@ -1256,7 +1307,10 @@ productExercise: try {
       }
       assertOriginalUnchanged(await localState());
       // The existing retry control retries synchronization, not an archive edit.
-      await pressOverlay(secondLabel, await noteStatusText());
+      // This display relaunched offline and has not presented to the fleet, so
+      // its controls are titled "Pending name". Select the pane by its stable
+      // view ID and press its Retry Notes sync control under one deadline.
+      await pressOfflineNotesRetry(await paneViewId(secondLabel));
       assertOriginalUnchanged(await localState());
       partitioned = false;
       for (const socket of desktopSockets) socket.terminate();
