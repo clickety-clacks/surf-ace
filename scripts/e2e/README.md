@@ -128,7 +128,11 @@ edit-after-Done surface, and this journey adds no edit UI or test hook. The Appl
 journey also sends the saved view after Done and background/foreground recovery.
 
 The display repair follow-up also drops Notes save receipts and asserts that the linked frame cannot append
-until its Notes receipt arrives. It then drops a journal receipt and checks
+until its Notes receipt arrives. Because the dropped reply leaves the original
+request waiting on a live socket, it then disconnects the display once so the
+next connection replays the same persisted save and receives the receipt for
+that commit; a bounded wait reports the delivery, pending and Notes-write state
+if the original is not delivered. It then drops a journal receipt and checks
 replay of the identical original frame, epoch and sequence with an explicit
 revision link, then restarts offline. It asserts unchanged revision
 identity and captured content, raw migration input custody including original

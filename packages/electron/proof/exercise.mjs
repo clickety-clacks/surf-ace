@@ -924,7 +924,38 @@ productExercise: try {
       assert((await localState()).annotations.windows.flatMap(window => window.pending)
         .some(item => item.sourceEventId === queued.sourceEventId), "Pending original remains recoverable");
       holdNotesSaveReceipt = undefined;
-      const delivered = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "delivered");
+      // The discarded reply left the original notes.save request awaiting on a
+      // live socket. Disarming the drop cannot restore it; disconnect the
+      // attached display sockets once so the next connection replays the same
+      // persisted save.
+      const writesBeforeReconnect = displayWrites.length;
+      for (const socket of desktopSockets) socket.terminate();
+      await until(() => call("list"), (value) => value.windows?.[0]?.online);
+      let lastRead;
+      const readDeadline = Date.now() + 120_000;
+      const delivered = await until(async () => {
+        lastRead = await call("read", secondLabel);
+        if (lastRead.annotation?.delivery !== "delivered" && Date.now() > readDeadline) {
+          const pending = (await localState()).annotations.windows.flatMap(window => window.pending)
+            .filter(item => item.sourceEventId === queued.sourceEventId).map(item => [item.kind, item.sourceSequence]);
+          const note = (await localState()).notes.records.find(note => note.revision.revisionId === migratedIdentity);
+          throw new Error("The original drawing was not delivered after the reconnect that should replay its lost Notes receipt: " +
+            JSON.stringify({ annotation: lastRead.annotation, entryId: lastRead.entryId, pending,
+              noteSaveReceipt: !!note?.saveReceipt,
+              notesWritesAfterReconnect: displayWrites.slice(writesBeforeReconnect).map(write => write.type),
+              appendAttempts: displayWrites.filter(write => write.type === "annotation.append" &&
+                write.record.sourceEventId === queued.sourceEventId).length }));
+        }
+        return lastRead;
+      }, (value) => value.annotation?.delivery === "delivered");
+      const replayedSaves = displayWrites.slice(writesBeforeReconnect).filter(write => write.type === "notes.save" &&
+        write.revision?.revisionId === migratedIdentity);
+      assert(replayedSaves.length > 0, "The reconnect replays the persisted Notes save");
+      for (const replay of replayedSaves) assert.deepEqual(replay.revision, migratedNote.revision,
+        "The replayed save is the same persisted original revision");
+      assert.equal((await localState()).notes.records.find(note =>
+        note.revision.revisionId === migratedIdentity)?.saveReceipt?.entityId, lostNotesReceipt.entityId,
+        "The replay receives the receipt for the same committed save");
       assert.equal(delivered.entryId, loaded.entryId);
       await until(() => journal.find(({ record }) => record?.sourceEventId === queued.sourceEventId), Boolean);
       const records = journal.filter(({ type }) => type === "annotation.record");
