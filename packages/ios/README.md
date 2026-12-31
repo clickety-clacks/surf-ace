@@ -77,3 +77,32 @@ the original remains retained and the failure stays visible for Retry sync.
 Historical image bytes and geometry are preserved without re-encoding. New
 captures save their Notes/source association before linked journal delivery;
 older queued saves and original journal event identities remain unchanged.
+
+## Notes composer and saved views
+
+The pane's Notes marker opens recent saved revisions, their original images,
+status and replies. New note on this view captures the clean view with empty
+text and ink; Blank sheet supplies an empty canvas without a conversation route.
+The composer owns its capture and drawing input. Incoming pane content does not
+replace that capture; Park and open current view starts a separate private draft.
+
+Text, ink, undo and stroke erasure live in private device drafts. Park, closing
+the sheet and backgrounding retain those drafts for Resume across relaunch;
+Cancel removes only that draft. None of these operations stages a journal event
+or sends a request. Done writes a complete immutable revision to the existing
+local Notes outbox and syncs quietly. Send uses that same durable save path and
+the existing permanent request/retry behavior. Failed writes keep the private
+original with visible failure and retry controls.
+
+Edit saved view copies its exact clean bytes, capture context and ink into a
+private child draft, retaining note identity and identifying the parent revision.
+It never paints over the pane's new pixels or rewrites an earlier request/reply.
+Child saves use the ordinary Notes revision path without rebinding the original
+journal source. New captures continue the Step 2 source-associated delivery path.
+The original drawing controls and pre-upgrade queued material remain intact;
+legacy journal retention has not changed. Recent fleet notes use the established
+verified asset transfers and keep cached originals available offline. An old
+record without a recoverable editable view stays retained with a visible error.
+
+This shared Apple UI serves iOS and Vision Pro. Written journey coverage,+unsigned compilation, simulator interaction and attended device acceptance are
+separate evidence. Full journeys run for release qualification only.
