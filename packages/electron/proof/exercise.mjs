@@ -730,16 +730,21 @@ productExercise: try {
               { type, x: target.x, y: target.y, button: "left", buttons, clickCount: 1 }, 5_000);
             if (reply.cdp !== "ok") fail(`could not dispatch ${type}`, { intended: target, reply });
           }
+          // A missing click is reported only from a successful read; an
+          // unreadable composer is reported as such, with its last reply.
           const arrival = Date.now() + 2_000;
-          let clicks = [];
+          let clicks = [], readOk = false, lastReply;
           while (Date.now() < arrival) {
-            const reply = await probe(`window.e2eListClicks.slice(${target.seen})`, Math.max(1, arrival - Date.now()));
-            if (reply.cdp === "ok") clicks = reply.value;
+            lastReply = await probe(`window.e2eListClicks.slice(${target.seen})`, Math.max(1, arrival - Date.now()));
+            if (lastReply.cdp === "ok") { readOk = true; clicks = lastReply.value; }
             if (clicks.length) break;
             await pause(40);
           }
           if (clicks.some(click => click.list === list && click.index === target.index && click.id === id)) return;
-          fail(clicks.length ? "clicked another entry" : "produced no click within 2000ms", { intended: target, observed: clicks });
+          if (clicks.length) fail("clicked another entry", { intended: target, observed: clicks });
+          if (!readOk || lastReply?.cdp !== "ok") fail("could not read the composer's clicks within 2000ms",
+            { intended: target, lastReply, readOk });
+          fail("produced no click within 2000ms", { intended: target, observed: clicks });
         };
         // A bounded read: its own CDP ID and listener, removed on reply or
         // timeout, so a late reply can never answer another request (command()
