@@ -24,7 +24,7 @@ export type LocalEdit =
   { action: "split"; windowRef: string; paneRef: string; direction?: "horizontal" | "vertical" } |
   { action: "resize"; windowRef: string; paneRef: string; splitId: string; weights: number[] } |
   { action: "scale"; windowRef: string; paneRef: string; scale: number } |
-  { action: "sendNote" | "retryNotes" | "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
+  { action: "newNote" | "blankNote" | "recentNotes" | "paneNotes" | "sendNote" | "retryNotes" | "close" | "back" | "forward" | "reload" | "pdf" | "clear"; windowRef: string; paneRef: string } |
   { action: "url"; windowRef: string; paneRef: string; url: string };
 
 const origin = "surf-view://app";
@@ -43,7 +43,7 @@ const scaleStep = 0.1;
 const scaleMin = 0.5;
 const scaleMax = 2.25;
 const scalableKinds = new Set(["url", "html", "image", "markdown", "pdf", "terminal"]);
-type OverlayAction = "send" | "retryNotes" | "back" | "forward" | "reload" | "draw" | "popOut" | "restore" | "fontSize" | "smaller" | "larger" | "actualSize" |
+type OverlayAction = "newNote" | "blankNote" | "recentNotes" | "paneNotes" | "send" | "retryNotes" | "back" | "forward" | "reload" | "draw" | "popOut" | "restore" | "fontSize" | "smaller" | "larger" | "actualSize" |
   "browserBack" | "browserForward" | "browserReload";
 type ScaleAction = "smaller" | "larger" | "actualSize";
 
@@ -366,7 +366,7 @@ export class Views {
       } else if (action === "retryNotes") {
         void this.local({ action: "retryNotes", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       } else if (action === "draw") {
-        this.toggleDrawing(frame, id);
+        void this.local({ action: "newNote", windowRef: local.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       } else {
         const matching = panes(local.tree).find(({ blankEntryId }) => blankEntryId === id);
         if (matching) void this.local({ action, windowRef: local.ref, paneRef: matching.ref }).catch((error) => this.setError(String(error)));
@@ -448,7 +448,10 @@ export class Views {
     this.redraw();
   }
 
+  notesViewChanged = () => {};
+
   redraw() {
+    this.notesViewChanged();
     void this.present().catch((error) => console.error("Desktop presentation:", String(error)));
   }
 
@@ -508,7 +511,8 @@ export class Views {
     const key = input.key.toLowerCase();
     const drawing = this.drawings.has(pane.id);
     if ((key === "a" && !drawing) || (key === "d" && drawing)) {
-      this.toggleDrawing(frame, pane.id);
+      if (drawing) this.toggleDrawing(frame, pane.id);
+      else void this.local({ action: "newNote", windowRef: frame.ref, paneRef: pane.ref }).catch(error => this.setError(String(error)));
       return true;
     }
     return false;
@@ -732,7 +736,9 @@ export class Views {
         const saved = localPane.drawings?.[entry?.entryId ?? localPane.blankEntryId];
         const savedDelivery = saved && deliveryState(state.annotations, saved.eventId);
         const delivery = savedDelivery?.phase;
-        const note = saved && state.notes?.records.findLast(note => note.sourceKey.endsWith(`/${saved.frame.frameId}`));
+        const note = state.notes?.records.findLast(note => note.revision.views.some(view =>
+          view.origin.paneRef === ref && view.origin.windowRef === local.ref)) ??
+          (saved && state.notes?.records.findLast(note => note.sourceKey.endsWith(`/${saved.frame.frameId}`)));
         const migrationFailure = saved && state.notesMigrationFailures?.[saved.eventId];
         const noteText = migrationFailure ? `Saved on device · ${migrationFailure} · Retry` : note && noteStatus(note) + (!this.notesConnected &&
           (!note.saveReceipt || (note.requestId && !note.sendReceipt)) ? " · Notes sync unavailable" : "");
@@ -744,6 +750,7 @@ export class Views {
         const web = entry?.kind === "url";
         this.placeOverlays(frame, pane.id, rect, visible, {
           title, minimized, drawing: !!draft, popped: frame.popOut === ref, canPop: leaves.length > 1,
+          hasNotes: !!note,
           noteReplies: note?.history?.replies.map(reply => reply.text) ?? [],
           annotation: noteText ?? (saved ? delivery === "delivered" ? "Delivered" : delivery === "unavailable" ? "Saved locally · Delivery gap" : savedDelivery?.phase === "saved" && savedDelivery.deferred ? "Saved locally · Delivery deferred" : "Saved locally" : ""),
           // Who pushed the visible entry, snapshotted when it was shown; the controls supply the Unknown fallbacks.
@@ -1314,6 +1321,42 @@ export class Views {
     if (pane.phase !== "loaded") return;
     pane.phase = "displayed";
     if (pane.entry) this.observation({ paneRef: pane.ref, entryId: pane.entry.entryId, phase: "displayed", presentationRevision: frame.presentationRevision });
+  }
+
+  noteViewChanged(draft: import("./notes/composer.js").NoteDraft) {
+    const local = this.state().windows.find(window => window.ref === draft.source.windowRef);
+    const pane = local && panes(local.tree).find(pane => pane.ref === draft.source.paneRef);
+    const view = this.frameForRef(draft.source.windowRef)?.panes.get(draft.source.paneRef);
+    return !!pane && ((current(pane)?.entryId ?? pane.blankEntryId) !== draft.frame.entryId ||
+      pane.contentRevision !== draft.frame.notesContext?.contentRevision ||
+      (!!view && view.documentId !== draft.frame.notesContext?.documentId));
+  }
+
+  async captureNote(windowRef: string, paneRef: string): Promise<CompletedAnnotationFrame> {
+    const frame = this.frameForRef(windowRef);
+    if (!frame) throw new Error("The source window is unavailable");
+    const localPane = this.state().windows.find(window => window.ref === windowRef);
+    const id = localPane && panes(localPane.tree).find(pane => pane.ref === paneRef)?.blankEntryId;
+    const local = this.localWindow(frame.id);
+    const pane = local && panes(local.tree).find(({ blankEntryId }) => blankEntryId === id);
+    if (!pane) throw new Error("The source pane is unavailable");
+    const entry = current(pane);
+    const image = await this.capture(pane.ref, entry?.entryId ?? null);
+    const at = Date.now();
+    const frameId = randomUUID();
+    const prepared = await frame.window.webContents.executeJavaScript(
+      `prepareDrawingImages(${JSON.stringify({ image: (image.page?.toPNG() ?? image.bytes).toString("base64"), strokes: [], viewport: image.viewport })})`);
+    const draft: CompletedAnnotationFrame = {
+      formatVersion: 1, coordinateSpace: "viewport-points", conversationRef: entry?.provenance?.conversationRef,
+      notesContext: { selection: this.read(pane.ref, entry?.entryId ?? null).selection, provenance: entry?.provenance,
+        contentRevision: pane.contentRevision, documentId: frame.panes.get(pane.ref)?.documentId, scrollOffset: image.viewport.scrollOffset },
+      frameId, contextKey: randomUUID(), entryId: entry?.entryId ?? pane.blankEntryId,
+      presentationRevision: image.presentationRevision, viewport: { ...image.viewport, scale: prepared.scale },
+      openedAt: at, updatedAt: at, strokes: [],
+      // The composed picture also holds the pane's controls and pointer. Draw on the page alone.
+      image: prepared.image, url: image.browserView?.url ?? (entry && "url" in entry ? entry.url : undefined),
+    };
+    return draft;
   }
 
   private async beginDrawing(frame: Frame, id: string) {

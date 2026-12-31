@@ -22,6 +22,7 @@ import {
 } from "@surf-ace/protocol/outbound";
 import { ApplianceCaptureError, configuredAppliance, type NativeIntent, type NativeRelease, type NativeTarget } from "./appliance-host.js";
 import { NativeDetachRefused, NativeDetachUncertain } from "./appliance/index.js";
+import { NotesComposer } from "./notes/composer.js";
 import { NotesDelivery } from "./notes/delivery.js";
 import { emptyNotes, noteFingerprint, saveNote, stageLegacyNote } from "./notes/outbox.js";
 import { AnnotationDelivery, AnnotationRecordRejected } from "./annotations/delivery.js";
@@ -62,6 +63,7 @@ let views: Views;
 let fleet: Fleet;
 let annotations: AnnotationDelivery;
 let notes: NotesDelivery;
+let composer: NotesComposer;
 let appliance: ReturnType<typeof configuredAppliance>;
 let quitting = false;
 const inFlight = new Map<string, { target: Target; fingerprint: string }>();
@@ -559,6 +561,10 @@ async function reloadFromSource(windowRef: string, paneRef: string) {
 }
 
 async function localEdit(edit: LocalEdit) {
+  if (edit.action === "newNote" || edit.action === "blankNote" || edit.action === "recentNotes" || edit.action === "paneNotes") {
+    await composer.open(edit.action, edit.windowRef, edit.paneRef);
+    return;
+  }
   if (edit.action === "sendNote") {
     const { windowRef, paneRef } = edit;
     const location = locate(store.state, edit.windowRef, edit.paneRef);
@@ -1793,7 +1799,7 @@ async function finishCapture(key: string, receipt: Receipt, restored = false) {
 }
 
 function handleAssets() {
-  const packaged = new Set(["chrome.html", "chrome.css", "chrome.js", "label.css", "label.js", "empty.html", "pdf.html", "pdf.js",
+  const packaged = new Set(["notes.html", "notes.js", "notes.css","chrome.html", "chrome.css", "chrome.js", "label.css", "label.js", "empty.html", "pdf.html", "pdf.js",
     "content.html", "content.js", "content.css", "overlay.html", "overlay.css", "overlay.js"]);
   const mime: Record<string, string> = { html: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript", wasm: "application/wasm" };
   protocol.handle("surf-view", async (request) => {
@@ -1874,8 +1880,12 @@ async function start() {
       edit(state.notes ??= emptyNotes());
       await store.save(state);
       views.redraw();
+      composer?.refresh();
     }),
   );
+  composer = new NotesComposer(store, (windowRef, paneRef) => views.captureNote(windowRef, paneRef), () => {
+    notes.wake(); views.redraw();
+  }, draft => views.noteViewChanged(draft));
   views = new Views(() => store.state, localEdit, commitDrawing, appliance, (event) => {
     void store.order(async () => {
       const state = structuredClone(store.state);
@@ -1895,6 +1905,8 @@ async function start() {
       if (changed) await store.save(state);
     }).catch((error) => views.setError("Could not save viewer receipt · " + String(error)));
   });
+
+  views.notesViewChanged = () => composer.refresh();
 
   if (isBrowserControlEnabled()) {
     views.setBrowserLifecycleHooks({
@@ -1931,6 +1943,10 @@ async function start() {
         void localEdit({ action: "open", windowRef: "" }).catch((error) => views.setError(String(error)));
       } },
       { role: "quit" },
+    ] },
+    { label: "Notes", submenu: [
+      { label: "Blank sheet", click: () => { void composer.open("blankNote", "", "").catch(error => views.setError(String(error))); } },
+      { label: "Recent notes and private drafts", click: () => { void composer.open("recentNotes", "", "").catch(error => views.setError(String(error))); } },
     ] },
     { role: "editMenu" },
   ]);

@@ -47,3 +47,35 @@ preventing unrelated notes from saving or sending.
 event, sequence and capture and retry with backoff. It is never mapped to the
 legacy record-rejection/source-gap path. Source-link conflict remains a visible
 failure with the original repairable payload retained.
+
+## Composer and private drafts
+
+The pane's New note button (or A outside a typing control) opens a separate
+Notes composer on a clean capture, with empty text and ink. The pane continues
+receiving content and accepting ordinary input. A changed pane offers Note new
+view separately; the original draft remains on its original capture. Blank
+sheet and Recent notes are also available from the Notes application menu,
+including after the source pane or window closes.
+
+Text changes, completed ink strokes, undo and Erase ink are written to the
+installation's private `noteDrafts` state. Park and window close keep that draft;
+Recent notes lists private drafts for resume after relaunch. Cancel discards
+only that draft, including edits to an existing note. Neither private draft
+writes nor parking enter the fleet outbox or create a request. A failed local
+write stays visible in the composer and leaves its contents available for retry.
+
+Done writes an immutable revision and its clean image, marked preview, text,
+ink and original source context into the existing Notes outbox in the same
+transaction that removes the private draft. Send additionally assigns the
+existing durable request identity. Edit creates a private draft from an exact
+saved revision and saves a child revision, retaining earlier revisions, requests
+and replies. Merely opening a saved view never accepts a request. The pane's
+Notes marker and Recent notes reopen saved captures and replies independently
+of the current pane pixels; Retry sync uses the existing delivery driver.
+
+Legacy drawing records and pending journal order/identities remain unchanged.
+Recent notes reads their retained clean capture, ink and original context even
+when the service has not yet recovered a portable revision. A legacy record
+without a portable view remains readable and retryable while its existing
+migration recovers the exact store revision; it is never rendered into a new
+historical format just to enable editing. Feed retention is unchanged.
