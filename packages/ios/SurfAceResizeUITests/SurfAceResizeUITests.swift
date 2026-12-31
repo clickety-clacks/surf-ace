@@ -974,12 +974,14 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     // Where to tap the docked iPad keyboard's Hide keyboard key, or nil when its drawn position
-    // is not established. A key frame inside the current keyboard is used as is. The only
-    // reconstruction accepted is the one observed on an iPad Pro 13-inch in portrait: the
-    // keyboard spanned y 1028-1373 (height 345) while the key reported {881, 1638, 151.5, 68},
-    // exactly one keyboard height below its drawn place (retained frame: x 884-1028,
-    // y 1291-1352). The key is moved up by the keyboard's own height in the same sample and
-    // accepted only if it then sits in the keyboard's bottom-right corner; any other placement,
+    // is not established. A key frame inside the current keyboard is used as is. The one
+    // reconstruction accepted is inferred across two runs on an iPad Pro 13-inch in portrait,
+    // not measured within one: an earlier run reported the key at {881, 1638, 151.5, 68}, and a
+    // later run had the keyboard at y 1028-1373 (height 345) with the key drawn at x 884-1028,
+    // y 1291-1352 (that run did not log the key's frame). Moving the earlier key frame up by
+    // one keyboard height lands it on the drawn key. Here that mapping is only applied to
+    // geometry sampled live: the key frame is moved up by the sampled keyboard's height and
+    // accepted only if it then sits in the keyboard's bottom-right corner. Any other placement,
     // orientation or keyboard shape returns nil, and the caller stops.
     @MainActor
     private func hideKeyTapPoint(_ app: XCUIApplication) -> CGPoint? {
