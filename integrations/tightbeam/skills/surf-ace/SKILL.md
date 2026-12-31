@@ -114,12 +114,12 @@ frame. A second drawing of a view contains only that session's new strokes.
 Content replacement and navigation are refused while drawing; finish Done and repeat the command.
 Save failure leaves the drawing available to retry and shows the failure. Done exits drawing and saves the completed frame and its delivery intent locally, including offline. If outbound staging is full or has a gap, the existing outbox retains that completed frame as pending delivery with its original ID and sequence. The UI shows saved locally with delivery deferred. It sends in source order after earlier records drain, including after relaunch or final close, and removes the pending payload only after a durable receipt. Earlier and later gap ranges do not swallow the completed frame. A failure to save locally keeps the drawing available for retry and is shown separately.
 
-Older saved and queued records without `formatVersion` remain readable and
-are replayed without relabelling their coordinates: legacy Electron strokes
-are normalized fractions; legacy Apple strokes are logical points. Do not
-assume units from an unversioned record alone. Existing journal cursors,
-consumer acknowledgements, deduplication and source-gap semantics are unchanged.
-Existing saved drawings and pending records keep their current storage and journal retention rules; upgrades do not rewrite pending records into the new format.
+When upgrading an existing fleet, preserve its databases and display and CLI
+profiles. Saved drawings and pending records retain their original geometry and
+bytes. For versioned drawings, use the declared units and scale or view the
+marked preview. For earlier drawings, view the preserved image; do not infer
+vector units when version or producer metadata is missing. Upgrades preserve
+journal cursors, consumer acknowledgements and pending delivery identities.
 
 ## Read and answer Notes
 
@@ -140,12 +140,9 @@ The returned views include context, ink, verified `cleanImagePath` and
 `markedPreviewPath` files. View the marked preview directly. A later edit or
 pane replacement does not change those sent pixels or their history.
 
-Preserved legacy captures retain their original fields and context under
-`revision.legacy.record`. The CLI downloads their clean asset to
-`revision.legacy.cleanImagePath`, including older captures with an empty
-`views` array. It does not invent point units or a missing marked preview.
-A request with `viewId: null` still identifies its exact legacy revision;
-`notes request REQUEST_ID` reads that revision and preserves the null view ID.
+Drawings saved in earlier releases remain readable with their original context
+and captured image. Read the exact note revision or request to recover the saved
+frame. A saved image can be available even when no marked preview is provided.
 
 Accept records one responder, using the controller identity in your saved CLI
 state by default. Use the same state root for reply, or explicitly pass the
@@ -177,8 +174,10 @@ excluded from pending; the original operation remains saved. Other rejections
 retain their saved retry intent; a conflict does not transfer final ownership.
 Retry reuses the original content and identities in the original fleet. Do not issue a fresh reply for the same
 uncertain operation. `--reply-id ID` also permits a caller-supplied permanent
-reply identity. Old annotation watches, recovery and acknowledgements remain
-available throughout migration.
+reply identity. Annotation watch, resume and acknowledgement commands remain
+available alongside Notes. After an upgrade, use the same consumer ID and state
+root to resume at its acknowledged position, and handle any reported gap before
+acknowledging it.
 
 ### Optional Tightbeam bridge
 
@@ -234,9 +233,8 @@ Pending-route lookup uses the same configured Tightbeam org/read principal and
 stable visibility. The interface has no completeness flag, so unknown visibility
 or lookup failure cannot establish pending destination retirement.
 
-Old saved retirement operations stay on disk as evidence; `notes retry` refuses
-to transmit them. This does not change ordinary accept/reply recovery: uncertain
-writes keep their original identity and payload. Get preserves acceptance history
+Retry resumes a saved accept or reply in its original fleet with the same
+identities and payload. Acceptance is final. Get preserves acceptance history
 when provided by the service.
 Stop the bridge process to opt out; requests remain queryable in the store.
 

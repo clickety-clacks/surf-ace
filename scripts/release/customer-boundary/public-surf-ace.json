@@ -1,0 +1,9 @@
+{
+  "repository": "clickety-clacks/surf-ace",
+  "release_tag": "surf-ace-v0.3.13-r1",
+  "commit": "12f56ec6d6b96d6289e3e6c2369d2d303d692755",
+  "manifest": "surf-ace-v0.3.13-manifest.json",
+  "manifest_sha256": "3602bbf8702e86c347d1f4173a9462bd025720690d778d7e8b9807d9b7ca1ef7",
+  "package": "surf-ace-cli-linux-x86_64-v0.3.13.tar.gz",
+  "package_sha256": "731685c78b656fc5bc7854155b5382632158987e192e1e2458a0f0f3fa4a4009"
+}
