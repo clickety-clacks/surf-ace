@@ -1441,19 +1441,32 @@ else:
   }
   assert.ok(!(await fs.readFile(cleanB.output, "utf8")).includes("private fixture organization"), "private terms stay out of the report");
 
+  const projectionFile = path.join(workspace, "publication-projection.json");
+  const projected = customerScript("publication_projection.py", ["--report", cleanB.output,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(projected.status, 0, projected.stderr);
+  const cleanProjection = JSON.parse(await fs.readFile(projectionFile, "utf8"));
+  assert.deepEqual(cleanProjection.files_read, cleanB.report.files_read);
+  assert.deepEqual(cleanProjection.candidate_identity, cleanB.report.candidate_identity);
+  assert.equal(cleanProjection.inventory_sha256, cleanB.report.inventory_sha256);
+  assert.equal(cleanProjection.blankness_passed, true);
+  assert.deepEqual(cleanProjection.errors, []);
+  assert.deepEqual(cleanProjection.findings, []);
+  assert.equal(cleanProjection.reader_command, undefined);
+  assert.equal(cleanProjection.skipped_files, undefined);
+
   // A later publish-prepared dispatch after the report lands: no rebuild, same prepare
   // run, candidate and evidence.
   await fs.copyFile(cleanB.output, ownerReport);
   const retried = await publish(clean, assembled.evidence, ownerReport);
   assert.equal(retried.status, 0, JSON.stringify(retried.errors));
   assert.equal(retried.clean, true);
-  assert.deepEqual(retried.reader_report, cleanB.report, "publication evidence retains the exact supplied report");
+  assert.deepEqual(retried.reader_report, cleanProjection, "public evidence retains only accepted publication proof");
   assert.deepEqual(await candidateDigests(clean.outputDir), before, "publication used the bytes A and B read");
   assert.equal(JSON.parse(await fs.readFile(assembled.inventory, "utf8")).candidate_identity.run_attempt, "1");
 
   // The release owner can submit the same B evidence inline, without hosting a URL.
-  const inlineReport = { ...cleanB.report };
-  delete inlineReport.skipped_files; // The exact qualified inventory already retains this duplicate list.
+  const inlineReport = cleanProjection;
   const inlineJson = JSON.stringify(inlineReport);
   const inline = await publish(clean, assembled.evidence, undefined, { reportJson: inlineJson });
   assert.equal(inline.status, 0, JSON.stringify(inline.errors));
@@ -1471,28 +1484,62 @@ else:
     assert.ok(refusedInline.errors.length > 0, `${label} evidence is retained`);
   }
 
-  // Execute the actual workflow shell with report data delivered only by env.
+  // The actual public workflow reads authenticated event-file data, never raw report env/argv.
   const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
   const stepStart = workflow.indexOf("      - name: Require clean Check B for the exact candidate without rebuilding\n");
   const runStart = workflow.indexOf("        run: |\n", stepStart) + "        run: |\n".length;
   const runEnd = workflow.indexOf("      - name:", runStart);
   const transportScript = workflow.slice(runStart, runEnd).replace(/^ {10}/gm, "");
   assert.ok(!transportScript.includes("${{ inputs."), "input expressions never become shell code");
+  assert.ok(!workflow.includes("REPORT_JSON:"), "raw JSON is absent from logged step environments");
+  assert.ok(!workflow.includes("REPORT_URL:"), "access URLs are absent from logged step environments");
   const transportRoom = await temporary(t);
   for (const [name, target] of [["tooling", repository], ["release", clean.outputDir], ["customer-evidence", assembled.evidence]]) {
     await fs.symlink(target, path.join(transportRoom, name), "dir");
   }
-  const marker = path.join(transportRoom, "report-was-shell-code");
-  const quotedReport = { ...inlineReport, transport_probe: `quotes '\" and $(touch ${marker}) and \`shell text\`\nsecond line` };
-  const transport = spawnSync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", transportScript], {
-    cwd: transportRoom, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
-      REPORT_JSON: JSON.stringify(quotedReport), REPORT_URL: "", PREPARED_RUN_ID: "7001",
-      PRODUCT_COMMIT: TIGHTBEAM.candidateCommit, GITHUB_SHA: "b".repeat(40) },
-  });
-  assert.equal(transport.status, 0, transport.stdout + transport.stderr);
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(transportRoom, "customer-reader-verification.json"), "utf8")).reader_report,
-    quotedReport, "shell metacharacters arrive as exact report data");
-  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  const marker = "SYNTHETIC-PRIVATE-ACCESS-MATERIAL";
+  const privateReport = { ...cleanB.report, reader_command: ["private-reader", `--token=${marker}`],
+    reader_model: `/private/${marker}`, calls: [{ error: marker, recovered: true }],
+    private_metadata: { local_path: `/private/${marker}`, access_url: `bad://${marker}` } };
+  const privateReportPath = path.join(workspace, "private-reader-report.json");
+  await fs.writeFile(privateReportPath, JSON.stringify(privateReport));
+  const privateProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(privateProjection.status, 0, privateProjection.stderr);
+  assert.deepEqual(JSON.parse(await fs.readFile(projectionFile, "utf8")), cleanProjection,
+    "projection discards reader argv, local metadata and retry diagnostics");
+  const eventPath = path.join(transportRoom, "dispatch-event.json");
+  const transport = async (reportJson, reportUrl = "") => {
+    await fs.writeFile(eventPath, JSON.stringify({ inputs: { customer_reader_report_json: reportJson,
+      customer_reader_report_url: reportUrl } }));
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", transportScript], {
+      cwd: transportRoom, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
+        GITHUB_EVENT_PATH: eventPath, PREPARED_RUN_ID: "7001", PRODUCT_COMMIT: TIGHTBEAM.candidateCommit,
+        GITHUB_SHA: "b".repeat(40) },
+    });
+    const output = await fs.readFile(path.join(transportRoom, "customer-reader-verification.json"), "utf8");
+    assert.ok(!(run.stdout + run.stderr + output).includes(marker), "public logs and receipt contain no private input");
+    return { ...run, receipt: JSON.parse(output) };
+  };
+  const acceptedEvent = await transport(JSON.stringify(privateReport));
+  assert.equal(acceptedEvent.status, 0, acceptedEvent.stdout + acceptedEvent.stderr);
+  assert.deepEqual(acceptedEvent.receipt.reader_report, cleanProjection);
+  for (const [label, json, url] of [
+    ["missing", "", ""],
+    ["malformed", `{${marker}`, ""],
+    ["mismatched", JSON.stringify({ ...privateReport, inventory_sha256: marker }), ""],
+    ["ambiguous", JSON.stringify(privateReport), `bad://${marker}`],
+    ["access URL failure", "", `bad://${marker}`],
+  ]) {
+    const refusedEvent = await transport(json, url);
+    assert.equal(refusedEvent.status, 1, label);
+    assert.deepEqual(refusedEvent.receipt, { clean: false,
+      errors: ["Check B publication evidence refused; inspect full evidence privately."] }, label);
+  }
+  const refusedPrivateProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", path.join(workspace, marker), "--output", projectionFile]);
+  assert.equal(refusedPrivateProjection.status, 1);
+  assert.ok(!(refusedPrivateProjection.stdout + refusedPrivateProjection.stderr).includes(marker));
   assert.deepEqual(await candidateDigests(clean.outputDir), before, "inline transport leaves candidate bytes untouched");
 
   // Blocked B: an exact reader finding blocks; only an exact approval entry clears it.
@@ -1503,8 +1550,8 @@ else:
     [{ file: `${electron}!/Surf Ace/resources/app.asar!/guide.md`, quote: flagged, allowlisted: false }]);
   const refused = await publish(clean, assembled.evidence, blockedB.output);
   assert.equal(refused.status, 1);
-  assert.match(refused.errors.join("\n"), /Check B is missing, blocked, stale or incomplete/);
-  assert.equal(refused.reader_report.clean, false, "blocked B evidence is retained with the refusal");
+  assert.match(refused.errors.join("\n"), /Check B publication evidence refused/);
+  assert.equal(refused.reader_report, undefined, "blocked raw B stays private");
   const approvals = path.join(workspace, "approved.json");
   await fs.writeFile(approvals, JSON.stringify({ entries: [{ file: blockedB.report.findings[0].file, quote: flagged,
     reason: "Fixture approval", approved_by: "product owner" }] }));
@@ -1512,6 +1559,20 @@ else:
   assert.equal(approvedB.result.status, 0);
   assert.equal((await publish(clean, assembled.evidence, approvedB.output, { allowlist: approvals })).status, 0);
   assert.equal((await publish(clean, assembled.evidence, approvedB.output)).status, 1, "approval must exist in the tooling allowlist");
+  const approvedPrivate = { ...approvedB.report, findings: approvedB.report.findings.map((finding) => ({
+    ...finding, reason: marker, approval: { private_metadata: marker }, reader_path: `/private/${marker}`,
+  })) };
+  await fs.writeFile(privateReportPath, JSON.stringify(approvedPrivate));
+  const approvedProjectionRun = customerScript("publication_projection.py", ["--report", privateReportPath,
+    "--inventory", assembled.inventory, "--output", projectionFile]);
+  assert.equal(approvedProjectionRun.status, 0, approvedProjectionRun.stderr);
+  const approvedProjectionText = await fs.readFile(projectionFile, "utf8");
+  assert.ok(!approvedProjectionText.includes(marker));
+  const approvedProjection = JSON.parse(approvedProjectionText);
+  assert.deepEqual(approvedProjection.findings, approvedB.report.findings.map(({ file, quote, quote_exact }) => ({ file, quote, quote_exact })),
+    "every exact finding remains for the existing allowlist check");
+  assert.equal((await publish(clean, assembled.evidence, undefined, { reportJson: approvedProjectionText, allowlist: approvals })).status, 0);
+  assert.equal((await publish(clean, assembled.evidence, undefined, { reportJson: approvedProjectionText })).status, 1);
 
   // A reader that knows the organization reads nothing and cannot clear publication.
   const knowing = await readB(assembled.inventory, "check-b-not-blank.json", { FIXTURE_READER_KNOWS: "1" });
@@ -1537,7 +1598,7 @@ else:
   const dirtyPublish = await publish(dirty, dirtyEvidence.evidence, dirtyB.output);
   assert.equal(dirtyPublish.status, 1);
   // Blocked A fails assembly, so qualify never freezes notes for this candidate.
-  assert.match(dirtyPublish.errors.join("\n"), /release-notes\.md|Check A is missing, blocked, stale or incomplete/);
+  assert.match(dirtyPublish.errors.join("\n"), /Check B publication evidence refused/);
 
   // Mismatched proof: B for another inventory, another run, other tooling, or changed bytes.
   assert.equal((await publish(clean, assembled.evidence, dirtyB.output)).status, 1, "B bound to another candidate");
@@ -1553,7 +1614,7 @@ else:
   await fs.writeFile(notesPath, `${frozenNotes}Edited after the reads.\n`);
   const editedNotes = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(editedNotes.status, 1);
-  assert.match(editedNotes.errors.join("\n"), /Frozen release notes are missing or differ/);
+  assert.match(editedNotes.errors.join("\n"), /Check B publication evidence refused/);
   await fs.rm(notesPath);
   assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 1, "missing frozen notes");
   await fs.writeFile(notesPath, frozenNotes);
@@ -1561,7 +1622,7 @@ else:
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "edited" }));
   const editedReceipt = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(editedReceipt.status, 1);
-  assert.match(editedReceipt.errors.join("\n"), /Retained smoke evidence differs/);
+  assert.match(editedReceipt.errors.join("\n"), /Check B publication evidence refused/);
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "tightbeam-linux" }));
   assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 0, "restored evidence publishes again");
 
@@ -1573,7 +1634,7 @@ else:
   await fs.writeFile(path.join(clean.outputDir, TIGHTBEAM_SKILL_ASSET), "# Surf Ace\nchanged after reading\n");
   const changed = await publish(clean, assembled.evidence, cleanB.output);
   assert.equal(changed.status, 1);
-  assert.match(changed.errors.join("\n"), /Candidate bytes differ/);
+  assert.match(changed.errors.join("\n"), /Check B publication evidence refused/);
 });
 
 test("customer release journey: assembly retains A evidence and the publisher reads B before publishing", async () => {
@@ -1612,8 +1673,8 @@ test("customer release journey: assembly retains A evidence and the publisher re
   assert.ok(publish.indexOf("- name: Verify prepared run and export its qualified artifact identities") <
     publish.indexOf("- name: Download customer-boundary evidence from candidate assembly"), "the handoff is verified before evidence is used");
   assert.match(job("qualify"), /CUSTOMER_BOUNDARY_ARTIFACT_ID: \$\{\{ needs\.assemble\.outputs\.customer_boundary_artifact_id \}\}/);
-  assert.match(publish, /REPORT_JSON: \$\{\{ inputs\.customer_reader_report_json \}\}/);
-  assert.match(publish, /REPORT_URL: \$\{\{ inputs\.customer_reader_report_url \}\}/);
+  assert.match(publish, /--event-path "\$GITHUB_EVENT_PATH"/);
+  assert.doesNotMatch(publish, /REPORT_JSON:|REPORT_URL:/);
   assert.match(publish, /--allowlist tooling\/scripts\/release\/customer-boundary\/allowlist\.json/);
 });
 

@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       customer_reader_report_json:
-        description: Publish-prepared only; compact clean Check B JSON (or use the report URL).
+        description: Publish-prepared only; clean public publication projection JSON (or authorized URL).
         type: string
       customer_reader_report_url:
         description: Publish-prepared only; clean off-CI Check B report for the retained candidate.
@@ -2257,14 +2257,11 @@ jobs:
           merge-multiple: true
           path: customer-evidence
       - name: Require clean Check B for the exact candidate without rebuilding
-        env:
-          REPORT_JSON: ${{ inputs.customer_reader_report_json }}
-          REPORT_URL: ${{ inputs.customer_reader_report_url }}
         run: |
           set -euo pipefail
           python3 tooling/scripts/release/customer-boundary/verify_customer_reader_report.py \
             --payload release --evidence customer-evidence \
-            --report-json "$REPORT_JSON" --report-url "$REPORT_URL" \
+            --event-path "$GITHUB_EVENT_PATH" \
             --run-id "$PREPARED_RUN_ID" --source-commit "$PRODUCT_COMMIT" --tooling-commit "$GITHUB_SHA" \
             --allowlist tooling/scripts/release/customer-boundary/allowlist.json --output customer-reader-verification.json
       - name: Retain clean or blocked Check B publication evidence

@@ -7,6 +7,7 @@ import sys
 import urllib.request
 
 from customer_boundary import digest
+from publication_projection import projection
 
 
 def verify(root, evidence, reading, run_id, commit, tooling, allowlist):
@@ -59,6 +60,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('payload', 'evidence', 'allowlist', 'output'):
         p.add_argument('--' + name, required=True, type=Path)
+    p.add_argument('--event-path', type=Path)
     p.add_argument('--report-json', default='')
     p.add_argument('--report-url', default='')
     for name in ('run-id', 'source-commit', 'tooling-commit'):
@@ -66,20 +68,29 @@ def main():
     a = p.parse_args()
     result = dict(clean=False, errors=[])
     try:
-        if bool(a.report_json) == bool(a.report_url):
-            raise ValueError('Provide exactly one Check B report: --report-json or --report-url')
-        if a.report_json:
-            raw = a.report_json
+        report_json, report_url = a.report_json, a.report_url
+        if a.event_path:
+            if report_json or report_url:
+                raise ValueError('Ambiguous report sources')
+            inputs = json.loads(a.event_path.read_text())['inputs']
+            report_json = inputs.get('customer_reader_report_json', '')
+            report_url = inputs.get('customer_reader_report_url', '')
+        if not isinstance(report_json, str) or not isinstance(report_url, str) or bool(report_json) == bool(report_url):
+            raise ValueError('Provide exactly one Check B report')
+        if report_json:
+            raw = report_json
         else:
-            with urllib.request.urlopen(a.report_url, timeout=60) as response:
+            with urllib.request.urlopen(report_url, timeout=60) as response:
                 raw = response.read()
-        reading = json.loads(raw)
-        # Keep the complete supplied clean/blocked report for release-owner evidence.
-        result['reader_report'] = reading
+        inventory_path = a.evidence / 'inventory.json'
+        reading = projection(json.loads(raw), json.loads(inventory_path.read_text()), digest(inventory_path))
         verify(a.payload, a.evidence, reading, a.run_id, a.source_commit, a.tooling_commit, a.allowlist)
+        # Public Actions evidence contains only the accepted publication proof.
+        result['reader_report'] = reading
         result['clean'] = True
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        result['errors'].append(str(error))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # Never serialize raw input, private paths, access URLs or provider errors.
+        result['errors'].append('Check B publication evidence refused; inspect full evidence privately.')
     a.output.write_text(json.dumps(result, indent=2) + '\n')
     return 0 if result['clean'] else 1
 

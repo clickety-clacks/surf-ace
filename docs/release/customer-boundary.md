@@ -92,49 +92,59 @@ probe must report no tools or known private terms before product text is read.
 The only product context is the public README, package inventory, and text being
 read. Findings retain exact file, quote, reason, quote validation and any exact
 approval. Failed attempts retry once; rejected findings survive a clean retry.
-Reports bind the inventory digest, manifest digest, every asset digest, product
+Private full reports bind the inventory digest, manifest digest, every asset digest, product
 and tooling identity and original assembly run/attempt. Retain blocked reports
-as well as clean reports with release-owner evidence. A stand-in reader verifies
+as well as clean reports with private release-owner evidence. A stand-in reader verifies
 wiring only and cannot clear a real release.
 
-Submit Check B directly with `customer_reader_report_json`; no public report host
-or model credential is needed. Retain the full original report with release-owner
-evidence. For the dispatch copy, remove only the duplicate `skipped_files` list:
-the qualified inventory already retains every skipped file and reason. All
-findings, errors, blankness, read coverage and candidate identity fields stay
-unchanged and go through the same verifier.
+Submit only a clean public publication projection with
+`customer_reader_report_json`; no report host or model credential is needed.
+Keep the full original report, reader argv, local paths, access material and all
+retry diagnostics in private release-owner evidence. Do not upload that raw
+report to public Actions or a public report URL.
+
+Create the projection privately against the exact qualified inventory:
 
 ```sh
-python3 - <<'PYTHON'
-import json
-from pathlib import Path
-report = json.loads(Path("check-b.json").read_text())
-report.pop("skipped_files", None)
-Path("check-b-dispatch.json").write_text(json.dumps(report, separators=(",", ":")))
-PYTHON
+python3 scripts/release/customer-boundary/publication_projection.py \
+  --report check-b.json --inventory inventory.json \
+  --output check-b-publication.json
 
 gh workflow run release-tightbeam.yml --ref "$TOOLING_TAG" \
   -f phase=publish-prepared \
   -f product_tag="$PRODUCT_TAG" -f tooling_tag="$TOOLING_TAG" \
   -f product_commit="$PRODUCT_COMMIT" -f prepared_run_id="$PREPARED_RUN_ID" \
   -f qualification_artifact_id="$QUALIFICATION_ARTIFACT_ID" \
-  -F customer_reader_report_json=@check-b-dispatch.json
+  -F customer_reader_report_json=@check-b-publication.json
 ```
 
-Alternatively, an already authorized owner-controlled report URL can be supplied
-as `customer_reader_report_url`. Supply exactly one transport; missing or
-ambiguous inputs are refused, as are malformed or mismatched reports. Input data
-enters the workflow through environment variables and quoted arguments, never
-shell source. Both transports feed the exact same evidence verifier.
+The helper retains only the existing verifier's publication fields: check and
+digest kind; package, source and inventory bindings; the known public candidate
+identity; blankness; the exact customer-surface read list; and clean/errors/findings
+state. Every finding keeps its file, exact quote and quote-exact state for the
+same immutable allowlist check. Reader explanations, approval annotations,
+command lines, model metadata, skip-list duplication and retry-call diagnostics
+are omitted. The helper refuses a blocked or mismatched report rather than
+clearing errors or findings. The full report remains private release-owner evidence. The qualified package
+inventory still records all skipped files without private reader diagnostics.
+
+Alternatively, an already authorized URL may serve only this same public-safe
+projection and contain no credentials or private access material. Supply exactly
+one transport; missing, ambiguous, malformed or mismatched input is refused.
+Actions reads the inputs directly from its authenticated `GITHUB_EVENT_PATH`
+file: raw report JSON and URLs never enter logged step env or shell arguments.
+The accepted public artifact contains only the projection. Refusal artifacts and
+logs use a fixed message and never serialize supplied content, URLs, paths or
+provider errors. Inspect the full evidence privately to diagnose a refusal.
+Both transports still feed the unchanged evidence verifier.
 
 GitHub documents a [65,535-character limit for workflow-dispatch inputs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
 Representative size evidence from the 17-surface published v0.3.12 inventory and
-a protocol stand-in reader (not a real model verdict): the full pretty report
-was 658,095 bytes because it repeated 3,136 skip rows. Removing only
-`skipped_files` and compacting JSON produced 2,148 ASCII characters; a sample
-complete dispatch request with the other release inputs was 2,614 characters.
-Measure the actual dispatch copy because paths, retries and findings vary. This
-is size evidence, not a new application limit or release acceptance.
+a protocol stand-in reader (not a real model verdict): the full private report
+was 658,095 bytes. Its public projection was 1,917 ASCII characters, and a sample
+complete dispatch request with the other release inputs was 2,361 characters.
+Measure the actual projection because surface names and approved findings vary.
+This is size evidence, not a new application limit or release acceptance.
 
 The same immutable tooling tag must be used for prepare and publish-prepared.
 Integrate this transport support before choosing that tooling tag and preparing;
@@ -152,7 +162,8 @@ stale evidence fails publication. Reports are checked against every manifest
 asset and approvals from the same immutable tooling. Existing candidate retention
 is seven days, so complete the handoff before its artifacts expire. Report
 transport uses the release owner's existing trust; it does not authenticate model
-authorship. Publication evidence retains the supplied clean or blocked B report.
+authorship. Public publication evidence retains only an accepted clean projection or a
+content-free refusal; keep all raw and blocked reader reports private.
 
 The existing final manifest, asset checksums and upgrade receipt checks run in
 qualification and again in publication. The existing smoke receipt creation,
