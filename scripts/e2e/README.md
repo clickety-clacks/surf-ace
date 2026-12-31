@@ -139,8 +139,9 @@ journey also sends the saved view after Done and background/foreground recovery.
 
 The display repair follow-up also drops Notes save receipts and asserts that the linked frame cannot append
 until its Notes receipt arrives. Because the dropped reply leaves the original
-request waiting on a live socket, it then disconnects the display once so the
-next connection replays the same persisted save and receives the receipt for
+request waiting on a live socket, it then disconnects the display once (waiting
+for an online listing at a later directory revision than before the disconnect,
+not the still-online old connection) so the next connection replays the same persisted save and receives the receipt for
 that commit; a bounded wait reports the delivery, pending and Notes-write state
 if the original is not delivered. Within that wait, an `offline` reply from
 `read` is accepted only while the deliberately dropped journal receipt has
