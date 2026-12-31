@@ -13,7 +13,7 @@ export async function exerciseDrawingRetention({ service, display, agent, expect
     const reader = await agent(service, 'retention-notes');
     const fleet = writer.welcome.fleetId;
     const call = async (peer, type, fields, response) => expect(await peer.ask(type, fields), response);
-    const record = n => ({ ...frame, sourceEpoch: 'retention-epoch', sourceSequence: String(n),
+    const record = n => ({ ...frame, sourceEpoch: 'fedcba9876543210fedcba9876543210', sourceSequence: String(n),
       sourceEventId: `retention-${n}`, entryId: `retention-entry-${n}`,
       frame: { ...frame.frame, frameId: `retention-frame-${n}`, contextKey: `retention-context-${n}` } });
     const append = n => call(writer.peer, 'annotation.append', { record: { ...record(n),
