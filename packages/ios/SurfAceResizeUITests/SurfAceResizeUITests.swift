@@ -174,7 +174,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertEqual(app.textViews.matching(identifier: "notes-text").firstMatch.value as? String, noteText)
         let baseline = inkPixelCount(canvas)
         drawStroke(on: canvas)
-        waitForInk(canvas, "Ink on the selected saved view") { $0 > baseline + minimumInk }
+        waitForInk(canvas, "Ink on the selected saved view") { $0 > baseline + self.minimumInk }
         app.buttons["notes-done"].tap()
         XCTAssertTrue(status.waitForExistence(timeout: 15))
         assertQuiet(status, "Done on the child never sends")
@@ -657,7 +657,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[newPaneViewMessage].exists)
         let blankBaseline = inkPixelCount(canvas)
         drawStroke(on: canvas)
-        waitForInk(canvas, "Blank sheet accepts ink") { $0 > blankBaseline + minimumInk }
+        waitForInk(canvas, "Blank sheet accepts ink") { $0 > blankBaseline + self.minimumInk }
         attachRecoveryScreenshot("Notes blank sheet with ink")
         composerButton(app, "Cancel").tap()
         XCTAssertTrue(app.buttons["notes-new"].waitForExistence(timeout: 15))
@@ -672,19 +672,19 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertFalse(undo.isEnabled, "A fresh note starts empty even on a previously marked view")
         let baseline = inkPixelCount(canvas)
         drawStroke(on: canvas)
-        waitForInk(canvas, "Composer ink is drawn on the captured view") { $0 > baseline + minimumInk }
+        waitForInk(canvas, "Composer ink is drawn on the captured view") { $0 > baseline + self.minimumInk }
         XCTAssertTrue(undo.isEnabled)
         composerButton(app, "Erase stroke").tap()
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.15))
             .press(forDuration: 0.15, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.85)))
-        waitForInk(canvas, "Erase stroke removes the crossed stroke") { $0 <= baseline + minimumInk }
+        waitForInk(canvas, "Erase stroke removes the crossed stroke") { $0 <= baseline + self.minimumInk }
         composerButton(app, "Draw").tap()
         undo.tap()
-        waitForInk(canvas, "Undo restores the erased stroke") { $0 > baseline + minimumInk }
+        waitForInk(canvas, "Undo restores the erased stroke") { $0 > baseline + self.minimumInk }
         composerButton(app, "Erase ink").tap()
-        waitForInk(canvas, "Erase ink clears every stroke") { $0 <= baseline + minimumInk }
+        waitForInk(canvas, "Erase ink clears every stroke") { $0 <= baseline + self.minimumInk }
         undo.tap()
-        waitForInk(canvas, "Undo restores ink after Erase ink") { $0 > baseline + minimumInk }
+        waitForInk(canvas, "Undo restores ink after Erase ink") { $0 > baseline + self.minimumInk }
         let text = app.textViews.matching(identifier: "notes-text").firstMatch
         text.tap()
         text.typeText(offlineDraftPrefix)
@@ -710,7 +710,7 @@ final class SurfAceResizeUITests: XCTestCase {
         dismissComposerKeyboard(app)
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8))
             .press(forDuration: 0.15, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.85)))
-        waitForInk(canvas, "A second stroke is added after reopening") { $0 > firstInk + minimumInk }
+        waitForInk(canvas, "A second stroke is added after reopening") { $0 > firstInk + self.minimumInk }
         let newestInk = inkPixelCount(canvas)
         closeNotes(app)
         openNotes(app)
@@ -719,7 +719,7 @@ final class SurfAceResizeUITests: XCTestCase {
         app.buttons[draft].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         XCTAssertEqual(text.value as? String, offlineNoteText, "Reopen shows the newest text, not an earlier park")
-        waitForInk(canvas, "Reopen shows the newest ink, not an earlier park") { $0 > newestInk - minimumInk }
+        waitForInk(canvas, "Reopen shows the newest ink, not an earlier park") { $0 > newestInk - self.minimumInk }
         attachRecoveryScreenshot("Newest draft text and ink after Close and reopen")
 
         // Park is private and quiet; the newest draft resumes after relaunch.
@@ -737,7 +737,7 @@ final class SurfAceResizeUITests: XCTestCase {
         resume.tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         XCTAssertEqual(text.value as? String, offlineNoteText, "Resume restores the newest typed text")
-        waitForInk(canvas, "Resume restores the newest ink") { $0 > newestInk - minimumInk }
+        waitForInk(canvas, "Resume restores the newest ink") { $0 > newestInk - self.minimumInk }
 
         // Quiet Done saves a revision on the device and creates no request.
         app.buttons["notes-done"].tap()
@@ -774,7 +774,7 @@ final class SurfAceResizeUITests: XCTestCase {
         app.buttons["Edit saved view"].tap()
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         XCTAssertEqual(text.value as? String, offlineNoteText, "Edit starts from the saved text")
-        waitForInk(canvas, "Edit starts from the saved ink on its clean view") { $0 > baseline + minimumInk }
+        waitForInk(canvas, "Edit starts from the saved ink on its clean view") { $0 > baseline + self.minimumInk }
         XCTAssertFalse(app.staticTexts[newPaneViewMessage].exists)
         text.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.9)).tap()
         text.typeText(revisionSuffix)
@@ -827,7 +827,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 15))
         let baseline = inkPixelCount(canvas)
         drawStroke(on: canvas)
-        waitForInk(canvas, "Ink on the first card capture") { $0 > baseline + minimumInk }
+        waitForInk(canvas, "Ink on the first card capture") { $0 > baseline + self.minimumInk }
         let text = app.textViews.matching(identifier: "notes-text").firstMatch
         text.tap()
         text.typeText(paneNoteText)
