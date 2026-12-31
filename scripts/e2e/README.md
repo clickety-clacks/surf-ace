@@ -384,3 +384,12 @@ Send and verifies one wake to the captured destination. It also pings after the
 last routed request drains, preserving the blocked feed and quiet scan assertions.
 This covers the serviced idle connection lifecycle, without a live heartbeat
 service or a release acceptance claim.
+
+The CLI journey covers known-target commands without a prior CLI `list`: split
+by full address and show by bare pane number, each from fresh agent state. Its
+scripted directory then removes the pane and the whole window in turn; both
+commands must report `address_not_found` with the exact requested address and
+send no invocation. The discovery path selects an online address from `list`
+and shows content there. This exercises the CLI behavior used by the operating
+skill; it does not establish that an agent follows the skill. No rendered or
+live-fleet acceptance is claimed.

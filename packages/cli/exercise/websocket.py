@@ -68,6 +68,8 @@ class Fleet:
         self.name = name
         self.owner = "first"
         self.online = True
+        self.window_present = True
+        self.pane_present = True
         self.history = []
         self.saved = {}
         self.blocked = asyncio.Event()
@@ -124,8 +126,9 @@ class Fleet:
                 window = {k: target[k] for k in ("installationId", "windowId", "windowGeneration")}
                 pane = {k: target[k] for k in ("paneId", "paneGeneration")}
                 await reply("directory", fleetId=self.name, revision=3, windows=[
-                    dict(window, windowLabel="a", online=self.online, panes=[dict(pane, paneLabel=1)]),
-                ])
+                    dict(window, windowLabel="a", online=self.online,
+                         panes=[dict(pane, paneLabel=1)] if self.pane_present else []),
+                ] if self.window_present else [])
                 continue
             if kind.startswith("annotation."):
                 await self.annotation(socket, message, reply)
@@ -458,11 +461,37 @@ async def exercise(binary, root):
             await child.communicate()
             return rows
 
-        assert (await call("list"))["fleetId"] == "A"
+        # Known targets: issue the requested command without a preceding CLI list.
+        # Each fresh state root proves no earlier discovery/cache is required.
+        # Internal directory resolution remains part of the requested command.
+        assert (await call("split", "a1", home=root / "direct-split"))["state"] == "committed"
+        assert "split" in a.commands
         url = "https://example.com/"
         pending = await call("show", "1", url)
         assert pending["state"] == "pending"
         assert (await call("status", pending["requestId"]))["state"] == "committed"
+
+        # A previously known pane, then its whole window, disappears. Report the
+        # requested address and never send an invocation to a substitute target.
+        for missing in ("pane", "window"):
+            a.pane_present = missing != "pane"
+            a.window_present = missing != "window"
+            for command in (("show", "1", url), ("split", "a1")):
+                before = a.commands.count("invoke")
+                error = await call(*command, code=1)
+                assert error["code"] == "address_not_found", error
+                assert error["message"] == f"No confirmed pane at {command[1]}", error
+                assert a.commands.count("invoke") == before
+            a.pane_present = a.window_present = True
+
+        # Discovery: when the address is unknown, list and select an online pane
+        # from its returned directory before showing content there.
+        directory = await call("list")
+        assert directory["fleetId"] == "A"
+        window = next(window for window in directory["windows"] if window["online"])
+        pane = window["panes"][0]
+        discovered = f'{window["windowLabel"]}{pane["paneLabel"]}'
+        assert (await call("show", discovered, url + "discovered"))["state"] == "pending"
         first, second = await asyncio.gather(
             call("show", "1", url + "one"),
             call("show", "a1", url + "two", home=root / "agent-second"),

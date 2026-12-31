@@ -1,6 +1,6 @@
 ---
 name: surf-ace
-description: Control Surf Ace displays through the standalone surf-ace CLI. Use for Surf Ace panes, windows, content, captures and annotations, and for any request to put, show, open or serve something in a pane given by number or label, such as "put example.com in pane 1 and the dashboard in 8", even if Surf Ace is not named. Pane labels are the ones shown on the displays, such as 8, a1 or aa100. Look them up with surf-ace list.
+description: Control Surf Ace displays through the standalone surf-ace CLI. Use for Surf Ace panes, windows, content, captures and annotations, and for any request to put, show, open or serve something in a pane given by number or label, such as "put example.com in pane 1 and the dashboard in 8", even if Surf Ace is not named. Pane labels are the ones shown on the displays, such as 8, a1 or aa100. Run commands directly on a given pane number or full pane or window address. Use surf-ace list only when the target needs discovery or clarification.
 ---
 
 # Surf Ace
@@ -13,15 +13,26 @@ Bonjour. Deployment settings live outside this guide.
 ## List, show, check status, and capture
 
 ```sh
-surf-ace list
 surf-ace show 114 https://example.com/
 surf-ace show bg114 --markdown document.md
 surf-ace status REQUEST_ID
 surf-ace capture bg114 --out pane.png
 ```
 
-Choose an online pane from the directory. Use its bare number or full
-address. Websites open directly in the pane's browser. Use `--html`,
+Given a pane number or full pane or window address, run the requested
+command directly, such as `show 114 URL` or `split bg114`, without a prior
+`list`. If it fails with `address_not_found`, report the exact missing pane
+or window from the error. Use `surf-ace list` if the user wants to pick another.
+Use `surf-ace list` first only when the target needs discovery or clarification,
+such as "the dashboard pane"; choose the matching address, then run the command.
+
+```sh
+# Discover an address only when the target is unclear.
+surf-ace list
+# Then use the chosen address with the requested command.
+```
+
+Websites open directly in the pane's browser. Use `--html`,
 `--markdown`, `--image`, `--pdf`, `--video`, or `--canvas` for authored files.
 The pane shows who pushed its content. Name your product with the global
 `--provider NAME` option and the conversation with `--chat NAME` on `show`,
