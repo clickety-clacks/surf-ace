@@ -1384,9 +1384,16 @@ productExercise: try {
         const oldListing = await exchange("notes.list", { filter: { legacyFrameId: oldPeerNote.revision.views[0].origin.frameId } });
         assert.equal(oldListing.notes.length, 1);
         oldFamily = await exchange("notes.get", { noteId: oldListing.notes[0].noteId });
-        const oldRevision = oldFamily.revisions.find(revision => revision.views.some(view =>
-          view.origin.frameId === oldPeerNote.revision.views[0].origin.frameId));
+        // The store mints this revision from the bare journal append: the original
+        // record is kept under legacy.record and the frame ID becomes the view ID.
+        // Its view origin carries window/pane/entry/source, not the display's frameId.
+        const oldFrameId = oldPeerNote.revision.views[0].origin.frameId;
+        const oldRevision = oldFamily.revisions.find(revision => revision.legacy?.record?.frame?.frameId === oldFrameId);
         assert(oldRevision, "Bare journal receipt has an authoritative saved original");
+        assert.equal(oldRevision.legacy.record.sourceEventId, oldEvent, "The saved original is the received journal event");
+        assert.deepEqual(canonicalWireRecord(oldRevision.legacy.record), canonicalWireRecord(oldCapture.record),
+          "The store keeps the display's original appended frame");
+        assert.equal(oldRevision.views[0]?.viewId, oldFrameId, "The saved original has a portable view for that frame");
         await exchange("notes.send", { requestId: "e2e-oldpeer-original-request", noteId: oldRevision.noteId,
           revisionId: oldRevision.revisionId, viewId: oldRevision.views[0].viewId });
         await exchange("notes.accept", { requestId: "e2e-oldpeer-original-request", responderId: "e2e-oldpeer-responder" });
