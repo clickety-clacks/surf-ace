@@ -3,8 +3,8 @@
 Surf Ace is a fleet of agent-driven displays. The fleet service owns durable
 names and forwards commands. Each display owns its layout, work, and
 presentation, and opens one outbound connection to the service. Electron
-displays run on Linux and macOS. The Apple redesign covers iOS, iPadOS and
-visionOS. Apple TV remains frozen and is excluded from this release.
+displays run on Linux and macOS. iOS, iPadOS and visionOS are supported.
+Apple TV is unsupported in this release.
 
 ## Use the CLI
 
@@ -36,8 +36,8 @@ Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
 - The Linux server archive includes `docs/OPERATIONS.md` for preparing the
   separate primary and witness databases and starting the packaged service.
 - Linux appliances also use the matching compositor archive.
-- iPad TestFlight builds come from Xcode Cloud. Use the build for the exact
-  release source commit.
+- Apple builds are distributed separately from desktop downloads. If you have
+  received a beta invitation, install the Apple app through TestFlight.
 
 ## Upgrade
 

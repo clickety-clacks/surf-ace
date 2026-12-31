@@ -12,6 +12,7 @@ from urllib.parse import quote as urlquote, urlsplit
 
 from customer_boundary import digest, finish
 from public_reference import fetch, proof, resolve
+from public_surf_ace import proof as surf_ace_proof
 
 RECORD = re.compile(r'\b(?:wi|asg|att|art|dr|s)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b')
 FLAGS = re.compile(r'(?<![\w-])--[a-z][a-z0-9-]*')
@@ -43,6 +44,20 @@ def check(inventory):
     texts = inventory['texts']
     surfaces = [json.loads(text)['result'] for name, text in texts.items() if name.startswith('cli-help/')]
     helps = {row['name']: row['usage'] for surface in surfaces for row in surface['commands']}
+    apple_proof = inventory.get('public_surf_ace')
+    if apple_proof is not None:
+        try:
+            if not any(name.endswith('.app/SurfAceOperatingSkill/SKILL.md') for name in texts):
+                raise ValueError('Public CLI proof requires an Apple bundle inventory')
+            if surfaces:
+                raise ValueError('Public CLI proof is only for Apple inventories without packaged CLI help')
+            if surf_ace_proof() != apple_proof:
+                raise ValueError('Inventoried public Surf Ace proof differs from public release')
+            surfaces = [apple_proof['surface']]
+            helps = {name: row['command']['usage'] for name, row in apple_proof['command_help'].items()}
+            report['public_surf_ace'] = apple_proof
+        except Exception as error:
+            report['errors'].append(str(error))
     global_flags = {'--help'} | {flag for surface in surfaces for option in surface['global']['options'] for flag in FLAGS.findall(option)}
     files = {row['file']: row for row in inventory['files']}
     release_files = inventory.get('release_files', {})
@@ -125,6 +140,9 @@ def check(inventory):
                 while tokens and tokens[0] in ('--service', '--state-root', '--provider'):
                     tokens = tokens[2:]
                 if not tokens or tokens == ['--help']:
+                    if apple_proof is not None and report.get('public_surf_ace'):
+                        resolved(name, code, 'Global help from pinned public Surf Ace package',
+                                 pin=apple_proof['pin'])
                     continue
                 if tokens[0] in ('help', 'schema'):
                     target = ' '.join(tokens[1:])
@@ -138,6 +156,11 @@ def check(inventory):
                 else:
                     command = max(choices, key=len)
                     allowed = global_flags | set(FLAGS.findall(helps[command]))
+                    if apple_proof is not None and report.get('public_surf_ace'):
+                        entry = apple_proof['command_help'][command]
+                        resolved(name, code, 'Command resolves against pinned public Surf Ace package help',
+                                 command=command, pin=apple_proof['pin'],
+                                 help_entry_sha256=hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest())
                     for flag in FLAGS.findall(native[1]):
                         if flag not in allowed:
                             finding(name, code, f'Flag {flag} absent from packaged command help')
