@@ -218,9 +218,9 @@ unrequested. The parent keeps its answered first view and reply, and its second 
 request B. Like the prior-delivered case, it is not selected by the basic Apple
 adapter and needs explicit release-qualification selection.
 
-These are authored assertions written against PR 352 source
-`9a798a6d6259e3ef3bea1ac4037115ff58f1e72e`; they are not compiled or executed
-evidence. Limits: the Resize UI target builds for iPhone and iPad only, so
+These are authored assertions reconciled with PR 352 source
+`73887132c79154462a5db46c99965e7823cbd9c3` (per-draft write queue, selected-view
+request reuse); they are not compiled or executed evidence. Limits: the Resize UI target builds for iPhone and iPad only, so
 Vision Pro blank-sheet and composer behavior is not covered by this journey.
 Offline coverage cannot observe fleet receipt, agent acceptance or replies.
 Request identity is not visible in the UI, so the journey checks a stable saved
