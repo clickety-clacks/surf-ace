@@ -357,7 +357,7 @@ without transmitting it.
 The desktop narrow-controls journey (`packages/electron/proof/narrow-controls.mjs`)
 keeps the 512x384 Markdown and HTML panes on one line beside the label and
 checks that Blank sheet and Recent notes appear there as icons, keeping their
-names, tooltips and 44x44 targets. The real mouse on each opens an empty draft or the
+names, tooltips and 44x44 targets. The real mouse on each opens an empty draft ready to write in (no preparation error) or the
 Notes lists, and afterwards the controls and label stay where they were. In the whole
 window, before and after, both show their words.
 The accept fixture uses the service's explicit-claim receipt entity (acceptance ID),

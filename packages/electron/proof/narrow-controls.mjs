@@ -390,8 +390,18 @@ try {
       })()`));
       await screen(`${what.replaceAll(/\W+/g, "-")}-${name === "Blank sheet" ? "blank" : "recent"}`);
       if (name === "Blank sheet") {
-        assert(opened.draft && opened.writable && opened.text === "", `${what}: Blank sheet did not open an empty draft to write in: ${JSON.stringify(opened)}`);
-        await until(`${what}: the blank draft can be cancelled`, () => notesPage(`!document.getElementById("cancel").disabled`));
+        assert(opened.draft, `${what}: Blank sheet did not open a draft: ${JSON.stringify(opened)}`);
+        // Ready to write means the text and Done accept input, not only a shown sheet: it is disabled while
+        // the blank image is prepared, and a failed preparation reports an error (with Cancel still enabled).
+        const editing = await until(`${what}: the blank draft ready to write in`, () => notesPage(`(() => {
+          const text = document.getElementById("text"), error = document.getElementById("error").textContent;
+          if (error) return { error };
+          return !text.hidden && !text.readOnly && !text.disabled && !document.getElementById("done").disabled &&
+            !document.getElementById("tools").hidden && { text: text.value };
+        })()`));
+        assert(!editing.error, `${what}: Blank sheet failed to prepare: ${editing.error}`);
+        assert.equal(editing.text, "", `${what}: the blank draft is not empty`);
+        assert(await notesPage(`!document.getElementById("cancel").disabled`), `${what}: the blank draft cannot be cancelled`);
         await notesPage(`document.getElementById("cancel").click(), 1`);
         await until(`${what}: the blank draft cancelled`, () => notesPage(`document.getElementById("tools").hidden`));
       } else assert(!opened.draft && !opened.writable, `${what}: Recent notes opened a draft: ${JSON.stringify(opened)}`);
