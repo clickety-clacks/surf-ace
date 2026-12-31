@@ -204,7 +204,9 @@ checks that recent notes still list the earlier saved drawing, then exercises a
 Blank sheet with ink and Cancel, and a new note on the view with ink, stroke
 erase, Erase ink, Undo and typed text. Ink is checked by counting composer-ink
 pixels in the canvas. Park and Cancel add no saved revision; the parked draft
-resumes after relaunch with its text and ink; its picture is checked only once
+resumes after relaunch with its text and ink (each step from relaunch to the
+quiet Done save has a named 60s limit that reports the desktop's DevTools targets
+and private drafts on disk); its picture is checked only once
 that same draft is ready (each read bounded by the remaining deadline with its
 own request ID, reporting the last read and composer state), and must be the
 draft's original clean image at its own size. Before parking, the journey closes
