@@ -1717,19 +1717,52 @@ productExercise: try {
         chrome.close();
         await stop(desktop);
         desktop = launch(buildB, "desktop-notes-composer.log");
-        ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
-        await until(() => call("list"), value => value.windows?.[0]?.online);
-        const afterRelaunch = await localState();
+        // From relaunch to the quiet Done save every wait is bounded and named:
+        // a stalled step reports itself, the composer windows the desktop
+        // exposes and the private drafts on disk, instead of waiting until the
+        // job is canceled. The diagnostic is printed when the limit passes.
+        const relaunchStep = async (what, operation, timeout = 60_000) => {
+          // The deadline is latched before any evidence is collected: once it
+          // passes, a late result cannot resume the journey.
+          let timer;
+          const expired = Symbol("expired");
+          const outcome = await Promise.race([
+            Promise.resolve().then(operation).then(value => ({ value })),
+            new Promise(resolve => { timer = setTimeout(() => resolve(expired), timeout); }),
+          ]).finally(() => clearTimeout(timer));
+          if (outcome !== expired) return outcome.value;
+          // Evidence collection as a whole is bounded and never throws.
+          const evidence = await Promise.race([
+            Promise.all([
+              (async () => {
+                const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n");
+                const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5_000) });
+                return (await response.json()).map(({ type, title, url }) => ({ type, title, page: new URL(url).pathname + new URL(url).search }));
+              })().catch(error => `unavailable: ${error}`),
+              (async () => draftsOf(await localState()).map(draft => ({ id: draft.id, text: draft.text,
+                strokes: draft.frame?.strokes?.length })))().catch(error => `unavailable: ${error}`),
+            ]).then(([targets, drafts]) => ({ targets, drafts })),
+            pause(10_000).then(() => "evidence collection did not finish within 10000ms"),
+          ]).catch(error => `evidence collection failed: ${error}`);
+          let detail;
+          try { detail = JSON.stringify(evidence); } catch (error) { detail = `unserializable evidence: ${error}`; }
+          const error = new Error(`After the composer relaunch, ${what} did not finish within ${timeout}ms: ${detail}`);
+          console.error(error.message);
+          throw error;
+        };
+        ({ socket: chrome } = await relaunchStep("chrome discovery", () => debugTarget(({ url }) => url.endsWith("/chrome.html"))));
+        await relaunchStep("fleet reconnect", () => until(() => call("list"), value => value.windows?.[0]?.online));
+        const afterRelaunch = await relaunchStep("relaunched private draft read", () => localState());
         assert.deepEqual(draftsOf(afterRelaunch).find(draft => draft.id === original.id), parked,
           "A parked private draft survives relaunch unchanged");
         assert.equal(draftsOf(afterRelaunch).find(draft => draft.id === closedDraft.id)?.text, "Parked by closing the window");
         assert.deepEqual(afterRelaunch.notes.records.map(note => note.revision.revisionId), recordsBefore);
 
-        await pressOverlay(secondLabel, "Recent notes");
-        notes = await composer();
-        await notes.resume(original.id);
-        await until(() => composerText(notes), value => value === "Composer typed note");
-        assert.equal(await notes.run("active?.id"), original.id);
+        await relaunchStep("Recent notes from the pane", () => pressOverlay(secondLabel, "Recent notes"));
+        notes = await relaunchStep("composer discovery", () => composer());
+        await relaunchStep("Resume of the parked draft", () => notes.resume(original.id));
+        await relaunchStep("resumed draft text", () => until(() => composerText(notes), value => value === "Composer typed note"));
+        assert.equal(await relaunchStep("resumed draft identity", () => notes.run("active?.id")), original.id);
         // The viewer sets the text and active draft before it decodes the
         // captured image; it marks the same draft ready only after painting.
         const resumeDeadline = Date.now() + 30_000;
@@ -1752,9 +1785,10 @@ productExercise: try {
         assert(resumed.picture?.width > 0, `Resume paints the draft's captured view: ${JSON.stringify(resumed)}`);
         assert(resumed.picture.sameImage, "Resume paints the draft's original clean image");
         assert.deepEqual(resumed.canvas, [resumed.picture.width, resumed.picture.height], "The sheet takes the captured view's size");
-        await notes.press("done");
-        const doneState = await until(localState, state => !draftsOf(state).some(draft => draft.id === original.id) &&
-          state.notes.records.some(note => !recordsBefore.includes(note.revision.revisionId)));
+        await relaunchStep("Done press", () => notes.press("done"));
+        const doneState = await relaunchStep("quiet Done save", () => until(localState, state =>
+          !draftsOf(state).some(draft => draft.id === original.id) &&
+          state.notes.records.some(note => !recordsBefore.includes(note.revision.revisionId))));
         const saved = doneState.notes.records.find(note => !recordsBefore.includes(note.revision.revisionId));
         assert.equal(saved.revision.text, "Composer typed note");
         assert.equal(saved.requestId, undefined, "Done never creates a request");
