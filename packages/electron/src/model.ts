@@ -104,6 +104,7 @@ type FleetOwnership = {
   offeredWindows: string[];
 };
 export type State = {
+  noteDrafts?: import("./notes/composer.js").NoteDraft[];
   notes?: import("./notes/outbox.js").NotesOutbox;
   notesMigration?: import("./notes/outbox.js").NoteMigration[];
   notesMigrationFailures?: Record<string, string>;

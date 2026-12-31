@@ -4,6 +4,7 @@ import type { AnnotationSource, CompletedAnnotationFrame } from "../annotations/
 
 export type LocalNote = {
   localId?: string;
+  composerDraftId?: string;
   migration?: NoteMigration;
   remoteVerified?: boolean;
   originalRevision?: NotesRevision;
@@ -16,6 +17,7 @@ export type LocalNote = {
   revision: NotesRevision;
   assets: Record<string, string>;
   requestId?: string;
+  requestViewId?: string | null;
   saveReceipt?: NotesReceipt;
   sendReceipt?: NotesReceipt;
   history?: Pick<NotesGot, "requests" | "replies">;
@@ -35,9 +37,9 @@ return createHash("sha256").update(JSON.stringify({
 
 /** The local transaction retains the exact bytes and identities, independently of windows and journal staging. */
 export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, source: AnnotationSource,
-  origin: Record<string, unknown>, send = false): LocalNote {
+  origin: Record<string, unknown>, send = false, text?: string): LocalNote {
   const sourceKey = `${source.windowRef}/${source.paneRef}/${frame.frameId}`;
-  const fingerprint = noteFingerprint(frame);
+  const fingerprint = text === undefined ? noteFingerprint(frame) : createHash("sha256").update(noteFingerprint(frame)).update(text).digest("hex");
   const previous = outbox.records.findLast(record => record.sourceKey === sourceKey ||
     record.revision.views.some(view => view.origin.frameId === frame.frameId));
   let note = outbox.records.find(record => record.fingerprint === fingerprint &&
@@ -53,6 +55,7 @@ export function saveNote(outbox: NotesOutbox, frame: CompletedAnnotationFrame, s
     };
     note = { localId: randomUUID(), savePrepared: false, sourceKey, fingerprint, fleetId: previous?.fleetId ?? source.fleetId, assets, revision: {
       noteId: previous?.revision.noteId ?? randomUUID(), revisionId: randomUUID(), parentRevisionId: previous?.revision.revisionId ?? null, savedAt: frame.updatedAt,
+      ...(text === undefined ? {} : { text }),
       views: [{ viewId: randomUUID(), formatVersion: 1, coordinateSpace: "viewport-points",
         viewport: frame.viewport, presentationRevision: frame.presentationRevision,
         cleanImage: asset(frame.image), markedPreview: asset(frame.markedPreview), strokes: frame.strokes,

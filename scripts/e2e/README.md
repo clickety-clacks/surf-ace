@@ -194,6 +194,34 @@ history and checks the exact original IDs/revisions through both the old alias
 and new UUID after display restart and association; the check is not optional
 when aliases are absent.
 
+Step 3 extends the same desktop journey with the Electron Notes composer,
+driven through the pane's New note on this view, Blank sheet, Recent notes and
+Notes marker controls and real pointer and text input in the composer window. A new note
+starts empty on an already marked view; typed text, ink, undo, Erase ink and
+Cancel are checked against the private `noteDrafts` state. An agent push still
+displays in the pane while the composer is open; the draft keeps its original
+captured entry and image, and Note new view offers the new content as a
+separate empty draft. Park and closing the composer window keep private drafts
+across relaunch without any outbox record. Done and blank-sheet Done are durable
+in the fleet store with no request. Recent notes reopens a saved view with its
+reply. An offline Send from the pane marker keeps the exact saved revision and
+one request identity through Retry sync, acceptance and reply, and a later Edit
+saves a parent-linked child that keeps the saved view ID and clean image without
+changing the sent revision, request or reply. A regression case makes the
+profile's staging path a directory so private autosaves fail deterministically
+(not a stall), then opens Recent notes from the pane: the original draft stays
+active with its newest text and ink, and no replacement draft, preview, note or
+request is committed. After the fixture is removed the same transition flushes
+those edits and they resume intact. A second case makes edits while autosave
+fails and drains those autosaves, then holds Done's write on the existing
+staging FIFO while Done is the composer's only pending command, and presses
+Recent notes once the composer has received that request. Closing the FIFO's reader
+fails the held write. The draft must stay active with its latest text and ink,
+nothing is saved, and an ordinary Done retry saves them quietly. Because the pane's draw control now opens the composer, the Step 1/2
+sections enter the transitional pane drawing path through the pane's own
+drawing toggle, and Send after Done uses the saved note's Send in the composer.
+These are authored assertions; syntax checks do not establish a journey pass.
+
 The CLI journey also exercises Notes through the real executable and a scripted
 store: quiet saved work versus a blocking Send wait, unassigned list filters,
 exact sent revision and verified image downloads after an edit, separate

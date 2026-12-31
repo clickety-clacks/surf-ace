@@ -1,0 +1,8 @@
+:root { color-scheme: dark; font: 16px system-ui; background: #16191f; color: #f3f4f6; }
+body { margin: 18px; } header { display: flex; align-items: center; gap: 16px; } h1 { font-size: 22px; } h2 { font-size: 16px; }
+main { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 20px; } aside { overflow-wrap: anywhere; }
+button { font: inherit; padding: 7px 10px; margin: 3px; cursor: pointer; } aside button { display: block; width: 100%; text-align: left; }
+textarea { box-sizing: border-box; width: 100%; min-height: 90px; font: inherit; margin: 10px 0; padding: 10px; }
+canvas { width: 100%; height: auto; background: white; touch-action: none; } #tools { position: sticky; top: 0; background: #16191f; }
+#error { color: #ff9b8b; white-space: pre-wrap; } #context, #replies { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 12px; }
+[hidden] { display: none !important; }

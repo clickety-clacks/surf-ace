@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open as openFile, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -582,6 +582,93 @@ productExercise: try {
     }
     try {
       const profileStore = join(profile, "outbound", "installation.json");
+      // specs/notes.md Step 3 routes the pane's New note control to the Notes
+      // composer. Step 1/2 preservation keeps exercising the transitional pane
+      // drawing path through the pane's own drawing toggle, as the offline
+      // window journey already does; it adds no production hook.
+      const paneViews = new Map();
+      async function paneViewId(paneLabel) {
+        if (!paneViews.has(paneLabel)) {
+          const listed = await call("list");
+          const target = listed.windows.flatMap(window => window.panes.map(pane => ({ window, pane })))
+            .find(({ window, pane }) => `${window.windowLabel}${pane.paneLabel}` === paneLabel);
+          assert(target, `Pane ${paneLabel} is listed`);
+          const state = JSON.parse(await readFile(profileStore, "utf8")).state;
+          const named = state.names.find(window => window.windowId === target.window.windowId);
+          const ref = named?.panes.find(pane => pane.paneId === target.pane.paneId)?.ref;
+          const flat = tree => "ref" in tree ? [tree] : tree.children.flatMap(flat);
+          const local = flat(state.windows.find(window => window.ref === named?.ref)?.tree ?? { children: [] })
+            .find(pane => pane.ref === ref);
+          assert(local, `Pane ${paneLabel} has a stable local pane ID`);
+          paneViews.set(paneLabel, local.blankEntryId);
+        }
+        return paneViews.get(paneLabel);
+      }
+      const toggleLegacyDrawing = async (paneLabel = label) =>
+        evaluate(`void toggleDrawing(${JSON.stringify(await paneViewId(paneLabel))})`);
+      // The Notes composer is its own window. Drive it with real pointer and
+      // text input; its persisted state is the installation file.
+      async function composer() {
+        const { socket } = await debugTarget(({ url }) => url.endsWith("/notes.html"));
+        const run = async (expression) => (await command(socket, "Runtime.evaluate",
+          { expression, returnByValue: true, awaitPromise: true })).result.value;
+        const mouse = (type, x, y, buttons) => command(socket, "Input.dispatchMouseEvent",
+          { type, x, y, button: "left", buttons, clickCount: 1 });
+        const click = async (locate) => {
+          const [x, y] = await until(() => run(`(() => {
+            const node = (${locate})();
+            if (!node || node.disabled || !node.offsetParent) return;
+            node.scrollIntoView({ block: "center" });
+            const rect = node.getBoundingClientRect();
+            return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+          })()`), Boolean);
+          await mouse("mousePressed", x, y, 1);
+          await mouse("mouseReleased", x, y, 0);
+        };
+        return {
+          run,
+          press: (id) => click(`() => document.getElementById(${JSON.stringify(id)})`),
+          openSaved: (revisionId) => click(`() => document.querySelectorAll("#recent button")[
+            state.notes.findIndex(note => note.id === ${JSON.stringify(revisionId)})]`),
+          resume: (draftId) => click(`() => document.querySelectorAll("#drafts button")[
+            state.drafts.findIndex(draft => draft.id === ${JSON.stringify(draftId)})]`),
+          async type(value) {
+            await click(`() => document.getElementById("text")`);
+            await command(socket, "Input.insertText", { text: value });
+          },
+          async ink(offset = 0) {
+            const [left, top] = await until(() => run(`(() => {
+              const sheet = document.getElementById("sheet");
+              if (sheet.hidden || !sheet.width || !ready) return; // input opens once the view has painted
+              sheet.scrollIntoView({ block: "center" });
+              const rect = sheet.getBoundingClientRect();
+              return [rect.x + rect.width * 0.25, rect.y + rect.height * 0.35];
+            })()`), Boolean);
+            await mouse("mousePressed", left + offset, top, 1);
+            await mouse("mouseMoved", left + offset + 60, top + 30, 1);
+            await mouse("mouseMoved", left + offset + 110, top + 45, 1);
+            await mouse("mouseReleased", left + offset + 110, top + 45, 0);
+          },
+          async close() {
+            // Closing the composer window parks its active draft (notes README).
+            await run("void window.close()").catch(() => {});
+            await until(() => targetList().then(items => !items.some(({ url }) => url.endsWith("/notes.html"))), Boolean);
+            socket.close();
+          },
+        };
+      }
+      // Step 3 replaces the pane's after-Done Send with Send on the saved view
+      // in the composer, reached through the pane's Notes marker.
+      async function sendSavedView(paneLabel, revisionId) {
+        await pressOverlay(paneLabel, "Notes");
+        const notes = await composer();
+        await notes.openSaved(revisionId);
+        await until(() => notes.run('!document.getElementById("saved-actions").hidden'), Boolean);
+        await notes.press("send-saved");
+        await until(async () => JSON.parse(await readFile(profileStore, "utf8")).state.notes.records
+          .find(note => note.revision.revisionId === revisionId)?.requestId, Boolean);
+        await notes.close();
+      }
       if (process.env.SURF_ACE_TEST_LOCAL_SAVE_FAILURE === "1") {
         const observer = spawn(cli, ["--service", address, "--state-root", join(out, "fence-reader"),
           "annotations", "watch", "--consumer-id", "drawing-save-fence"], { stdio: ["ignore", "pipe", "pipe"] });
@@ -592,7 +679,7 @@ productExercise: try {
         createInterface({ input: observer.stdout }).on("line", (line) => journal.push(JSON.parse(line)));
         await until(() => journal.find(({ type }) => type === "annotation.watching"), Boolean);
 
-        await clickControl("Draw on pane");
+        await toggleLegacyDrawing();
         await drawStroke(await strokePosition());
         await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 1);
         const draftBase = await screenshot("open-pdf-draft-base.png", ["b54f1f"]);
@@ -607,7 +694,7 @@ productExercise: try {
         assert.deepEqual([draftPaint.width, draftPaint.height], [draftBase.width, draftBase.height]);
         await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))');
         await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
-        await clickControl("Draw on pane");
+        await toggleLegacyDrawing();
         console.log("An open PDF draft captured its frozen page with and without live strokes. Opened a fresh draft for the held-write proof.");
         const stroke = await strokePosition();
         const fifo = profileStore + ".new";
@@ -621,7 +708,7 @@ productExercise: try {
             readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
           (waits) => waits.includes("wait_for_partner"));
           console.log("The stroke flush is blocked on the private staging pipe.");
-          await clickControl("Done");
+          await toggleLegacyDrawing();
           await until(() => evaluate("toggling.size === 1 && drawings.size === 1"), Boolean);
           await rename(fifo, releasedFifo);
           movedPipe = true;
@@ -681,7 +768,7 @@ productExercise: try {
       const capturedBeforeDrawing = await screenshot("recovered.png", ["206c9e"], secondLabel);
       assert.equal(capturedBeforeDrawing.entryId, loaded.entryId);
 
-      await clickControl("Draw or save annotation", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       const stroke = await strokePosition();
       // Step 1: an agent push must leave the person's frozen drawing usable.
       await drawStroke(stroke);
@@ -733,7 +820,7 @@ productExercise: try {
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online === false);
-      await clickControl("Draw or save annotation", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       const statePath = join(profile, "outbound", "installation.json");
       const localState = async () => JSON.parse(await readFile(statePath, "utf8")).state;
       const queued = await until(async () => {
@@ -930,22 +1017,23 @@ productExercise: try {
       id = await windowId();
       // A second Draw on the same view starts empty; Done emits no empty record.
       const recordsBeforeEmpty = journal.filter(({ type }) => type === "annotation.record").length;
-      await clickControl("Draw on pane", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       await until(() => evaluate("[...drawings.values()][0]?.strokes.length"), (count) => count === 0);
-      await clickControl("Done", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
-      await clickControl("Draw on pane", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       const fresh = await strokePosition();
       await drawStroke([fresh[0], fresh[1] + 60], true);
       const freshCapture = await screenshot("fresh-draft.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings");
       partitioned = true;
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), value => value.windows?.[0]?.online === false);
-      await clickControl("Done", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       const savedBeforeSend = (await localState()).notes.records.at(-1);
       assert.equal(savedBeforeSend.requestId, undefined);
-      await clickControl("Send", secondLabel); // send the completed view, without reopening Draw
+      // Send the completed view from its saved note, without reopening Draw.
+      await sendSavedView(secondLabel, savedBeforeSend.revision.revisionId);
       await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
       const pendingSend = await until(async () => (await localState()).notes.records.find(note =>
         note.requestId), Boolean);
@@ -1120,9 +1208,9 @@ productExercise: try {
         partitioned = true;
         for (const socket of desktopSockets) socket.terminate();
         await until(() => call("list"), value => value.windows?.[0]?.online === false);
-        await clickControl("Draw on pane", secondLabel);
+        await toggleLegacyDrawing(secondLabel);
         await drawStroke(await strokePosition(), true);
-        await clickControl("Done", secondLabel);
+        await toggleLegacyDrawing(secondLabel);
         await until(() => evaluate('!document.querySelector("canvas.drawing")'), Boolean);
         return structuredClone((await localState()).notes.records.at(-1));
       }
@@ -1134,7 +1222,7 @@ productExercise: try {
         note.revision.noteId === rejectNoteId)?.failure);
       await until(noteStatusText, text => text?.includes("Retry"));
       const independentNote = await saveAnotherOfflineDrawing();
-      await clickControl("Send", secondLabel);
+      await sendSavedView(secondLabel, independentNote.revision.revisionId);
       const independentRequest = (await localState()).notes.records.find(note =>
         note.revision.revisionId === independentNote.revision.revisionId).requestId;
       assert(independentRequest);
@@ -1295,7 +1383,7 @@ productExercise: try {
       if (primaryControl) {
         ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
         id = await windowId();
-        await clickControl("Draw or save annotation", secondLabel);
+        await toggleLegacyDrawing(secondLabel);
         const stroke = await strokePosition();
         const [joinedSocket] = desktopSockets;
         assert.equal(desktopSockets.size, 1);
@@ -1305,7 +1393,7 @@ productExercise: try {
         try {
           await until(serviceLog, (log) => log.includes('"type":"storeUnavailable"'));
           await drawStroke(stroke, true);
-          await clickControl("Draw or save annotation", secondLabel);
+          await toggleLegacyDrawing(secondLabel);
           queuedAfterLoss = await until(async () => (await localState()).annotations.windows.flatMap(({ pending }) => pending)
             .find(({ frame }) => frame?.entryId === loaded.entryId && frame.frameId !== queued.frame.frameId), Boolean);
         } finally {
@@ -1324,9 +1412,9 @@ productExercise: try {
       id = await windowId();
       let rejectedFrame;
       rejectFrame = (record) => { rejectedFrame = record; };
-      await clickControl("Draw or save annotation", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       await drawStroke(await strokePosition(), true);
-      await clickControl("Draw or save annotation", secondLabel);
+      await toggleLegacyDrawing(secondLabel);
       const gapRead = await until(() => call("read", secondLabel), (value) => value.annotation?.delivery === "gap");
       assert(gapRead.annotation.saved);
       const deliveryGap = await until(() => journal.find(({ record }) => record?.sourceEventId === rejectedFrame.sourceEventId), Boolean);
@@ -1335,6 +1423,399 @@ productExercise: try {
       assert.equal((await screenshot("drawing-after-rejection.png", ["206c9e", "f2654c"], secondLabel, "--include-drawings")).entryId, loaded.entryId);
       console.log("A correlated frame rejection produced a same-sequence journal gap, and read and capture still showed the saved drawing.");
 
+      // specs/notes.md Step 3: the composer holds its own captured view while
+      // the pane keeps receiving content. Private drafts support typed text,
+      // ink, undo, erase, cancel and park/resume across relaunch. Done is a
+      // quiet durable save; Send keeps its exact revision and request through
+      // retry; the pane marker and Recent notes reopen saved views and replies.
+      {
+        const draftsOf = state => state.noteDrafts ?? [];
+        const draftById = async draftId => draftsOf(await localState()).find(draft => draft.id === draftId);
+        const draftIds = async () => new Set(draftsOf(await localState()).map(draft => draft.id));
+        const newDraft = async known => draftsOf(await until(localState, state =>
+          draftsOf(state).some(draft => !known.has(draft.id)))).find(draft => !known.has(draft.id));
+        const recordOf = async revisionId => (await localState()).notes.records.find(note =>
+          note.revision.revisionId === revisionId);
+        const outboxIds = async () => (await localState()).notes.records.map(note => note.revision.revisionId);
+        const composerText = notes => notes.run('document.getElementById("text").value');
+        const composerStatus = notes => notes.run('document.getElementById("status").textContent');
+        const recordsBefore = await outboxIds();
+        const viewBefore = await call("read", secondLabel);
+
+        let known = await draftIds();
+        await pressOverlay(secondLabel, "New note on this view");
+        let notes = await composer();
+        const original = await newDraft(known);
+        assert.equal(original.text, "", "A new note starts with empty text even on a marked view");
+        assert.deepEqual(original.frame.strokes, [], "A new note never inherits earlier ink");
+        assert.equal(original.frame.entryId, viewBefore.entryId, "The composer captures the pane's current entry");
+        assert.equal(original.frame.conversationRef, conversationRef, "The captured view keeps its conversation");
+        assert(original.frame.image, "The composer holds a clean captured image");
+        await until(() => notes.run('!document.getElementById("tools").hidden'), Boolean);
+        assert.equal(await composerText(notes), "");
+
+        await notes.type("Composer typed note");
+        await until(() => draftById(original.id), draft => draft?.text === "Composer typed note");
+        await notes.ink();
+        await until(() => draftById(original.id), draft => draft?.frame.strokes.length === 1);
+        await notes.ink(40);
+        await until(() => draftById(original.id), draft => draft?.frame.strokes.length === 2);
+        const keptStroke = (await draftById(original.id)).frame.strokes[0].strokeId;
+        await notes.press("undo");
+        await until(() => draftById(original.id), draft => draft?.frame.strokes.length === 1 &&
+          draft.frame.strokes[0].strokeId === keptStroke && draft.text === "Composer typed note");
+        await notes.press("erase");
+        await until(() => draftById(original.id), draft => draft?.frame.strokes.length === 0 &&
+          draft.text === "Composer typed note");
+        await notes.press("undo");
+        await until(() => draftById(original.id), draft => draft?.frame.strokes.length === 1 &&
+          draft.frame.strokes[0].strokeId === keptStroke);
+        assert.deepEqual(await outboxIds(), recordsBefore, "Private draft writes never enter the Notes outbox");
+
+        // The pane is not locked by the composer: an agent push displays.
+        const pushedDuringNote = await call("show", secondLabel, `${siteUrl}?during-note=1`);
+        const pushedResult = pushedDuringNote.state === "pending" ? await until(() =>
+          call("status", pushedDuringNote.requestId), ({ state }) => ["displayed", "failed"].includes(state)) : pushedDuringNote;
+        assert.equal(pushedResult.state, "displayed", "An open composer leaves its source pane free for new content");
+        const viewAfterPush = await call("read", secondLabel);
+        assert.notEqual(viewAfterPush.entryId, original.frame.entryId);
+        await until(() => notes.run('!document.getElementById("new-view").hidden'), Boolean);
+        const held = await draftById(original.id);
+        assert.equal(held.frame.entryId, original.frame.entryId, "The draft stays on its original captured entry");
+        assert.equal(held.frame.image, original.frame.image, "New pane content does not replace the draft's view");
+        assert.equal(held.frame.strokes.length, 1);
+
+        // The new view is offered separately and starts empty; Cancel discards only it.
+        known = await draftIds();
+        await notes.press("capture");
+        const offered = await newDraft(known);
+        assert.equal(offered.frame.entryId, viewAfterPush.entryId, "Note new view captures the new pane content");
+        assert.equal(offered.text, "");
+        assert.deepEqual(offered.frame.strokes, []);
+        await until(() => notes.run('!document.getElementById("tools").hidden && !document.getElementById("text").value'), Boolean);
+        await notes.type("Discard this view");
+        await until(() => draftById(offered.id), draft => draft?.text === "Discard this view");
+        await notes.press("cancel");
+        await until(localState, state => !draftsOf(state).some(draft => draft.id === offered.id));
+        assert.deepEqual(await outboxIds(), recordsBefore, "Cancel saves nothing");
+        const retained = await draftById(original.id);
+        assert.equal(retained.text, "Composer typed note", "Cancel leaves other private drafts intact");
+        assert.equal(retained.frame.strokes.length, 1);
+
+        // Park keeps the draft private; closing the window parks too.
+        await notes.resume(original.id);
+        await until(() => composerText(notes), value => value === "Composer typed note");
+        await notes.press("park");
+        await until(() => notes.run('document.getElementById("tools").hidden'), Boolean);
+        const parked = await draftById(original.id);
+        assert.equal(parked.text, "Composer typed note");
+        assert.equal(parked.frame.strokes.length, 1);
+        known = await draftIds();
+        await pressOverlay(secondLabel, "New note on this view");
+        const closedDraft = await newDraft(known);
+        await until(() => notes.run('!document.getElementById("tools").hidden && !document.getElementById("text").value'), Boolean);
+        await notes.type("Parked by closing the window");
+        await until(() => draftById(closedDraft.id), draft => draft?.text === "Parked by closing the window");
+        await notes.close();
+        assert.equal((await draftById(closedDraft.id))?.text, "Parked by closing the window");
+        assert.deepEqual(await outboxIds(), recordsBefore, "Parking never saves to the fleet or sends");
+
+        chrome.close();
+        await stop(desktop);
+        desktop = launch(buildB, "desktop-notes-composer.log");
+        ({ socket: chrome } = await debugTarget(({ url }) => url.endsWith("/chrome.html")));
+        await until(() => call("list"), value => value.windows?.[0]?.online);
+        const afterRelaunch = await localState();
+        assert.deepEqual(draftsOf(afterRelaunch).find(draft => draft.id === original.id), parked,
+          "A parked private draft survives relaunch unchanged");
+        assert.equal(draftsOf(afterRelaunch).find(draft => draft.id === closedDraft.id)?.text, "Parked by closing the window");
+        assert.deepEqual(afterRelaunch.notes.records.map(note => note.revision.revisionId), recordsBefore);
+
+        await pressOverlay(secondLabel, "Recent notes");
+        notes = await composer();
+        await notes.resume(original.id);
+        await until(() => composerText(notes), value => value === "Composer typed note");
+        assert.equal(await notes.run("active?.id"), original.id);
+        assert(await notes.run("picture?.naturalWidth > 0"), "Resume paints the draft's captured view");
+        await notes.press("done");
+        const doneState = await until(localState, state => !draftsOf(state).some(draft => draft.id === original.id) &&
+          state.notes.records.some(note => !recordsBefore.includes(note.revision.revisionId)));
+        const saved = doneState.notes.records.find(note => !recordsBefore.includes(note.revision.revisionId));
+        assert.equal(saved.revision.text, "Composer typed note");
+        assert.equal(saved.requestId, undefined, "Done never creates a request");
+        assert.equal(saved.revision.views.length, 1);
+        assert.equal(saved.revision.views[0].origin.entryId, original.frame.entryId, "Done saves the original captured entry");
+        assert.equal(saved.revision.views[0].conversationRef, conversationRef);
+        assert.deepEqual(saved.revision.views[0].strokes.map(stroke => stroke.strokeId), [keptStroke]);
+        assert.equal(saved.assets[saved.revision.views[0].cleanImage.sha256], original.frame.image,
+          "The saved clean image is the composer's original capture");
+        assert(saved.assets[saved.revision.views[0].markedPreview.sha256], "Done keeps a marked preview");
+        assert.equal(draftsOf(doneState).find(draft => draft.id === closedDraft.id)?.text, "Parked by closing the window");
+        await until(() => recordOf(saved.revision.revisionId), note => note?.saveReceipt);
+
+        // A blank sheet inherits no pane pixels or routing.
+        known = await draftIds();
+        await pressOverlay(secondLabel, "Blank sheet");
+        const blank = await newDraft(known);
+        assert.equal(blank.text, "");
+        assert.deepEqual(blank.frame.strokes, []);
+        assert.notEqual(blank.frame.entryId, viewAfterPush.entryId, "A blank sheet is not the pane's entry");
+        assert.equal(blank.frame.conversationRef, undefined, "A blank sheet inherits no conversation");
+        await until(() => draftById(blank.id), draft => !!draft?.frame.image);
+        await notes.type("Blank sheet note");
+        await until(() => draftById(blank.id), draft => draft?.text === "Blank sheet note");
+        await notes.ink();
+        await until(() => draftById(blank.id), draft => draft?.frame.strokes.length === 1);
+        await notes.press("done");
+        const blankSaved = (await until(localState, state => state.notes.records.some(note =>
+          note.revision.text === "Blank sheet note"))).notes.records.find(note => note.revision.text === "Blank sheet note");
+        assert.equal(blankSaved.requestId, undefined, "Blank sheet Done never creates a request");
+        assert.equal(blankSaved.revision.views[0].strokes.length, 1);
+        await until(() => recordOf(blankSaved.revision.revisionId), note => note?.saveReceipt);
+
+        // A failed private autosave leaves the newest edits only in the
+        // composer. An external pane entry point (Recent notes) must not
+        // discard them: the original stays active until a flush succeeds.
+        known = await draftIds();
+        await pressOverlay(secondLabel, "New note on this view");
+        const unflushed = await newDraft(known);
+        await notes.type("Saved before the disk failure");
+        await until(() => draftById(unflushed.id), draft => draft?.text === "Saved before the disk failure");
+        const flushedBefore = await draftById(unflushed.id);
+        const recordsBeforeFailure = await outboxIds();
+        const newestText = "Saved before the disk failure, edited after it";
+        // Same staging path as the stroke-flush fixture, but as a directory:
+        // the store's open(…, "w") fails at once with EISDIR rather than stalling.
+        const failedStaging = profileStore + ".new";
+        await mkdir(failedStaging);
+        try {
+          await notes.type(", edited after it");
+          await notes.ink();
+          await until(() => notes.run('document.getElementById("error").textContent'), value => /EISDIR/.test(value ?? ""));
+          await until(() => notes.run("strokes.length"), count => count === 1);
+          assert.deepEqual(await draftById(unflushed.id), flushedBefore, "The failed autosave committed nothing");
+          await pressOverlay(secondLabel, "Recent notes");
+          await until(() => evaluate("document.body.innerText"), value => /EISDIR/.test(value ?? ""));
+          assert.equal(await notes.run("active?.id"), unflushed.id, "A failed flush keeps the original draft active");
+          assert.equal(await composerText(notes), newestText, "The newest typed text remains visible");
+          assert.equal(await notes.run("strokes.length"), 1, "The newest ink remains visible");
+          assert(await notes.run('!document.getElementById("tools").hidden && ready && !document.getElementById("text").disabled'),
+            "Editing is restored on the original draft");
+          const failedState = await localState();
+          assert.deepEqual(draftsOf(failedState).find(draft => draft.id === unflushed.id), flushedBefore,
+            "No preview or edit is committed by the failed transition");
+          assert.deepEqual(draftsOf(failedState).map(draft => draft.id).sort(), [...known, unflushed.id].sort(),
+            "No replacement draft is created");
+          assert.deepEqual(failedState.notes.records.map(note => note.revision.revisionId), recordsBeforeFailure,
+            "No saved note or request is created");
+        } finally {
+          await rm(failedStaging, { recursive: true, force: true });
+        }
+        await pressOverlay(secondLabel, "Recent notes");
+        await until(() => notes.run('document.getElementById("tools").hidden && !active'), Boolean);
+        const recovered = await draftById(unflushed.id);
+        assert.equal(recovered.text, newestText, "After the fixture clears, the transition flushes the newest text");
+        assert.equal(recovered.frame.strokes.length, 1, "and the newest ink");
+        assert.deepEqual(await outboxIds(), recordsBeforeFailure, "Recent notes saves no note or request");
+        await notes.resume(unflushed.id);
+        await until(() => composerText(notes), value => value === newestText);
+        await until(() => notes.run("ready && strokes.length === 1"), Boolean);
+        await notes.press("cancel");
+        await until(localState, state => !draftsOf(state).some(draft => draft.id === unflushed.id));
+
+        // External navigation while Done is still persisting, and that Done
+        // later fails. Edits made while autosave fails (staging directory)
+        // exist only in the composer and in Done's payload. The existing
+        // staging FIFO then holds Done's write (wait_for_partner); opening and
+        // closing its reader fails that write with EPIPE. The latest text/ink
+        // must stay on the active draft, and an ordinary Done retry saves them.
+        known = await draftIds();
+        await pressOverlay(secondLabel, "New note on this view");
+        const pendingDone = await newDraft(known);
+        await notes.type("Pending Done note");
+        await until(() => draftById(pendingDone.id), draft => draft?.text === "Pending Done note");
+        const persistedPending = await draftById(pendingDone.id);
+        const pendingText = "Pending Done note with unsaved edits";
+        const recordsBeforePending = await outboxIds();
+        const heldStaging = profileStore + ".new";
+        let pendingStrokes;
+        // Observe the composer's own Notes command seam from the test side:
+        // each command's action, payload and settlement. Product code is unchanged.
+        assert(await notes.run(`(() => {
+          if (typeof command !== "function") return false;
+          const send = command;
+          window.e2eCommands = [];
+          command = input => {
+            const entry = { action: input.action, text: input.text, strokes: input.strokes?.length, settled: false };
+            window.e2eCommands.push(entry);
+            const result = send(input);
+            result.then(() => { entry.settled = "resolved"; }, () => { entry.settled = "rejected"; });
+            return result;
+          };
+          return true;
+        })()`), "The composer sends Notes commands through its command seam");
+        const commandLog = () => notes.run("structuredClone(window.e2eCommands)");
+        await mkdir(heldStaging);
+        try {
+          await notes.type(" with unsaved edits");
+          await notes.ink();
+          await until(() => notes.run('document.getElementById("error").textContent'), value => /EISDIR/.test(value ?? ""));
+          pendingStrokes = await until(() => notes.run("strokes.map(stroke => stroke.strokeId)"), ids => ids?.length === 1);
+          // Keep the failing directory until the text and ink autosaves have
+          // both been rejected and nothing else is outstanding, so the FIFO
+          // can only hold Done's write.
+          await until(commandLog, log => log.every(entry => entry.settled) &&
+            log.some(entry => entry.action === "update" && entry.text === pendingText && entry.strokes === 0 && entry.settled === "rejected") &&
+            log.some(entry => entry.action === "update" && entry.text === pendingText && entry.strokes === 1 && entry.settled === "rejected"));
+          await until(() => notes.run("Promise.allSettled([...pendingCommands]).then(() => pendingCommands.size)"),
+            size => size === 0);
+          assert.deepEqual(await draftById(pendingDone.id), persistedPending, "The newest edits are only in the composer");
+          await rm(heldStaging, { recursive: true });
+          await exec("mkfifo", [heldStaging]);
+          // Observe when the external entry point reaches the composer; the
+          // product's own navigation preparation still runs unchanged.
+          assert(await notes.run(`(() => {
+            if (typeof window.prepareNotesNavigation !== "function") return false;
+            const prepare = window.prepareNotesNavigation;
+            window.prepareNotesNavigation = (...args) => { window.e2eNavigationRequested = true; return prepare(...args); };
+            return true;
+          })()`), "The composer prepares external navigation");
+          await notes.press("done");
+          // Done is the composer's only outstanding command, and its Store write is held on the FIFO.
+          const doneSent = await until(commandLog, log => log.filter(entry => !entry.settled).length === 1 &&
+            log.find(entry => !entry.settled)?.action === "done");
+          const doneEntry = doneSent.findIndex(entry => !entry.settled);
+          assert.equal(doneSent[doneEntry].text, pendingText, "Done carries the latest text");
+          assert.equal(doneSent[doneEntry].strokes, 1, "Done carries the latest ink");
+          await until(() => notes.run('pendingCommands.size === 1 && document.getElementById("done").disabled'), Boolean);
+          const taskDir = `/proc/${desktop.pid}/task`;
+          await until(async () => Promise.all((await readdir(taskDir)).map((thread) =>
+            readFile(join(taskDir, thread, "wchan"), "utf8").then((name) => name.trim()).catch(() => ""))),
+          (waits) => waits.includes("wait_for_partner"));
+          const atBarrier = await commandLog();
+          assert.deepEqual(atBarrier.filter(entry => !entry.settled).map(entry => entry.action), ["done"],
+            "Done's held write is the only outstanding command when navigation starts");
+          await pressOverlay(secondLabel, "Recent notes");
+          await until(() => notes.run("window.e2eNavigationRequested === true"), Boolean);
+          // Release the held Done writer into a closed pipe: that write fails.
+          await (await openFile(heldStaging, "r")).close();
+          await until(commandLog, log => log[doneEntry]?.settled === "rejected");
+          await until(() => notes.run('document.getElementById("error").textContent'), value => /EPIPE/.test(value ?? ""));
+        } finally {
+          await rm(heldStaging, { recursive: true, force: true });
+        }
+        await until(() => notes.run('ready && !document.getElementById("done").disabled'), Boolean);
+        assert.equal(await notes.run("active?.id"), pendingDone.id, "A failed pending Done keeps its draft active");
+        assert.equal(await composerText(notes), pendingText, "A failed pending Done keeps the latest text");
+        assert.deepEqual(await notes.run("strokes.map(stroke => stroke.strokeId)"), pendingStrokes,
+          "A failed pending Done keeps the latest ink");
+        assert.deepEqual(await outboxIds(), recordsBeforePending, "The failed Done saved no note or request");
+        assert(await draftById(pendingDone.id), "The private draft survives the failed Done");
+        await notes.press("done");
+        const retried = (await until(localState, state => !draftsOf(state).some(draft => draft.id === pendingDone.id) &&
+          state.notes.records.some(note => note.revision.text === pendingText))).notes.records
+          .find(note => note.revision.text === pendingText);
+        assert.equal(retried.requestId, undefined, "The retried Done stays quiet");
+        assert.deepEqual(retried.revision.views[0].strokes.map(stroke => stroke.strokeId), pendingStrokes);
+        await pressOverlay(secondLabel, "Recent notes");
+        await until(() => notes.run(`document.getElementById("tools").hidden &&
+          state.notes.some(note => note.id === ${JSON.stringify(retried.revision.revisionId)})`), Boolean);
+
+        responder = new WS(address);
+        await once(responder, "open");
+        try {
+          await exchange("hello", { role: "agent", controllerId: "e2e-notes-composer",
+            fleetId: null, build: { version: "0.0.0-e2e", commit: process.env.SURF_ACE_BUILD_COMMIT ?? "display-journey", platform: "e2e" },
+            capabilities: { actions: [], contentKinds: [], annotations: [], binaryParts: true } });
+          for (const quiet of [saved, blankSaved]) {
+            const history = await exchange("notes.get", { noteId: quiet.revision.noteId });
+            assert(history.revisions.some(revision => revision.revisionId === quiet.revision.revisionId),
+              "Done is durable in the fleet store");
+            assert.deepEqual(history.requests, [], "Composer Done never wakes anyone");
+          }
+
+          // Recent notes reopens a saved view together with its replies.
+          await notes.openSaved(pendingSend.revision.revisionId);
+          await until(() => notes.run('document.getElementById("replies").textContent'),
+            value => value?.includes("The captured view is understood."));
+          assert(await notes.run('document.getElementById("text").readOnly && !document.getElementById("saved-actions").hidden'));
+          assert(await notes.run("picture?.naturalWidth > 0"), "The saved view repaints from its own clean image");
+
+          // Explicit Send from the pane marker, offline, then retry.
+          partitioned = true;
+          for (const socket of desktopSockets) socket.terminate();
+          await until(() => call("list"), value => value.windows?.[0]?.online === false);
+          await pressOverlay(secondLabel, "Notes");
+          await until(() => notes.run(`state.notes.some(note => note.id === ${JSON.stringify(saved.revision.revisionId)})`),
+            Boolean); // the pane's Notes marker lists the composer note saved from this pane
+          await notes.openSaved(saved.revision.revisionId);
+          await until(() => composerText(notes), value => value === "Composer typed note");
+          await notes.press("send-saved");
+          const pendingComposer = await until(() => recordOf(saved.revision.revisionId), note => note?.requestId);
+          assert.deepEqual(pendingComposer.revision, saved.revision, "Send targets the exact saved revision");
+          assert.equal(pendingComposer.sendReceipt, undefined);
+          await until(() => composerStatus(notes), value => value?.includes("Send pending"));
+          await notes.press("retry");
+          await until(() => composerStatus(notes), value => value?.includes("Send pending"));
+          assert.equal((await recordOf(saved.revision.revisionId)).requestId, pendingComposer.requestId,
+            "Retry keeps the request identity");
+          partitioned = false;
+          for (const socket of desktopSockets) socket.terminate();
+          const sentComposer = await until(() => recordOf(saved.revision.revisionId), note => note?.sendReceipt);
+          assert.equal(sentComposer.requestId, pendingComposer.requestId);
+          assert.deepEqual(sentComposer.revision, saved.revision);
+          await until(() => composerStatus(notes), value => value === "Sent · Waiting for agent");
+          const sentHistory = await exchange("notes.get", { noteId: saved.revision.noteId });
+          assert.deepEqual(sentHistory.requests.filter(request => request.requestId === pendingComposer.requestId)
+            .map(request => request.revisionId), [saved.revision.revisionId], "One durable request for the exact revision");
+          assert.equal(sentHistory.requests.length, 1, "Retry does not duplicate the request");
+          await exchange("notes.accept", { requestId: pendingComposer.requestId, responderId: "e2e-composer-responder" });
+          await until(() => composerStatus(notes), value => value === "Accepted by agent");
+          await exchange("notes.reply", { requestId: pendingComposer.requestId, responderId: "e2e-composer-responder",
+            replyId: "e2e-composer-reply", text: "Composer note answered." });
+          await until(() => composerStatus(notes), value => value === "Answered");
+          await until(() => notes.run('document.getElementById("replies").textContent'),
+            value => value?.includes("Composer note answered."));
+
+          // An edit is a parent-linked child; the sent original and its reply stay.
+          known = await draftIds();
+          await notes.press("edit");
+          const edit = await newDraft(known);
+          assert.equal(edit.parent?.revision.revisionId, saved.revision.revisionId);
+          assert.equal(edit.text, "Composer typed note");
+          assert.equal(edit.frame.strokes.length, 1);
+          await notes.ink(80);
+          await until(() => draftById(edit.id), draft => draft?.frame.strokes.length === 2);
+          await notes.press("done");
+          const child = (await until(localState, state => state.notes.records.some(note =>
+            note.revision.parentRevisionId === saved.revision.revisionId))).notes.records.find(note =>
+            note.revision.parentRevisionId === saved.revision.revisionId);
+          assert.equal(child.revision.noteId, saved.revision.noteId, "An edit continues the same note");
+          assert.notEqual(child.revision.revisionId, saved.revision.revisionId);
+          assert.equal(child.requestId, undefined, "Editing after Send creates no request");
+          assert.equal(child.revision.views[0].strokes.length, 2);
+          assert.equal(child.revision.views[0].viewId, saved.revision.views[0].viewId, "Edit keeps the saved view identity");
+          assert.deepEqual(child.revision.views[0].cleanImage, saved.revision.views[0].cleanImage,
+            "Edit keeps the original clean image");
+          const sentOriginal = await recordOf(saved.revision.revisionId);
+          assert.deepEqual(sentOriginal.revision, saved.revision, "A later edit cannot change what was sent");
+          assert.equal(sentOriginal.requestId, pendingComposer.requestId);
+          await until(() => recordOf(child.revision.revisionId), note => note?.saveReceipt);
+          const editedHistory = await exchange("notes.get", { noteId: saved.revision.noteId });
+          assert(editedHistory.revisions.some(revision => revision.revisionId === child.revision.revisionId));
+          assert(editedHistory.revisions.some(revision => revision.revisionId === saved.revision.revisionId));
+          assert.deepEqual(editedHistory.requests.map(request => [request.requestId, request.revisionId]),
+            [[pendingComposer.requestId, saved.revision.revisionId]], "The sent request keeps its original revision");
+          assert(editedHistory.replies.some(reply => reply.replyId === "e2e-composer-reply"), "The edit keeps the reply");
+          await writeFile(join(out, "notes-composer.json"), JSON.stringify({
+            saved: saved.revision, blank: blankSaved.revision, child: child.revision,
+            requestId: pendingComposer.requestId, parkedDrafts: draftsOf(await localState()).map(draft => draft.id),
+          }, null, 2));
+        } finally { responder.close(); }
+        await notes.close();
+        id = await windowId();
+        console.log("The Notes composer kept its captured view while the pane displayed new content, parked private drafts across relaunch, saved quietly on Done and sent its exact revision with one stable request through retry.");
+      }
 
       const beforeClose = await localState();
       const existingChrome = await debugTarget(({ url }) => url.endsWith("/chrome.html"));
@@ -1351,17 +1832,17 @@ productExercise: try {
       // otherwise a click can open Draw in an older pane while we await this canvas.
       const offlinePane = await until(async () => (await localState()).windows
         .find(({ ref }) => ref === beforeClose.nextRef)?.tree, (tree) => !!tree?.blankEntryId);
-      const offlineControl = name => pressOverlay("Pending name", name, offlinePane.blankEntryId);
+      const offlineToggle = () => evaluate(`void toggleDrawing(${JSON.stringify(offlinePane.blankEntryId)})`);
       await writeFile(join(out, "offline-window-targets.json"), JSON.stringify({
         paneViewId: offlinePane.blankEntryId,
         targets: (await targetList()).map(({ id, title, url }) => ({ id, title, url })),
       }, null, 2));
       console.log("Offline window: opening Draw on its stable pane ID.");
-      await offlineControl("Draw on pane");
+      await offlineToggle();
       const offlineStroke = await strokePosition();
       console.log("Offline window: its drawing canvas is ready.");
       await drawStroke(offlineStroke, true);
-      await offlineControl("Done");
+      await offlineToggle();
       console.log("Offline window: Done clicked; waiting for its durable frame.");
       const closedSource = await until(async () => {
         const state = await localState();
@@ -1372,7 +1853,7 @@ productExercise: try {
       }, Boolean);
       console.log("Offline window: its frame is durable; reopening Draw before final close.");
       // Explicit final close retains its original behavior even while a new draft is open.
-      await offlineControl("Draw on pane");
+      await offlineToggle();
       await drawStroke(await strokePosition(), true);
       assert(await evaluate('Boolean(document.querySelector("canvas.drawing"))'));
       // Closing destroys this renderer. Do not await its IPC promise through CDP;

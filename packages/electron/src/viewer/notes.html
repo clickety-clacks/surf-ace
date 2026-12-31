@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Surf Ace Notes</title>
+<link rel="stylesheet" href="/notes.css">
+<header><h1>Notes</h1><span id="status" role="status"></span><button id="retry">Retry sync</button></header>
+<p id="error" role="alert"></p>
+<main><aside><h2>Private drafts</h2><div id="drafts"></div><h2>Saved notes</h2><div id="recent"></div></aside>
+<section><div id="new-view" hidden>New pane content is available. This draft keeps its captured view. <button id="capture">Note new view</button></div>
+<div id="tools" hidden><button id="undo">Undo</button><button id="erase">Erase ink</button><button id="park">Park</button><button id="cancel">Cancel</button><button id="done">Done</button><button id="send">Send</button></div>
+<textarea id="text" aria-label="Note text" placeholder="Write a note" hidden></textarea>
+<canvas id="sheet" aria-label="Captured view and note ink" hidden></canvas>
+<div id="saved-actions" hidden><button id="edit">Edit saved view</button><button id="send-saved">Send</button></div>
+<nav id="views" aria-label="Saved views"></nav><div id="context"></div><div id="replies" aria-live="polite"></div></section></main>
+<script src="/notes.js"></script></html>
