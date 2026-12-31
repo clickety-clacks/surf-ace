@@ -3,6 +3,18 @@ name: Build standalone Surf Ace release
 on:
   workflow_dispatch:
     inputs:
+      phase:
+        description: Prepare and qualify retained bytes, or publish that exact prepared candidate.
+        required: true
+        type: choice
+        options: [prepare, publish-prepared]
+        default: prepare
+      prepared_run_id:
+        description: Publish-prepared only; run that produced the qualified candidate.
+        type: string
+      qualification_artifact_id:
+        description: Publish-prepared only; immutable release-qualification artifact ID from that run.
+        type: string
       product_tag:
         description: Unique immutable product source tag; its version determines public asset names.
         required: true
@@ -26,10 +38,13 @@ on:
         type: boolean
         default: false
       publish_release:
-        description: Publish the complete release after all required platform checks and both smokes pass.
+        description: Retired input; true is refused. Use phase prepare then publish-prepared.
         required: true
         type: boolean
         default: false
+      customer_reader_report_url:
+        description: Publish-prepared only; clean off-CI Check B report for the retained candidate.
+        type: string
       upgrade_first_commit:
         description: Full product commit of the retained first redesign candidate
         type: string
@@ -76,11 +91,21 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PHASE: ${{ inputs.phase }}
+          LEGACY_PUBLISH: ${{ inputs.publish_release }}
+          PREPARED_RUN_INPUT: ${{ inputs.prepared_run_id }}
+          QUALIFICATION_INPUT: ${{ inputs.qualification_artifact_id }}
           PRODUCT_COMMIT_INPUT: ${{ inputs.product_commit }}
           PRODUCT_TAG_INPUT: ${{ inputs.product_tag }}
           TOOLING_TAG_INPUT: ${{ inputs.tooling_tag }}
         run: |
           set -euo pipefail
+          test "$LEGACY_PUBLISH" != true || { echo 'publish_release is retired; select prepare or publish-prepared' >&2; exit 1; }
+          case "$PHASE" in
+            prepare) test -z "$PREPARED_RUN_INPUT$QUALIFICATION_INPUT" || exit 1 ;;
+            publish-prepared) [[ "$PREPARED_RUN_INPUT" =~ ^[0-9]+$ ]] && [[ "$QUALIFICATION_INPUT" =~ ^[0-9]+$ ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
           [[ "${PRODUCT_COMMIT_INPUT}" =~ ^[a-f0-9]{40}$ ]]
           if [[ "${PRODUCT_TAG_INPUT}" =~ ^surf-ace-v([0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?)-(r[1-9][0-9]*)$ ]]; then
             product_version="${BASH_REMATCH[1]}"
@@ -126,6 +151,7 @@ jobs:
           printf 'version_name_mismatch=%s\n' "${version_name_mismatch}" >> "${GITHUB_OUTPUT}"
 
   build-linux:
+    if: ${{ inputs.phase == 'prepare' }}
     needs: guard
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
@@ -251,7 +277,7 @@ jobs:
         run: rm -rf "${GITHUB_WORKSPACE}/source" "${GITHUB_WORKSPACE}/tooling" "${GITHUB_WORKSPACE}/build"
 
   build-macos:
-    if: ${{ !inputs.run_linux_smoke_only }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only }}
     needs: guard
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
@@ -592,7 +618,7 @@ jobs:
   test-ios:
     name: iOS XCTest (${{ matrix.lane }})
     needs: guard
-    if: ${{ !inputs.run_linux_smoke_only && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' }}
     env:
       PRODUCT_COMMIT: ${{ needs.guard.outputs.product_commit }}
       DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
@@ -723,7 +749,7 @@ jobs:
         run: rm -rf -- "$GITHUB_WORKSPACE/$IOS_JOB_PATH" "$IOS_EVIDENCE_DIR"
 
   summarize-ios-tests:
-    if: ${{ !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
     needs: [guard, test-ios]
     outputs:
       state: ${{ steps.summarize.outputs.state }}
@@ -793,7 +819,7 @@ jobs:
           printf 'provenance=%s\nstate=%s\n' "$provenance" "$state" >> "$GITHUB_OUTPUT"
 
   retain-macos-job-logs:
-    if: ${{ always() && !inputs.run_linux_smoke_only }}
+    if: ${{ inputs.phase == 'prepare' && always() && !inputs.run_linux_smoke_only }}
     needs: [build-macos]
     continue-on-error: true
     permissions:
@@ -950,7 +976,7 @@ jobs:
           fi
 
   compare-linux:
-    if: ${{ always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && always() && needs.guard.result == 'success' }}
     needs: [build-linux, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1025,7 +1051,7 @@ jobs:
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
   compare-macos:
-    if: ${{ !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && always() && needs.guard.result == 'success' }}
     needs: [build-linux, build-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1118,7 +1144,7 @@ jobs:
           printf 'gate_state=%s\n' "${gate_state}" >> "$GITHUB_OUTPUT"
 
   compare-all-assets:
-    if: ${{ always() && !inputs.run_linux_smoke_only }}
+    if: ${{ inputs.phase == 'prepare' && always() && !inputs.run_linux_smoke_only }}
     needs: [build-linux, build-macos, guard]
     continue-on-error: true
     outputs:
@@ -1193,7 +1219,7 @@ jobs:
 
   assemble-linux:
     needs: [compare-linux, guard]
-    if: ${{ needs.guard.result == 'success' && needs.compare-linux.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && needs.guard.result == 'success' && needs.compare-linux.outputs.gate_state == 'passed' }}
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
@@ -1281,7 +1307,7 @@ jobs:
 
   assemble-macos:
     needs: [compare-macos, guard]
-    if: ${{ !inputs.run_linux_smoke_only && needs.guard.result == 'success' && needs.compare-macos.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && needs.guard.result == 'success' && needs.compare-macos.outputs.gate_state == 'passed' }}
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
     env:
@@ -1366,7 +1392,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   smoke-linux:
-    if: ${{ (inputs.run_smoke || inputs.run_linux_smoke_only) && needs.assemble-linux.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && (inputs.run_smoke || inputs.run_linux_smoke_only) && needs.assemble-linux.outputs.gate_state == 'passed' }}
     needs: [assemble-linux, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1459,7 +1485,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   smoke-macos:
-    if: ${{ !inputs.run_linux_smoke_only && inputs.run_smoke && needs.assemble-macos.outputs.gate_state == 'passed' && needs.assemble-linux.outputs.gate_state == 'passed' }}
+    if: ${{ inputs.phase == 'prepare' && !inputs.run_linux_smoke_only && inputs.run_smoke && needs.assemble-macos.outputs.gate_state == 'passed' && needs.assemble-linux.outputs.gate_state == 'passed' }}
     needs: [assemble-linux, assemble-macos, guard]
     outputs:
       gate_state: ${{ steps.finalize.outputs.gate_state }}
@@ -1574,7 +1600,7 @@ jobs:
           printf 'gate_state=%s\n' "$gate_state" >> "$GITHUB_OUTPUT"
 
   assemble:
-    if: ${{ always() && needs.guard.result == 'success' }}
+    if: ${{ inputs.phase == 'prepare' && always() && needs.guard.result == 'success' }}
     needs:
       - guard
       - build-linux
@@ -1590,6 +1616,7 @@ jobs:
       - summarize-ios-tests
     outputs:
       candidate_artifact_id: ${{ steps.candidate.outputs.artifact-id }}
+      customer_boundary_artifact_id: ${{ steps.customer-evidence.outputs.artifact-id }}
       has_linux: ${{ steps.select.outputs.has_linux }}
       has_macos: ${{ steps.select.outputs.has_macos }}
       components: ${{ steps.select.outputs.components }}
@@ -1785,6 +1812,32 @@ jobs:
             --version "${PRODUCT_VERSION}" \
             --components "${COMPONENTS}" \
             --target "${LINUX_RUST_TARGET}"
+      - name: Download packaged native CLI help for the customer inventory
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: tightbeam-cli-help-*
+          path: build/customer-help
+      - name: Inventory built customer surfaces and run Check A
+        id: customer-boundary
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p build/customer-boundary
+          python3 tooling/scripts/release/customer-boundary/customer_boundary.py \
+            --payload build/release/tightbeam --readme source/README.md \
+            --helps build/customer-help --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/customer-boundary/inventory.json
+          python3 tooling/scripts/release/customer-boundary/check_customer_references.py \
+            build/customer-boundary/inventory.json --output build/customer-boundary/check-a.json
+      - name: Retain clean or blocked customer-boundary inventory and Check A
+        id: customer-evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: customer-boundary-attempt-${{ github.run_attempt }}
+          path: build/customer-boundary
+          retention-days: 90
+          if-no-files-found: error
       - name: Retain the smoke-approved release candidate
         id: candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -1794,10 +1847,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+      - name: Require Check A on the retained candidate
+        if: steps.customer-boundary.outcome != 'success'
+        run: exit 1
 
   upgrade-linux:
     if: >-
-      ${{ inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      ${{ inputs.phase == 'prepare' && inputs.run_smoke && !inputs.run_linux_smoke_only &&
       needs.assemble.outputs.has_linux == 'true' &&
       needs.assemble.outputs.has_macos == 'true' }}
     needs: [assemble, guard]
@@ -1815,7 +1871,7 @@ jobs:
 
   upgrade-macos:
     if: >-
-      ${{ inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      ${{ inputs.phase == 'prepare' && inputs.run_smoke && !inputs.run_linux_smoke_only &&
       needs.assemble.outputs.has_linux == 'true' &&
       needs.assemble.outputs.has_macos == 'true' }}
     needs: [assemble, guard]
@@ -1829,9 +1885,9 @@ jobs:
       second_run: ${{ github.run_id }}
       second_artifact_id: ${{ needs.assemble.outputs.candidate_artifact_id }}
 
-  publish:
+  qualify:
     if: >-
-      ${{ success() && inputs.publish_release && inputs.run_smoke && !inputs.run_linux_smoke_only &&
+      ${{ inputs.phase == 'prepare' && success() && inputs.run_smoke && !inputs.run_linux_smoke_only &&
       needs.smoke-linux.outputs.gate_state == 'passed' &&
       needs.smoke-macos.outputs.gate_state == 'passed' &&
       needs.summarize-ios-tests.outputs.state == 'passed' &&
@@ -1873,6 +1929,10 @@ jobs:
       IOS_TEST_BUILD_B: ${{ needs.summarize-ios-tests.outputs.build_b }}
       ALL_ASSETS_COMPARE_STATE: ${{ needs.compare-all-assets.outputs.state }}
       VERSION_NAME_MISMATCH: ${{ needs.guard.outputs.version_name_mismatch }}
+      CUSTOMER_BOUNDARY_ARTIFACT_ID: ${{ needs.assemble.outputs.customer_boundary_artifact_id }}
+      UPGRADE_LINUX_ARTIFACT_ID: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+      UPGRADE_MACOS_ARTIFACT_ID: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+      PREPARED_RUN_ID: ${{ github.run_id }}
     environment: tightbeam-release
     runs-on: ubuntu-24.04
     permissions:
@@ -1892,23 +1952,29 @@ jobs:
         with:
           path: source
           persist-credentials: false
-          ref: ${{ env.PRODUCT_COMMIT }}
+          ref: ${{ inputs.product_commit }}
       - name: Download the smoke-approved release candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ env.CANDIDATE_ARTIFACT_ID }}
           merge-multiple: true
           path: release
+      - name: Download customer-boundary evidence from candidate assembly
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ env.CUSTOMER_BOUNDARY_ARTIFACT_ID }}
+          merge-multiple: true
+          path: customer-evidence
       - name: Download the paired Linux evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+          artifact-ids: ${{ env.UPGRADE_LINUX_ARTIFACT_ID }}
           merge-multiple: true
           path: upgrade-linux
       - name: Download the paired macOS evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+          artifact-ids: ${{ env.UPGRADE_MACOS_ARTIFACT_ID }}
           merge-multiple: true
           path: upgrade-macos
       - name: Pin Node
@@ -1955,11 +2021,11 @@ jobs:
             const receipt = JSON.parse(await fs.readFile(`upgrade-${platform}/receipt.json`, "utf8"));
             const { first, second, result } = receipt;
             assert.equal(receipt.platform, platform);
-            assert.equal(receipt.run, process.env.GITHUB_RUN_ID);
+            assert.equal(receipt.run, process.env.PREPARED_RUN_ID);
             assert.equal(first.run, process.env.UPGRADE_FIRST_RUN);
             assert.equal(first.artifactId, process.env.UPGRADE_FIRST_ARTIFACT_ID);
             assert.equal(first.commit, process.env.UPGRADE_FIRST_COMMIT);
-            assert.equal(second.run, process.env.GITHUB_RUN_ID);
+            assert.equal(second.run, process.env.PREPARED_RUN_ID);
             assert.equal(second.artifactId, process.env.CANDIDATE_ARTIFACT_ID);
             assert.equal(second.commit, manifest.source.commit);
             assert.equal(second.version, manifest.version);
@@ -2037,7 +2103,7 @@ jobs:
         uses: actions/attest-build-provenance@62fc1d596301d0ab9914e1fec14dc5c8d93f65cd
         with:
           subject-path: release/.receipts/macos-smoke-receipt.json
-      - name: Publish after included platform receipts verify
+      - name: Freeze customer release notes after original receipt/provenance steps
         env:
           GH_TOKEN: ${{ github.token }}
           LINUX_ATTESTATION_URL: ${{ steps.attest-linux.outputs.attestation-url }}
@@ -2051,10 +2117,6 @@ jobs:
           OPERATING_SKILL_SHA256: ${{ steps.verify-release-manifest.outputs.operating_skill_sha256 }}
         run: |
           set -euo pipefail
-          release_channel_args=()
-          if [[ "${PRODUCT_VERSION}" =~ -rc[1-9][0-9]*$ ]]; then
-            release_channel_args+=(--prerelease)
-          fi
           cat > release-notes.md <<EOF
           Surf Ace v${PRODUCT_VERSION}.
 
@@ -2095,6 +2157,229 @@ jobs:
               printf '\nmacOS smoke passed; its receipt or attestation could not be retained.\n' >> release-notes.md
               printf '::warning::macOS smoke passed, but its receipt or attestation evidence is unavailable.\n'
             fi
+          fi
+          cp release-notes.md customer-evidence/release-notes.md
+          mkdir -p customer-evidence/smoke-receipts
+          for receipt in release/.receipts/*smoke-receipt.json; do
+            if [[ -f "$receipt" ]]; then cp "$receipt" customer-evidence/smoke-receipts/; fi
+          done
+          python3 tooling/scripts/release/customer-boundary/finalize_release_text.py customer-evidence
+          python3 tooling/scripts/release/customer-boundary/check_customer_references.py \
+            customer-evidence/inventory.json --output customer-evidence/check-a.json
+      - name: Retain final clean or blocked release text and Check A
+        id: final-customer-evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: customer-boundary-qualified-attempt-${{ github.run_attempt }}
+          path: customer-evidence
+          if-no-files-found: error
+          retention-days: 90
+      - name: Save the qualified candidate identity and existing gate results
+        env:
+          CUSTOMER_BOUNDARY_ARTIFACT_ID: ${{ steps.final-customer-evidence.outputs.artifact-id }}
+          UPGRADE_LINUX_ARTIFACT_ID: ${{ needs.upgrade-linux.outputs.evidence_artifact_id }}
+          UPGRADE_MACOS_ARTIFACT_ID: ${{ needs.upgrade-macos.outputs.evidence_artifact_id }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          keys = "CANDIDATE_ARTIFACT_ID UPGRADE_FIRST_COMMIT UPGRADE_FIRST_RUN UPGRADE_FIRST_ARTIFACT_ID PRODUCT_COMMIT PRODUCT_TAG PRODUCT_VERSION TOOLING_TAG HAS_LINUX HAS_MACOS COMPONENTS LINUX_STATUS MACOS_STATUS SKILL_STATUS IOS_TEST_STATE IOS_TEST_BUILD_A IOS_TEST_BUILD_B ALL_ASSETS_COMPARE_STATE VERSION_NAME_MISMATCH CUSTOMER_BOUNDARY_ARTIFACT_ID UPGRADE_LINUX_ARTIFACT_ID UPGRADE_MACOS_ARTIFACT_ID".split()
+          value = dict(schema=1, prepare_run_id=os.environ['GITHUB_RUN_ID'], prepare_attempt=os.environ['GITHUB_RUN_ATTEMPT'], tooling_commit=os.environ['GITHUB_SHA'], repository=os.environ['GITHUB_REPOSITORY'], environment={key: os.environ[key] for key in keys})
+          with open('qualification.json', 'w') as f:
+              json.dump(value, f, indent=2)
+          PYTHON
+      - name: Retain qualified release handoff without publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-qualification-attempt-${{ github.run_attempt }}
+          path: qualification.json
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    if: ${{ inputs.phase == 'publish-prepared' && needs.guard.result == 'success' }}
+    needs: guard
+    environment: tightbeam-release
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out immutable tooling
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: tooling
+          persist-credentials: false
+          ref: ${{ env.TOOLING_TAG }}
+      - name: Check out immutable product source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          persist-credentials: false
+          ref: ${{ inputs.product_commit }}
+      - name: Download exact qualification record
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ inputs.qualification_artifact_id }}
+          merge-multiple: true
+          path: qualification
+      - name: Verify prepared run and export its qualified artifact identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARED_RUN_INPUT: ${{ inputs.prepared_run_id }}
+          QUALIFICATION_INPUT: ${{ inputs.qualification_artifact_id }}
+          EXPECTED_PRODUCT: ${{ inputs.product_commit }}
+        run: |
+          python3 tooling/scripts/release/customer-boundary/verify_prepared_release.py \
+            qualification/qualification.json --run-id "$PREPARED_RUN_INPUT" \
+            --artifact-id "$QUALIFICATION_INPUT" --product-commit "$EXPECTED_PRODUCT"
+      - name: Download the smoke-approved release candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.CANDIDATE_ARTIFACT_ID }}
+          merge-multiple: true
+          path: release
+      - name: Download customer-boundary evidence from candidate assembly
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.CUSTOMER_BOUNDARY_ARTIFACT_ID }}
+          merge-multiple: true
+          path: customer-evidence
+      - name: Require clean Check B for the exact candidate without rebuilding
+        env:
+          REPORT_URL: ${{ inputs.customer_reader_report_url }}
+        run: |
+          set -euo pipefail
+          python3 tooling/scripts/release/customer-boundary/verify_customer_reader_report.py \
+            --payload release --evidence customer-evidence --report-url "$REPORT_URL" \
+            --run-id "$PREPARED_RUN_ID" --source-commit "$PRODUCT_COMMIT" --tooling-commit "$GITHUB_SHA" \
+            --allowlist tooling/scripts/release/customer-boundary/allowlist.json --output customer-reader-verification.json
+      - name: Retain clean or blocked Check B publication evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: customer-reader-publication-attempt-${{ github.run_attempt }}
+          path: customer-reader-verification.json
+          retention-days: 90
+          if-no-files-found: warn
+      - name: Download the paired Linux evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.UPGRADE_LINUX_ARTIFACT_ID }}
+          merge-multiple: true
+          path: upgrade-linux
+      - name: Download the paired macOS evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.prepared_run_id }}
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ env.UPGRADE_MACOS_ARTIFACT_ID }}
+          merge-multiple: true
+          path: upgrade-macos
+      - name: Pin Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify source identity and the final manifest and SHA256SUMS
+        id: verify-release-manifest
+        run: |
+          set -euo pipefail
+          test "$(git -C tooling rev-parse HEAD)" = "${GITHUB_SHA}"
+          test "$(git -C source rev-parse HEAD)" = "${PRODUCT_COMMIT}"
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import fs from "node:fs/promises";
+          import { createHash } from "node:crypto";
+          import { TIGHTBEAM, TIGHTBEAM_SKILL_ASSET, tightbeamComponentsForAssets } from "./tooling/scripts/release/tightbeam-release-config.mjs";
+          import { verifyTightbeamOperatingSkillManifest, verifyTightbeamSkillAsset } from "./tooling/scripts/release/build-tightbeam-release.mjs";
+          import { verifyTightbeamChecksums } from "./tooling/scripts/release/smoke-tightbeam-release.mjs";
+          const manifestPath = `release/${TIGHTBEAM.manifest}`;
+          const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+          const operatingSkill = verifyTightbeamOperatingSkillManifest(manifest);
+          await verifyTightbeamSkillAsset("source", "release");
+          const components = tightbeamComponentsForAssets(manifest.assets?.map(({ name }) => name));
+          if (JSON.stringify(components) !== JSON.stringify(manifest.components) ||
+              JSON.stringify(components) !== JSON.stringify(process.env.COMPONENTS.split(",")) ||
+              manifest.source?.commit !== process.env.PRODUCT_COMMIT || manifest.source?.tag !== process.env.PRODUCT_TAG ||
+              manifest.tooling?.commit !== process.env.GITHUB_SHA || manifest.tooling?.tag !== process.env.TOOLING_TAG ||
+              manifest.version !== process.env.PRODUCT_VERSION) {
+            throw new Error("release_candidate_identity_or_component_mismatch");
+          }
+          await verifyTightbeamChecksums(manifestPath);
+          for (const asset of manifest.assets) {
+            const file = `release/${asset.name}`;
+            const [metadata, bytes] = await Promise.all([fs.stat(file), fs.readFile(file)]);
+            const digest = createHash("sha256").update(bytes).digest("hex");
+            if (!metadata.isFile() || metadata.size !== asset.sizeBytes ||
+                digest !== asset.sha256 || manifest.checksums?.[asset.name] !== digest) {
+              throw new Error(`release_candidate_asset_digest_or_size_mismatch:${asset.name}`);
+            }
+          }
+          const manifestDigest = createHash("sha256").update(await fs.readFile(manifestPath)).digest("hex");
+          for (const platform of ["linux", "macos"]) {
+            const receipt = JSON.parse(await fs.readFile(`upgrade-${platform}/receipt.json`, "utf8"));
+            const { first, second, result } = receipt;
+            assert.equal(receipt.platform, platform);
+            assert.equal(receipt.run, process.env.PREPARED_RUN_ID);
+            assert.equal(first.run, process.env.UPGRADE_FIRST_RUN);
+            assert.equal(first.artifactId, process.env.UPGRADE_FIRST_ARTIFACT_ID);
+            assert.equal(first.commit, process.env.UPGRADE_FIRST_COMMIT);
+            assert.equal(second.run, process.env.PREPARED_RUN_ID);
+            assert.equal(second.artifactId, process.env.CANDIDATE_ARTIFACT_ID);
+            assert.equal(second.commit, manifest.source.commit);
+            assert.equal(second.version, manifest.version);
+            assert.equal(second.manifestSha256, manifestDigest);
+            assert.deepEqual(second.assets, manifest.assets);
+            assert.equal(result.status, "passed");
+            assert.equal(result.first, first.commit);
+            assert.equal(result.second, second.commit);
+            assert.equal(result.displays, 2);
+            if (platform === "linux") assert.equal(result.annotation, "observed");
+          }
+          await fs.appendFile(process.env.GITHUB_OUTPUT, [
+            `operating_skill_asset=${TIGHTBEAM_SKILL_ASSET}`,
+            `operating_skill_version=${operatingSkill.version}`,
+            `operating_skill_sha256=${operatingSkill.sha256}`,
+          ].join("\n") + "\n");
+          NODE
+      - name: Verify retained prepare smoke receipts and frozen release notes
+        run: |
+          set -euo pipefail
+          mkdir -p release/.receipts
+          for receipt in customer-evidence/smoke-receipts/*smoke-receipt.json; do
+            if [[ -f "$receipt" ]]; then cp "$receipt" release/.receipts/; fi
+          done
+          for platform in linux macos; do
+            receipt="release/.receipts/${platform}-smoke-receipt.json"
+            if [[ -f "$receipt" ]]; then
+              if [[ "$platform" == linux ]]; then
+                files="release/surf-ace-server-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-cli-linux-x86_64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-linux-x86_64-v${PRODUCT_VERSION}.zip"
+              else
+                files="release/surf-ace-cli-macos-arm64-v${PRODUCT_VERSION}.tar.gz,release/surf-ace-electron-macos-arm64-v${PRODUCT_VERSION}.zip"
+              fi
+              node tooling/scripts/release/write-smoke-receipt.mjs --channel "tightbeam-${platform}" \
+                --manifest "release/surf-ace-v${PRODUCT_VERSION}-manifest.json" --files "$files" --receipt "$receipt"
+            fi
+          done
+          cp customer-evidence/release-notes.md release-notes.md
+      - name: Publish the frozen prepared customer text
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_channel_args=()
+          if [[ "${PRODUCT_VERSION}" =~ -rc[1-9][0-9]*$ ]]; then
+            release_channel_args+=(--prerelease)
           fi
           node --input-type=module > release-asset-list.txt <<'NODE'
           import fs from "node:fs/promises";

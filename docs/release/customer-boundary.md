@@ -1,0 +1,196 @@
+# Customer-boundary release checks
+
+These checks implement the approved release-only customer boundary: references
+must resolve for the customer, and an outside reader must flag text that assumes
+the author's organization. They add no pull-request protection or installed
+agent guidance.
+
+The existing standalone release workflow retains its separate immutable product
+and tooling tags, native duplicate-build comparisons, Linux/macOS tests, iOS
+tests, smoke and paired upgrade gates. Assembly inventories the final manifest
+and asset bytes, including regular tar/zip members and packed Electron ASAR
+files. The customer-reading scope is documentation (Markdown, plain text and manuals),
+shipped skills, public README, exported native help, release manifest/checksums
+and frozen release notes. Each implementation bundle, source map, test/support
+file, binary, third-party runtime and non-regular archive member remains in the
+file inventory with an explicit skip reason; JavaScript template literals are
+not customer instructions. Server launcher usage and systemd runtime prerequisite
+paths are exported as mechanical evidence, without feeding implementation source
+to B. The public
+README comes from the pinned product checkout; CLI help comes from executables
+in the native built archives, captured by the existing build lanes. No product
+checkout file substitutes for a packaged operating skill.
+
+Check A reads commands only inside Markdown code spans and fences, and checks
+those commands and flags against captured packaged help,
+relative links and paths against package entries, named skills/roles/rules,
+public HTTP links without authentication and internal record identifiers.
+Archive-relative references resolve to exact inventoried members, including paths
+relative to the extraction root. Public README links resolve against that pinned
+product commit when they name source-tree files. Runtime prerequisites use exact
+packaged service declarations; the macOS Applications destination uses Apple's
+public standard-directory documentation. These are recorded resolutions, not
+checks against the release runner's own filesystem. Example
+URLs and parameterized paths are recorded or recognized as examples, not fetched
+from the release runner. Unresolved references block; rewrite them or obtain the
+product owner's explicit exact file/passage approval in
+`scripts/release/customer-boundary/allowlist.json`. It starts empty. An approver
+string is evidence of an approval, not an approval service: the release owner
+must establish that the product owner actually approved the entry.
+
+Check A is a mechanical parser, not a proof that every semantic reference in
+arbitrary prose was recognized. Check B reads all inventoried package-owned text
+and flags organizational assumptions, including those with no broken reference.
+Optional Tightbeam references use `public-integrations.json`: an explicitly
+pinned public release tag, peeled source commit and SHA-256 of that release's
+CLI help source. A fetches the public release/tag/source anonymously, scopes each
+command to its own help entry and checks its flags there. Reports retain the
+release URL, source URL, commit, source digest and help-entry digest. This is
+versioned public command proof, not a minimum-version restriction or permission
+to invoke an internal tool. A changed pin or unsupported command/flag blocks.
+External source text is not added to B's package-owned text inputs.
+
+The inventory is retained with clean or blocked Check A evidence for 90 days.
+Blocked A also retains the candidate, but fails assembly and therefore publication.
+
+## Off-CI handoff without rebuilding
+
+Dispatch this workflow at the selected immutable tooling tag with `phase=prepare`,
+`run_smoke=true`, `run_linux_smoke_only=false`, both product pins, and the existing
+first-candidate upgrade inputs. Leave the retired `publish_release` input false:
+true is explicitly refused. Prepare runs the existing builds, native comparisons,
+platform tests, smoke and paired upgrade checks; the `qualify` job has the former
+publisher's prerequisites and retains `release-qualification-attempt-N` only when
+they pass. It never publishes. Incomplete diagnostic prepares can retain package
+artifacts, but cannot produce a qualified handoff.
+
+Download the qualification record, `customer-boundary-qualified-attempt-N` and candidate
+from that exact prepare run. Record the run ID and immutable qualification
+artifact ID. Run Check B outside CI using the existing signed-in blank-reader recipe as an
+explicit command. The command receives a prompt on stdin and emits JSON on
+stdout. It receives `--model MODEL` matching the report (an explicit existing
+`--model` argument must match). The system instruction is included in the input
+prompt; the adapter supplies its own equivalent model-system setting and isolation. Its authentication must work with a fresh empty HOME; use the existing
+signed-in reader adapter, not a copied organization configuration. It must supply
+an isolated model with the provided system prompt, no settings, tools, MCP,
+slash commands, persisted sessions or organization context. A compatible Claude
+invocation uses `--bare -p --system-prompt`, empty `--setting-sources`,
+`--strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools ''`,
+`--disable-slash-commands --no-session-persistence`. The adapter owns authentication
+only; model credentials never enter CI.
+
+```sh
+# Set CUSTOMER_READER_BLANK_TERMS privately to a JSON array of organization-only
+# terms. Set READER_COMMAND to the existing isolated signed-in reader adapter.
+python3 scripts/release/customer-boundary/check_customer_reader.py inventory.json \
+  --reader-command "$READER_COMMAND" --model "$READER_MODEL" \
+  --output check-b.json
+```
+
+Each call uses a new empty working directory and HOME/XDG locations. A blankness
+probe must report no tools or known private terms before product text is read.
+The only product context is the public README, package inventory, and text being
+read. Findings retain exact file, quote, reason, quote validation and any exact
+approval. Failed attempts retry once; rejected findings survive a clean retry.
+Reports bind the inventory digest, manifest digest, every asset digest, product
+and tooling identity and original assembly run/attempt. Retain blocked reports
+as well as clean reports with release-owner evidence. A stand-in reader verifies
+wiring only and cannot clear a real release.
+
+Put the resulting full JSON at an owner-controlled report URL. Dispatch the same
+immutable tooling tag with `phase=publish-prepared`, the same product tag/commit,
+`prepared_run_id`, `qualification_artifact_id` and `customer_reader_report_url`.
+Prepare jobs are skipped in this phase. No reserved URL or failed-job retry is
+needed. There is one publication path: the existing publisher, now entered only
+by publish-prepared.
+
+Before using the handoff, publication checks GitHub's prepare-run workflow,
+immutable tooling commit, exact successful qualification attempt and retained
+artifact ownership. It downloads the candidate, A/inventory evidence and both
+upgrade evidence artifacts by their recorded immutable IDs from that run.
+The original receipt checks still require the prepare run, exact candidate and
+first-candidate identities. Missing, expired, blocked, incomplete, cross-run or
+stale evidence fails publication. Reports are checked against every manifest
+asset and approvals from the same immutable tooling. Existing candidate retention
+is seven days, so complete the handoff before its artifacts expire. Report
+transport uses the release owner's existing trust; it does not authenticate model
+authorship. Publication evidence retains the supplied clean or blocked B report.
+
+The existing final manifest, asset checksums and upgrade receipt checks run in
+qualification and again in publication. The existing smoke receipt creation,
+verification and optional provenance steps now run in prepare qualification under
+the same `tightbeam-release` environment and permissions. Their successful URLs
+or original fallback text become part of the frozen release notes. Qualification
+adds those notes to the final inventory, binds their digest and retained smoke
+receipt digests, reruns A and uploads the final evidence. B must read that final
+inventory. Publication rechecks retained receipt bytes and the frozen note digest,
+then publishes exactly those notes without regenerating or appending text.
+
+## Release journey coverage
+
+`pnpm test:release` includes the customer release journey. It writes a Linux
+candidate with the real manifest writer (server and CLI tar members, an Electron
+ZIP with a packed ASAR, the skill and packaged CLI help), then runs the real
+inventory, Check A, Check B and publisher scripts as the workflow invokes them.
+It covers a clean package; a flagged package blocked by A at assembly with
+retained findings; qualify freezing the release notes and smoke receipts into the
+evidence before final A, with B reading those exact notes; an internal ID in the
+notes blocking final A; the qualify job's handoff record checked by the
+prepared-run verifier against a GitHub API stand-in (refusing a failed qualify
+job, another run, expired or unfrozen evidence, or other tooling); a
+publish-prepared dispatch that fails closed while the B report is missing and a
+later one that passes over unchanged candidate bytes; blocked, exactly approved
+and non-blank B reports; and refusal of B read before the freeze, edited or
+missing notes, edited smoke receipts, B or evidence bound to another candidate,
+run or tooling, and changed bytes. A second check asserts the workflow's step
+order and artifact wiring. A third runs Check A on optional Tightbeam commands
+against the pinned public release proof, with GitHub answered offline: known
+commands and flags resolve with release, commit and help-entry evidence, unknown
+ones block, and a moved tag, changed source, draft release or sign-in redirect
+blocks every reference. A fourth covers reading scope and concrete resolution.
+Implementation bundles, source maps, test files, dependencies, licenses and
+symbolic links stay in the file inventory with their skip reasons and never become
+customer text, even when they contain blocking text. Commands count only inside
+code spans and fences, not prose. Archive paths, the built server launcher usage
+and the packaged service unit's runtime prerequisite resolve. README links
+resolve against the pinned public product source, answered offline. Check B
+reads exactly the customer texts with the recorded model, and finalizing without
+release notes fails. The reader is a job-owned stand-in that records each
+call's room, so the journey proves gate decisions and isolation. It is not a model
+read of a real release, an anonymous fetch of the real public release, a check of
+the notes after publication (GitHub lets them be edited), or evidence of
+TestFlight contents.
+
+## Apple embedded copy and remaining seam
+
+`packages/ios/project.yml` and `SurfAce.xcodeproj/project.pbxproj` invoke
+`packages/ios/scripts/embed-operating-skill.sh` after the app build. That script
+copies the canonical skill into `SurfAceOperatingSkill/SKILL.md`, compares source
+and copied SHA-256, then embeds `manifest.json` with app version/build, skill
+SHA-256 and Cloud build, workflow, commit, scheme, action and platform identity.
+The existing release-tooling test exercises these byte and identity assertions.
+This establishes build-time copying; it does not establish what a processed
+TestFlight build actually contains.
+
+The repository has no Xcode Cloud workflow definition or post-archive delivery
+hook for **SurfAce Internal Testflight**. The standalone workflow explicitly
+excludes the iOS app and merely asks the owner to record the exact Cloud run,
+processed build and embedded skill identity. Its iOS simulator test lanes cannot
+prove a TestFlight archive's bytes or enforce a Cloud distribution gate.
+No live Cloud settings were inspected or changed by this change. The product
+executive will assign the exact embedded iPad skill verifier after this draft is
+ready and the current frozen release settles. That verifier must provide the
+actual Cloud workflow/run identity, source commit, app version/build, processed
+TestFlight build identity, archived .app skill bytes and SHA-256, embedded manifest
+identity, matching canonical-source SHA-256, and exact archive/build-bound A+B
+evidence. A source hash or simulator result alone cannot satisfy that handoff.
+
+The smallest enforceable Apple seam is a post-archive, pre-distribution check in
+that actual Cloud workflow: read back SKILL.md and manifest.json from the archived
+.app, hash and compare them to the pinned product skill and Cloud identity,
+inventory that exact copy for A/B, then permit distribution only with clean
+reports identifying that archive/build. Off-CI B requires either a separate
+manual promotion of the same processed build or an already available approval
+pause; that needs workflow evidence and release-owner approval. Until that seam
+is confirmed, the standalone gate does not claim to gate TestFlight. Keep this
+gap separate; do not replace existing Apple checks or alter live Cloud settings.

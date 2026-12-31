@@ -112,14 +112,14 @@ test("the pinned release workflow uses the product title, not integration brandi
 
 test("RC releases are prereleases while stable releases stay regular releases", async () => {
   const workflow = await fs.readFile(new URL("../../.github/workflows/release-tightbeam.yml", import.meta.url), "utf8");
-  const stepMarker = "      - name: Publish after included platform receipts verify\n";
+  const stepMarker = "      - name: Publish the frozen prepared customer text\n";
   const runMarker = "        run: |\n";
   const stepStart = workflow.indexOf(stepMarker);
   const runStart = workflow.indexOf(runMarker, stepStart);
   assert.ok(stepStart >= 0 && runStart >= 0, "release publish step is present");
   const publishBody = workflow.slice(runStart + runMarker.length);
   const channelStart = publishBody.indexOf("          release_channel_args=()");
-  const notesStart = publishBody.indexOf("          cat > release-notes.md", channelStart);
+  const notesStart = publishBody.indexOf("          node --input-type=module > release-asset-list.txt", channelStart);
   assert.ok(channelStart >= 0 && notesStart > channelStart, "release channel selection is present");
   const channelScript = publishBody.slice(channelStart, notesStart)
     .split("\n")
@@ -202,6 +202,10 @@ esac
     const runGuard = (overrides = {}) => execFileAsync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script], {
       env: {
         PATH: `${temporaryDirectory}:/usr/bin:/bin`,
+        PHASE: "prepare",
+        LEGACY_PUBLISH: "false",
+        PREPARED_RUN_INPUT: "",
+        QUALIFICATION_INPUT: "",
         GITHUB_EVENT_NAME: "workflow_dispatch",
         GITHUB_REF_TYPE: "tag",
         GITHUB_REF: `refs/tags/${toolingTag}`,
@@ -222,6 +226,10 @@ esac
         TOOLING_TAG_INPUT: toolingTag,
         PRODUCT_TAG: productTag,
         TOOLING_TAG: toolingTag,
+        PHASE: "prepare",
+        LEGACY_PUBLISH: "false",
+        PREPARED_RUN_INPUT: "",
+        QUALIFICATION_INPUT: "",
         ...overrides,
       },
     });
@@ -239,6 +247,9 @@ esac
     assert.match(await fs.readFile(callsPath, "utf8"), /git\/tags\/d{40}/);
 
     for (const overrides of [
+      { LEGACY_PUBLISH: "true" },
+      { PHASE: "publish-prepared" },
+      { PHASE: "prepare", PREPARED_RUN_INPUT: "123", QUALIFICATION_INPUT: "456" },
       { GITHUB_EVENT_NAME: "push" },
       { GITHUB_REF_TYPE: "branch" },
       { GITHUB_REF: `refs/tags/${productTag}` },
@@ -250,6 +261,12 @@ esac
       { TOOLING_OBJECT_TYPE: "blob" },
       { PRODUCT_OBJECT_TYPE: "tree" },
       { PRODUCT_ANNOTATED: "yes", PRODUCT_OBJECT_TYPE: "blob" },
+      { LEGACY_PUBLISH: "true" },
+      { PHASE: "publish" },
+      { PREPARED_RUN_INPUT: "7001" },
+      { PHASE: "publish-prepared" },
+      { PHASE: "publish-prepared", PREPARED_RUN_INPUT: "7001", QUALIFICATION_INPUT: "not-an-id" },
+      { PHASE: "publish-prepared", PREPARED_RUN_INPUT: "7001", QUALIFICATION_INPUT: "901", LEGACY_PUBLISH: "true" },
     ]) {
       await fs.rm(outputPath, { force: true });
       await assert.rejects(runGuard(overrides), { code: 1 });

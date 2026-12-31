@@ -190,6 +190,9 @@ surf-ace notes bridge --tightbeam enabled
 
 This opt-in command requires `tightbeam` on PATH in its normal authenticated
 session context, in the same configured org and read principal throughout.
+The referenced command surface is documented in the
+[public Tightbeam v0.1.18+8949 release](https://github.com/clickety-clacks/tightbeam/releases/tag/v0.1.18%2B8949)
+and its [versioned CLI help](https://github.com/clickety-clacks/tightbeam/blob/0172016efcdf098b3ae0760a1cd4ace53e36329a/cli/src/args.rs).
 The installed lookup lists sessions that principal can address; it provides no
 completeness proof. Run the bridge only with visibility of every destination
 and keep that visibility stable. It cannot distinguish a hidden session from
