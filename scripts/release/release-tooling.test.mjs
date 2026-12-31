@@ -1532,6 +1532,18 @@ else:
   assert.equal(documentedEvent.status, 0, documentedEvent.stdout + documentedEvent.stderr);
   assert.equal(`${JSON.stringify(documentedEvent.receipt.reader_report)}\n`, submittedProjection,
     "public evidence preserves the exact checked projection bytes");
+  // The URL transport through the same step: an authorized URL whose location is private
+  // publishes only the projection, and neither the URL nor the report's private fields are printed.
+  const privateUrlReport = path.join(workspace, `${marker}-report.json`);
+  await fs.writeFile(privateUrlReport, JSON.stringify(privateReport));
+  const urlEvent = await transport("", `file://${privateUrlReport}`);
+  assert.equal(urlEvent.status, 0, urlEvent.stdout + urlEvent.stderr);
+  assert.deepEqual(urlEvent.receipt.reader_report, cleanProjection);
+  await fs.writeFile(privateUrlReport, submittedProjection);
+  const urlProjectionEvent = await transport("", `file://${privateUrlReport}`);
+  assert.equal(urlProjectionEvent.status, 0, urlProjectionEvent.stdout + urlProjectionEvent.stderr);
+  assert.equal(`${JSON.stringify(urlProjectionEvent.receipt.reader_report)}\n`, submittedProjection,
+    "URL transport preserves the same exact checked projection bytes");
   for (const [label, json, url] of [
     ["missing", "", ""],
     ["malformed", `{${marker}`, ""],
