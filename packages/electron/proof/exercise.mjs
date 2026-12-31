@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -1572,6 +1572,56 @@ productExercise: try {
         assert.equal(blankSaved.requestId, undefined, "Blank sheet Done never creates a request");
         assert.equal(blankSaved.revision.views[0].strokes.length, 1);
         await until(() => recordOf(blankSaved.revision.revisionId), note => note?.saveReceipt);
+
+        // A failed private autosave leaves the newest edits only in the
+        // composer. An external pane entry point (Recent notes) must not
+        // discard them: the original stays active until a flush succeeds.
+        known = await draftIds();
+        await pressOverlay(secondLabel, "New note on this view");
+        const unflushed = await newDraft(known);
+        await notes.type("Saved before the disk failure");
+        await until(() => draftById(unflushed.id), draft => draft?.text === "Saved before the disk failure");
+        const flushedBefore = await draftById(unflushed.id);
+        const recordsBeforeFailure = await outboxIds();
+        const newestText = "Saved before the disk failure, edited after it";
+        // Same staging path as the stroke-flush fixture, but as a directory:
+        // the store's open(…, "w") fails at once with EISDIR rather than stalling.
+        const failedStaging = profileStore + ".new";
+        await mkdir(failedStaging);
+        try {
+          await notes.type(", edited after it");
+          await notes.ink();
+          await until(() => notes.run('document.getElementById("error").textContent'), value => /EISDIR/.test(value ?? ""));
+          await until(() => notes.run("strokes.length"), count => count === 1);
+          assert.deepEqual(await draftById(unflushed.id), flushedBefore, "The failed autosave committed nothing");
+          await pressOverlay(secondLabel, "Recent notes");
+          await until(() => evaluate("document.body.innerText"), value => /EISDIR/.test(value ?? ""));
+          assert.equal(await notes.run("active?.id"), unflushed.id, "A failed flush keeps the original draft active");
+          assert.equal(await composerText(notes), newestText, "The newest typed text remains visible");
+          assert.equal(await notes.run("strokes.length"), 1, "The newest ink remains visible");
+          assert(await notes.run('!document.getElementById("tools").hidden && ready && !document.getElementById("text").disabled'),
+            "Editing is restored on the original draft");
+          const failedState = await localState();
+          assert.deepEqual(draftsOf(failedState).find(draft => draft.id === unflushed.id), flushedBefore,
+            "No preview or edit is committed by the failed transition");
+          assert.deepEqual(draftsOf(failedState).map(draft => draft.id).sort(), [...known, unflushed.id].sort(),
+            "No replacement draft is created");
+          assert.deepEqual(failedState.notes.records.map(note => note.revision.revisionId), recordsBeforeFailure,
+            "No saved note or request is created");
+        } finally {
+          await rm(failedStaging, { recursive: true, force: true });
+        }
+        await pressOverlay(secondLabel, "Recent notes");
+        await until(() => notes.run('document.getElementById("tools").hidden && !active'), Boolean);
+        const recovered = await draftById(unflushed.id);
+        assert.equal(recovered.text, newestText, "After the fixture clears, the transition flushes the newest text");
+        assert.equal(recovered.frame.strokes.length, 1, "and the newest ink");
+        assert.deepEqual(await outboxIds(), recordsBeforeFailure, "Recent notes saves no note or request");
+        await notes.resume(unflushed.id);
+        await until(() => composerText(notes), value => value === newestText);
+        await until(() => notes.run("ready && strokes.length === 1"), Boolean);
+        await notes.press("cancel");
+        await until(localState, state => !draftsOf(state).some(draft => draft.id === unflushed.id));
 
         responder = new WS(address);
         await once(responder, "open");

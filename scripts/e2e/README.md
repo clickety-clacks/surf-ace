@@ -207,7 +207,12 @@ in the fleet store with no request. Recent notes reopens a saved view with its
 reply. An offline Send from the pane marker keeps the exact saved revision and
 one request identity through Retry sync, acceptance and reply, and a later Edit
 saves a parent-linked child that keeps the saved view ID and clean image without
-changing the sent revision, request or reply. Because the pane's draw control now opens the composer, the Step 1/2
+changing the sent revision, request or reply. A regression case makes the
+profile's staging path a directory so private autosaves fail deterministically
+(not a stall), then opens Recent notes from the pane: the original draft stays
+active with its newest text and ink, and no replacement draft, preview, note or
+request is committed. After the fixture is removed the same transition flushes
+those edits and they resume intact. Because the pane's draw control now opens the composer, the Step 1/2
 sections enter the transitional pane drawing path through the pane's own
 drawing toggle, and Send after Done uses the saved note's Send in the composer.
 These are authored assertions; syntax checks do not establish a journey pass.
