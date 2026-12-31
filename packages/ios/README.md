@@ -94,6 +94,11 @@ local Notes outbox and syncs quietly. Send uses that same durable save path and
 the existing permanent request/retry behavior. Failed writes keep the private
 original with visible failure and retry controls.
 
+Draft edits carry a durable generation. Edits, Park/Close, Cancel and Save share
+the same per-draft write queue; a delayed older completion cannot replace newer
+text or ink resumed in another window. Changes made while an earlier Save is in
+flight remain private as a child of the committed revision.
+
 Edit saved view copies its exact clean bytes, capture context and ink into a
 private child draft, retaining note identity and identifying the parent revision.
 It never paints over the pane's new pixels or rewrites an earlier request/reply.

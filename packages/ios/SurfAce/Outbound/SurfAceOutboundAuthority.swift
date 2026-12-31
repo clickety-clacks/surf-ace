@@ -690,6 +690,7 @@ struct SurfAceComposerContents: Codable, Equatable, Sendable {
 
 struct SurfAceComposerDraft: Codable, Equatable, Sendable, Identifiable {
     let id: String
+    var editGeneration: Int64?
     var noteId: String
     var revisionId: String
     var parentRevisionId: String?

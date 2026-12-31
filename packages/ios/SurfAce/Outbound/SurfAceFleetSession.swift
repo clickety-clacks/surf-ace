@@ -146,11 +146,16 @@ final class SurfAceFleetSession {
         switch operation {
         case "notes.save":
             var uploads: [SurfAceLocklessJSON] = []
-            for bytes in note.assets.values {
+            let views = note.revision["views"]?.fleetArray?.compactMap(\.fleetObject) ?? []
+            var descriptors = views.flatMap { [$0["cleanImage"], $0["markedPreview"]].compactMap { $0?.fleetObject } }
+            if let clean = note.revision["legacy"]?.fleetObject?["cleanImage"]?.fleetObject { descriptors.append(clean) }
+            for (hash, bytes) in note.assets {
+                guard let descriptor = descriptors.first(where: { $0["sha256"]?.fleetString == hash }) else { continue }
                 let file = runtime.outboundAnnotationTransferFile()
                 files.append(file)
                 try await Task.detached { try bytes.write(to: file, options: .atomic) }.value
-                let blob = try await socket.offerFile(file, mediaType: "image/png")
+                let mediaType = descriptor["mediaType"]?.fleetString ?? "image/png"
+                let blob = try await socket.offerFile(file, mediaType: mediaType)
                 uploads.append(try .fleetEncode(blob))
             }
             fields = ["revision": .object(note.revision), "uploads": .array(uploads)]
