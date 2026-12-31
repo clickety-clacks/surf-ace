@@ -1190,7 +1190,7 @@ function electronAsar(files) {
   return Buffer.concat([prefix, header, padding, ...Object.values(files).map((text) => Buffer.from(text))]);
 }
 
-async function customerCandidate(t, { cliGuide, appGuide }) {
+async function customerCandidate(t, { cliGuide, appGuide, serverGuide, readme: readmeText, extra = {} }) {
   const outputDir = await temporary(t);
   const sourceDir = await manifestSourceFixture(t);
   const skill = [
@@ -1203,22 +1203,25 @@ async function customerCandidate(t, { cliGuide, appGuide }) {
   const tree = async (root, files) => {
     for (const [relative, bytes] of Object.entries(files)) {
       await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true });
-      await fs.writeFile(path.join(root, relative), bytes);
+      if (bytes?.symlink) await fs.symlink(bytes.symlink, path.join(root, relative));
+      else await fs.writeFile(path.join(root, relative), bytes);
     }
     return root;
   };
   const [server, cli, electron] = TIGHTBEAM_PLATFORM_ASSETS.linux.filter((name) => !name.includes("compositor"));
   await createDirectoryTarGz(await tree(path.join(stage, "server"), {
-    "README.md": "# Service\nStart the foreground fleet service with `bin/surf-ace-server`.\n",
+    "README.md": serverGuide ?? "# Service\nStart the foreground fleet service with `bin/surf-ace-server`.\n",
     "bin/surf-ace-server": await fs.readFile(path.join(repository, "scripts/release/tightbeam-server-launcher.cjs")),
+    ...extra.server,
   }), "surf-ace-server", path.join(outputDir, server), 1790000000);
   await createDirectoryTarGz(await tree(path.join(stage, "cli"), {
     "README.md": cliGuide,
     "docs/use.md": "# Usage\n`surf-ace notes list --status outstanding`\n",
     "bin/surf-ace": Buffer.from("\x7fELF\0native"),
+    ...extra.cli,
   }), "surf-ace-cli", path.join(outputDir, cli), 1790000000);
   await createDirectoryZip(await tree(path.join(stage, "electron"), {
-    "resources/app.asar": electronAsar({ "guide.md": appGuide }),
+    "resources/app.asar": electronAsar({ "guide.md": appGuide, ...extra.asar }),
   }), "Surf Ace", path.join(outputDir, electron), 1790000000);
   // A reserved example host keeps Check A's public-link fetch off the network.
   const upstream = "https://compositor.example.com/compositor.git";
@@ -1229,7 +1232,7 @@ async function customerCandidate(t, { cliGuide, appGuide }) {
   const helps = await temporary(t);
   await tree(helps, { "tightbeam-cli-help-linux-build-a/cli-help.json": JSON.stringify(customerHelp) });
   const readme = path.join(sourceDir, "README.md");
-  await fs.writeFile(readme, [
+  await fs.writeFile(readme, readmeText ?? [
     "# Surf Ace",
     `Download [the skill](https://github.com/clickety-clacks/surf-ace/releases/download/${TIGHTBEAM.sourceTag}/${TIGHTBEAM_SKILL_ASSET}).`,
     "Run `surf-ace list` against https://fleet.example.com.",
@@ -1660,4 +1663,142 @@ print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
     assert.equal(refused.findings.length, 5, label);
     assert.equal(refused.runtime_references.filter(({ reason }) => reason.includes("pinned public")).length, 0, label);
   }
+});
+
+test("customer release journey: readers see only shipped documentation and A resolves concrete references", async (t) => {
+  // Implementation, maps, tests, dependencies and links ship but stay out of the
+  // customer texts with recorded reasons, even when they would otherwise block.
+  const leak = "Run `surf-ace frobnicate` for wi_0123abcd.\n";
+  const cliGuide = [
+    "# CLI",
+    "Mentioning surf-ace frobnicate in prose is not a command.",
+    "Run `./bin/surf-ace list` and read [usage](docs/use.md) or `docs/use.md`.",
+    "```sh",
+    "surf-ace notes list --status outstanding",
+    "```",
+    "",
+  ].join("\n");
+  const serverGuide = [
+    "# Service",
+    "Start with `bin/surf-ace-server start --config FILE`.",
+    "It needs `/usr/bin/node`, as the service unit declares.",
+    "",
+  ].join("\n");
+  const service = await fs.readFile(path.join(repository, "scripts/release/templates/surf-ace-server@.service"));
+  const candidate = await customerCandidate(t, {
+    cliGuide, serverGuide, appGuide: "# Packaged app\nUse `surf-ace list` to see panes.\n",
+    readme: "# Surf Ace\nSee [the design](DESIGN.md) and [a missing page](docs/absent.md).\n",
+    extra: {
+      server: { "service/surf-ace-server@.service": service, "dist/main.mjs": `const help = \`${leak}\`;\n` },
+      cli: {
+        "lib/app.js": `console.log(\`${leak}\`);\n`, "lib/app.js.map": `{"sourcesContent":["${leak.trim()}"]}`,
+        "tests/README.md": leak, "lib/cli.test.md": leak, "node_modules/dep/README.md": leak, "LICENSE": "MIT\n",
+        "bin/sa": { symlink: "surf-ace" },
+      },
+      asar: { "main.js": `const text = \`${leak}\`;\n` },
+    },
+  });
+  const evidence = await temporary(t);
+  const inventoryPath = path.join(evidence, "inventory.json");
+  const assembled = customerScript("customer_boundary.py", ["--payload", candidate.outputDir, "--readme", candidate.readme,
+    "--helps", candidate.helps, "--run-id", "7001", "--attempt", "1", "--output", inventoryPath]);
+  assert.equal(assembled.status, 0, assembled.stderr);
+  const inventory = JSON.parse(await fs.readFile(inventoryPath, "utf8"));
+  const [server, cli, electron] = TIGHTBEAM_PLATFORM_ASSETS.linux.filter((name) => !name.includes("compositor"));
+  const skipped = Object.fromEntries(inventory.skipped_files.map(({ file, reason }) => [file, reason]));
+  for (const [file, reason] of [
+    [`${server}!/surf-ace-server/dist/main.mjs`, "Implementation or runtime asset; not customer-readable documentation"],
+    [`${server}!/surf-ace-server/bin/surf-ace-server`, "Implementation or runtime asset; not customer-readable documentation"],
+    [`${cli}!/surf-ace-cli/lib/app.js`, "Implementation or runtime asset; not customer-readable documentation"],
+    [`${cli}!/surf-ace-cli/lib/app.js.map`, "Source map; not customer instructions"],
+    [`${cli}!/surf-ace-cli/tests/README.md`, "Packaged test/support implementation; not customer instructions"],
+    [`${cli}!/surf-ace-cli/lib/cli.test.md`, "Packaged test/support implementation; not customer instructions"],
+    [`${cli}!/surf-ace-cli/node_modules/dep/README.md`, "Third-party dependency"],
+    [`${cli}!/surf-ace-cli/LICENSE`, "Third-party runtime or license notice"],
+    [`${cli}!/surf-ace-cli/bin/sa`, "Non-regular archive member"],
+    [`${electron}!/Surf Ace/resources/app.asar!/main.js`, "Implementation or runtime asset; not customer-readable documentation"],
+  ]) {
+    assert.equal(skipped[file], reason, file);
+    assert.ok(inventory.files.some((row) => row.file === file), `${file} stays in the file inventory`);
+    assert.equal(Object.hasOwn(inventory.texts, file), false, `${file} is not customer text`);
+  }
+  for (const file of ["README.md", `${cli}!/surf-ace-cli/README.md`, `${cli}!/surf-ace-cli/docs/use.md`,
+    `${server}!/surf-ace-server/README.md`, `${electron}!/Surf Ace/resources/app.asar!/guide.md`,
+    TIGHTBEAM_SKILL_ASSET, TIGHTBEAM.manifest, "SHA256SUMS", "cli-help/tightbeam-cli-help-linux-build-a.json"]) {
+    assert.ok(Object.hasOwn(inventory.texts, file), `${file} is customer text`);
+  }
+  assert.equal(inventory.files.find(({ file }) => file === `${cli}!/surf-ace-cli/bin/sa`).target, "surf-ace");
+  assert.equal(inventory.command_surfaces["surf-ace-server"].usage, "[start --config FILE]");
+  assert.equal(inventory.runtime_paths["/usr/bin/node"].source_file, `${server}!/surf-ace-server/service/surf-ace-server@.service`);
+
+  // README links resolve in the pinned public product source; GitHub is answered offline.
+  const runA = (inventoryFile, publicFiles) => {
+    const result = spawnSync("python3", ["-c", `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import check_customer_references
+present = json.loads(sys.argv[3])
+def fetch(url):
+    if url in present: return present[url].encode()
+    raise ValueError("HTTP Error 404: Not Found")
+check_customer_references.fetch = fetch
+print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
+`, customerBoundary, inventoryFile, JSON.stringify(publicFiles)], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const raw = `https://raw.githubusercontent.com/clickety-clacks/surf-ace/${TIGHTBEAM.candidateCommit}/`;
+  const a = runA(inventoryPath, { [`${raw}DESIGN.md`]: "# Design\n" });
+  assert.deepEqual(a.findings.map(({ file, quote, reason }) => [file, quote, reason]), [
+    ["README.md", "docs/absent.md", "Public reference does not resolve without signing in: HTTP Error 404: Not Found"],
+  ], "only the missing README link blocks; skipped implementation text and prose mentions never do");
+  const reason = (quote) => a.runtime_references.filter((row) => row.quote === quote).map((row) => row.reason);
+  assert.deepEqual(reason("DESIGN.md"), ["README link resolves against pinned public product source"]);
+  assert.equal(a.runtime_references.find((row) => row.quote === "DESIGN.md").url, `${raw}DESIGN.md`);
+  assert.deepEqual(reason("docs/use.md"), ["Path resolves to built archive member"]);
+  assert.deepEqual(reason("./bin/surf-ace"), ["Path resolves to built archive member"]);
+  assert.deepEqual(reason("bin/surf-ace-server start --config FILE"), ["Command resolves against built server launcher usage"]);
+  assert.deepEqual(reason("/usr/bin/node"), ["Runtime prerequisite declared by packaged service configuration"]);
+
+  // Commands count only inside spans and fences: a fenced or inline unknown command
+  // blocks, as does an unknown server flag; the same words in prose do not.
+  const changed = structuredClone(inventory);
+  const cliReadme = `${cli}!/surf-ace-cli/README.md`;
+  const serverReadme = `${server}!/surf-ace-server/README.md`;
+  changed.texts[cliReadme] += "```sh\nsurf-ace frobnicate\n```\nAlso `surf-ace list --nope`.\n";
+  changed.texts[serverReadme] += "Never `bin/surf-ace-server --daemon`.\n";
+  const changedPath = path.join(evidence, "changed-inventory.json");
+  await fs.writeFile(changedPath, JSON.stringify(changed));
+  const blocked = runA(changedPath, { [`${raw}DESIGN.md`]: "# Design\n", [`${raw}docs/absent.md`]: "# Present\n" });
+  assert.deepEqual(blocked.findings.map(({ file, quote, reason }) => [file, quote, reason]).sort(), [
+    [cliReadme, "surf-ace frobnicate", "Command absent from packaged CLI help"],
+    [cliReadme, "surf-ace list --nope", "Flag --nope absent from packaged command help"],
+    [serverReadme, "bin/surf-ace-server --daemon", "Server command/flags absent from built launcher usage"],
+  ].sort());
+
+  // Check B reads exactly the customer texts and runs the recorded model.
+  const reader = path.join(evidence, "reader.py");
+  await fs.writeFile(reader, String.raw`import json, sys
+prompt = sys.stdin.read()
+if "checked_terms" in prompt:
+    print(json.dumps({"tools": [], "known_terms": [], "checked_terms": json.loads(prompt.rsplit("\n", 1)[1])}))
+else:
+    print(json.dumps({"org_specific": False, "findings": []}))
+`);
+  const env = { CUSTOMER_READER_BLANK_TERMS: JSON.stringify(["private fixture organization"]) };
+  const b = customerScript("check_customer_reader.py", [inventoryPath, "--reader-command", `python3 -I ${reader}`,
+    "--model", "fixture-model", "--output", path.join(evidence, "b.json")], env);
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  const report = JSON.parse(await fs.readFile(path.join(evidence, "b.json"), "utf8"));
+  assert.deepEqual(report.reader_command.slice(-2), ["--model", "fixture-model"]);
+  assert.deepEqual(new Set(report.files_read), new Set(Object.keys(inventory.texts)));
+  const mismatched = customerScript("check_customer_reader.py", [inventoryPath, "--reader-command",
+    `python3 -I ${reader} --model other-model`, "--model", "fixture-model", "--output", path.join(evidence, "b2.json")], env);
+  assert.equal(mismatched.status, 2);
+  assert.match(mismatched.stderr, /Reader command --model must match the reported model/);
+
+  // Final notes are mandatory: qualify cannot finalize evidence without them.
+  const noNotes = customerScript("finalize_release_text.py", [evidence]);
+  assert.notEqual(noNotes.status, 0);
+  assert.match(noNotes.stderr, /release-notes\.md/);
 });

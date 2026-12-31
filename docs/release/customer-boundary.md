@@ -147,7 +147,15 @@ order and artifact wiring. A third runs Check A on optional Tightbeam commands
 against the pinned public release proof, with GitHub answered offline: known
 commands and flags resolve with release, commit and help-entry evidence, unknown
 ones block, and a moved tag, changed source, draft release or sign-in redirect
-blocks every reference. The reader is a job-owned stand-in that records each
+blocks every reference. A fourth covers reading scope and concrete resolution.
+Implementation bundles, source maps, test files, dependencies, licenses and
+symbolic links stay in the file inventory with their skip reasons and never become
+customer text, even when they contain blocking text. Commands count only inside
+code spans and fences, not prose. Archive paths, the built server launcher usage
+and the packaged service unit's runtime prerequisite resolve. README links
+resolve against the pinned public product source, answered offline. Check B
+reads exactly the customer texts with the recorded model, and finalizing without
+release notes fails. The reader is a job-owned stand-in that records each
 call's room, so the journey proves gate decisions and isolation. It is not a model
 read of a real release, an anonymous fetch of the real public release, a check of
 the notes after publication (GitHub lets them be edited), or evidence of
