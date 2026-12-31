@@ -58,9 +58,12 @@ operation stays available. Uncertain writes and other retry intents are retained
 Preserved legacy captures keep original context under `revision.legacy.record`
 and download the verified clean asset to `revision.legacy.cleanImagePath`,
 including older records with no ordinary view or marked preview. Request reads
-retain `viewId: null` and exact legacy revision attribution. Each acceptance mints a fresh permanent claim ID. Pass an exact
-`--accepting-conversation-ref` to permit retirement recovery; it can differ from
-the captured route. Default reply requires a confirmed own accept receipt for
+retain `viewId: null` and exact legacy revision attribution. Each acceptance
+mints a fresh permanent claim ID. An optional exact
+`--accepting-conversation-ref` records accepting provenance; it can differ from
+the captured route. Acceptance is final, including when that session ends. The
+bridge never releases an accepted claim or returns it to the unassigned queue.
+Default reply requires a confirmed own accept receipt for
 the current claim in this state root; it never adopts a foreign replacement
 from the service. Missing own acceptance returns notes_not_accepted before
 sending. Use --acceptance-id deliberately for cross-root use; a matching legacy
@@ -118,11 +121,8 @@ python3 packages/cli/exercise/guide.py --cli "$CLI" --state-root "$CONTROLLER_ST
   --website "$PROTECTED_SITE" --pdf "$PDF_FIXTURE" --out "$EVIDENCE"
 ```
 
-Accepted-responder recovery uses the additive shared `notes.requeue` contract.
-The bridge never wakes accepted work to test retirement. It requires prior
-positive visibility of the exact accepting session under the same configured
-Tightbeam org/read principal (`identity current`); unknown visibility or an
-unobserved accepting session leaves ownership intact. The saved permanent
-retirement operation compares the full current acceptance tuple and unanswered
-state in the service. ID-less legacy acceptances never qualify for release. A racing reply/replacement returns applied:false. Original
-request/revision, acceptance receipts, and reply history remain available.
+Accepted work is silent and is excluded from bridge destination lookups and
+periodic reconciliation. Acceptance remains with its responder if the session
+ends. Saved retirement intents from older CLI builds are retained as evidence;
+`notes retry` refuses to transmit them. Normal accept/reply recovery still reuses
+the original saved identities and payload.

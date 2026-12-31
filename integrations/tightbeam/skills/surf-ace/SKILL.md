@@ -151,9 +151,10 @@ Accept records one responder, using the controller identity in your saved CLI
 state by default. Use the same state root for reply, or explicitly pass the
 same `--responder-id ID` to both. Each accept mints a fresh permanent
 `acceptanceId` for that ownership claim; `--acceptance-id ID` can supply one.
-For recoverable Tightbeam ownership, pass `--accepting-conversation-ref REFERENCE`
-on accept using your exact accepting session, independently of the captured
-route. The bridge never infers it from the responder UUID. Default reply uses
+The optional `--accepting-conversation-ref REFERENCE` records your exact accepting
+session as provenance, independently of the captured route. Acceptance is final:
+if that session ends, the request stays with its responder. The bridge never
+releases an accepted claim or returns it to the unassigned queue. Default reply uses
 only a current claim with a confirmed saved accept receipt for this exact
 state root, fleet, request and responder. A foreign replacement claim is never
 adopted from the store. If no own confirmed claim exists, reply returns
@@ -215,33 +216,24 @@ leave the request queued. The bridge saves successful dispositions,
 recovers pending work after reconnect, and keeps a blocking Notes changes
 reader open to service protocol heartbeats. It opens a separate command
 connection only during each reconciliation round and closes it afterward.
-While routed pending work or identifiable accepted work remains, it also looks
-up exact destinations every 30 seconds without another wake. These lookups are
-read-only; confirmed retirement can commit unassignment or guarded requeue. When none remain,
+While routed pending work remains, it also looks up exact destinations every
+30 seconds without another wake. These lookups are read-only; confirmed pending
+route retirement can commit unassignment. When no routed pending work remains,
 it blocks until the store changes, without periodic Tightbeam lookups. A
 repeated wake uses the same fleet/request key. Notification deduplication does
 not prevent a still-pending request from becoming unassigned if its destination
 has since retired. It never accepts a request, and quiet saves,
 Done, pause, transfer receipts and journal acknowledgements never wake anyone.
-Accepted work is silent: the bridge reads the exact `acceptingConversationRef`,
-not the captured route. It records positive visibility under the supported
-`identity current` read principal and only interprets later disappearance under
-that same configured org/principal as retirement. Visibility depends on that
-configured authority, not on a completeness assertion from the CLI.
-Never-observed or visibility-unknown accepting sessions remain accepted. Keep that authority and
-its visibility stable; the interface has no completeness flag, so this bridge
-cannot establish retirement across an unknown visibility change.
+Accepted work is silent and is never included in bridge destination lookup or
+periodic reconciliation. It remains accepted even if the receiving session ends.
+Pending-route lookup uses the same configured Tightbeam org/read principal and
+stable visibility. The interface has no completeness flag, so unknown visibility
+or lookup failure cannot establish pending destination retirement.
 
-For confirmed retirement, the bridge saves a permanent retirement ID and sends
-`notes.requeue` with the exact current acceptance tuple. The service atomically
-releases only an unanswered matching claim, preserving the request and sent
-revision and returning it pending/unassigned. A racing reply or replacement
-claim yields `applied: false`; its ownership/history stays intact. Receipt
-`applied` is reported in structured `notes.bridge.retirement` output. Reconnect
-reuses the saved retirement ID; an uncertain saved operation is also recoverable
-with `notes pending` and `notes retry`. Get returns acceptance history when
-provided by the service. Legacy claims without an explicit acceptance ID, or
-with unknown accepting conversations, are not eligible for retirement release.
+Old saved retirement operations stay on disk as evidence; `notes retry` refuses
+to transmit them. This does not change ordinary accept/reply recovery: uncertain
+writes keep their original identity and payload. Get preserves acceptance history
+when provided by the service.
 Stop the bridge process to opt out; requests remain queryable in the store.
 
 ## Work with panes

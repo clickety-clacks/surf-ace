@@ -161,19 +161,24 @@ fn committed(connection: &mut Connection, message: Value) -> Result<Value> {
             .get("acceptanceId")
             .cloned()
             .unwrap_or_else(|| message["requestId"].clone()),
-        "requeue" => message["retirementId"].clone(),
         _ => message["requestId"].clone(),
     };
     let value = expect_type(connection.exchange(message)?, "notes.committed")?;
     if value["receipt"]["operation"] != operation || value["receipt"]["entityId"] != entity {
         return Err(protocol("Mismatched Notes receipt"));
     }
-    if operation == "requeue" && !value["receipt"]["applied"].is_boolean() {
-        return Err(protocol("Retirement receipt omitted applied"));
-    }
     Ok(value)
 }
 fn write(state: &State, connection: &mut Connection, operation: &Value) -> Result<Value> {
+    // Old bridge retirement intents remain on disk as evidence, never replayed.
+    if !matches!(
+        operation["message"]["type"].as_str(),
+        Some("notes.accept" | "notes.reply")
+    ) {
+        let mut error = failure("notes_operation_unsupported", "This saved Notes operation is no longer supported. Its record is retained; accepted ownership is final.");
+        error["operationId"] = operation["operationId"].clone();
+        return Err(error);
+    }
     if operation["fleetId"] != connection.fleet.id {
         return Err(failure(
             "fleet_mismatch",
@@ -488,76 +493,8 @@ fn exact_destination(reference: &Value) -> Option<&str> {
     destination.starts_with("agent:").then_some(destination)
 }
 
-fn reconcile_acceptance(
-    state: &State,
-    connection: &mut Connection,
-    request: &Value,
-    sessions: &[Value],
-    authority: &str,
-) -> Result<bool> {
-    let Some(destination) = exact_destination(&request["acceptingConversationRef"]) else {
-        return Ok(false);
-    };
-    let Some(acceptance_id) = request["acceptanceId"].as_str() else {
-        return Ok(false);
-    };
-    // ID-less legacy claims cannot be released; never derive ownership from the captured route.
-    let expected = json!({"requestId":request["requestId"],"acceptanceId":acceptance_id,
-        "responderId":request["responderId"],"acceptingConversationRef":request["acceptingConversationRef"]});
-    let key = format!("accepting:{}:{}", connection.fleet.id, expected);
-    let path = state.notes_path(&key);
-    let mut observed: Value = state::read_optional(&path)
-        .map_err(local)?
-        .unwrap_or_else(|| json!({}));
-    if sessions
-        .iter()
-        .any(|session| session["sessionKey"] == destination && session["state"] == "active")
-    {
-        observed["authority"] = json!(authority);
-        observed["visible"] = json!(true);
-        state::save_json(&path, &observed).map_err(local)?;
-        return Ok(true);
-    }
-    // Missing under a new/unknown authority, or never positively seen, is not retirement.
-    if observed["authority"] != authority || observed["visible"] != true {
-        return Ok(true);
-    }
-    if observed.get("result").is_some() {
-        return Ok(false);
-    }
-    let retirement = observed["retirementId"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    observed["retirementId"] = json!(retirement);
-    state::save_json(&path, &observed).map_err(local)?;
-    let operation_path = state.notes_path(&retirement);
-    let operation = match state::read_optional::<Value>(&operation_path).map_err(local)? {
-        Some(saved) => saved["operation"].clone(),
-        None => {
-            let mut message = expected;
-            message["type"] = json!("notes.requeue");
-            message["retirementId"] = json!(retirement);
-            message["retired"] = json!(true);
-            let operation =
-                json!({"operationId":retirement,"fleetId":connection.fleet.id,"message":message});
-            state::save_json(&operation_path, &json!({"operation":operation})).map_err(local)?;
-            operation
-        }
-    };
-    let result = write(state, connection, &operation)?;
-    observed["result"] = result.clone();
-    state::save_json(&path, &observed).map_err(local)?;
-    println!(
-        "{}",
-        json!({"v":1,"type":"notes.bridge.retirement","requestId":request["requestId"],
-        "acceptanceId":request["acceptanceId"],"retirementId":retirement,"receipt":result["receipt"]})
-    );
-    Ok(false)
-}
-
 // The installed Tightbeam interface has no advertised retirement event. Keep
-// Notes delivery responsive while bounded destination lookups can requeue retired routes.
+// Notes delivery responsive while bounded lookups reconcile only pending routes.
 const BRIDGE_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 fn bridge_changes(
@@ -658,23 +595,18 @@ fn bridge(
             // Command sockets exist only while their replies are being consumed.
             let mut connection = wire::locate(hint, controller, Some(&fleet), &[&service_url])?;
             let listed = expect_type(
-                connection
-                    .exchange(json!({"type":"notes.list", "filter":{"status":"outstanding"}}))?,
+                connection.exchange(json!({"type":"notes.list", "filter":{"status":"pending"}}))?,
                 "notes.listed",
             )?;
             let requests = listed["requests"]
                 .as_array()
                 .ok_or_else(|| protocol("Missing Notes requests"))?;
-            let routable = |request: &&Value| match request["status"].as_str() {
-                Some("accepted") => {
-                    request["acceptanceId"].is_string()
-                        && exact_destination(&request["acceptingConversationRef"]).is_some()
-                }
-                Some("pending") => {
-                    request["unassigned"] != true
-                        && exact_destination(&request["conversationRef"]).is_some()
-                }
-                _ => false,
+            // Acceptance is final. Never look up, wake or release accepted work,
+            // even if a peer returns it in this pending-only query.
+            let routable = |request: &&Value| {
+                request["status"] == "pending"
+                    && request["unassigned"] != true
+                    && exact_destination(&request["conversationRef"]).is_some()
             };
             if !requests.iter().any(|request| routable(&request)) {
                 return Ok(false);
@@ -695,11 +627,6 @@ fn bridge(
                 .as_array()
                 .ok_or_else(|| protocol("Missing Tightbeam sessions"))?;
             for request in requests.iter().filter(routable) {
-                if request["status"] == "accepted" {
-                    pending_routes |=
-                        reconcile_acceptance(state, &mut connection, request, sessions, authority)?;
-                    continue;
-                }
                 let reference = request["conversationRef"].as_str().unwrap_or("");
                 let destination = reference.strip_prefix("tightbeam:").unwrap_or(reference);
                 // Other harness references remain available to their own notes wait consumers.
