@@ -974,7 +974,10 @@ final class SurfAceResizeUITests: XCTestCase {
     }
 
     // Where to tap the docked iPad keyboard's Hide keyboard key, or nil when its drawn position
-    // is not established. A key frame inside the current keyboard is used as is. The one
+    // is not established. A key whose centre lies inside the current keyboard is tapped at that
+    // centre: a run on an iPad Pro 13-inch in portrait reported the key at {881, 1290, 151.5, 68}
+    // with the keyboard at {0, 1028, 1032, 345}, so its right edge overhangs the keyboard by 0.5 pt
+    // while its centre (956.75, 1324) is on the bottom-right key. The one
     // reconstruction accepted is inferred across two runs on an iPad Pro 13-inch in portrait,
     // not measured within one: an earlier run reported the key at {881, 1638, 151.5, 68}, and a
     // later run had the keyboard at y 1028-1373 (height 345) with the key drawn at x 884-1028,
@@ -992,7 +995,8 @@ final class SurfAceResizeUITests: XCTestCase {
         guard keyboard.exists, window.exists, hide.exists else { return nil }
         let board = keyboard.frame, screen = window.frame, key = hide.frame
         guard usable(board), usable(screen), usable(key), screen.contains(board) else { return nil }
-        if board.contains(key) { return CGPoint(x: key.midX, y: key.midY) }
+        let centre = CGPoint(x: key.midX, y: key.midY)
+        if board.contains(centre) { return centre }
         // Portrait window with a docked, full-width keyboard at its bottom edge.
         guard screen.height > screen.width, abs(board.maxY - screen.maxY) <= 8,
               abs(board.width - screen.width) <= 1 else { return nil }
