@@ -932,15 +932,37 @@ productExercise: try {
       for (const socket of desktopSockets) socket.terminate();
       await until(() => call("list"), (value) => value.windows?.[0]?.online);
       let lastRead;
+      // The proxy deliberately terminates the display when it drops the linked
+      // journal receipt (loseJournalReceipt). Only during that one interval,
+      // until a read succeeds again, may the CLI report the owning display as
+      // offline; every other CLI failure still fails the journey.
+      let offlineReadsDuringJournalDrop = 0;
+      let rejoinedAfterJournalDrop = false;
+      const readAcrossJournalDrop = async () => {
+        try {
+          const value = await call("read", secondLabel);
+          if (offlineReadsDuringJournalDrop) rejoinedAfterJournalDrop = true;
+          return value;
+        } catch (error) {
+          let reply;
+          try { reply = JSON.parse(error.stdout); } catch {}
+          if (droppedJournalReceipt && !rejoinedAfterJournalDrop && reply?.type === "error" && reply.code === "offline") {
+            offlineReadsDuringJournalDrop++;
+            return { offline: reply };
+          }
+          throw error;
+        }
+      };
       const readDeadline = Date.now() + 120_000;
       const delivered = await until(async () => {
-        lastRead = await call("read", secondLabel);
+        lastRead = await readAcrossJournalDrop();
         if (lastRead.annotation?.delivery !== "delivered" && Date.now() > readDeadline) {
           const pending = (await localState()).annotations.windows.flatMap(window => window.pending)
             .filter(item => item.sourceEventId === queued.sourceEventId).map(item => [item.kind, item.sourceSequence]);
           const note = (await localState()).notes.records.find(note => note.revision.revisionId === migratedIdentity);
           throw new Error("The original drawing was not delivered after the reconnect that should replay its lost Notes receipt: " +
-            JSON.stringify({ annotation: lastRead.annotation, entryId: lastRead.entryId, pending,
+            JSON.stringify({ annotation: lastRead.annotation, entryId: lastRead.entryId, offline: lastRead.offline,
+              offlineReadsDuringJournalDrop, droppedJournalReceipt, pending,
               noteSaveReceipt: !!note?.saveReceipt,
               notesWritesAfterReconnect: displayWrites.slice(writesBeforeReconnect).map(write => write.type),
               appendAttempts: displayWrites.filter(write => write.type === "annotation.append" &&
