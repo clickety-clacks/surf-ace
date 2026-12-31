@@ -225,31 +225,44 @@ async function locateOverlayButton(overlay, xdo, window, { pane, control }, capt
   const inset = 8;
   const centered = Math.round(x + (width - overlayWidth) / 2);
   const top = y + height - inset - overlayHeight;
-  const probe = [Math.round((centered + Math.min(4, overlayWidth / 2)) * scale), Math.round((top + overlayHeight / 2) * scale)];
-  await recordOverlayInput(overlay, caption);
-  // Two moves, both inside the controls, so a pointer already resting at the
-  // probe still produces motion; the last event is the probe itself.
-  await exec(xdo, ["mousemove", "--window", window, String(probe[0] + 2), String(probe[1]),
-    "mousemove", "--window", window, ...probe.map(String)]);
-  const lastPointer = async () => (await evaluate(overlay, "window.qualificationInput"))
-    .filter(event => event.type === "pointerover" || event.type === "pointermove").at(-1);
-  let arrived;
+  // The probe is inside for every allowed shift only while the controls are
+  // wider than the shift range (centered origin down to the pane inset).
+  const range = centered - (x + inset);
+  const probe = [Math.round((centered + 4) * scale), Math.round((top + overlayHeight / 2) * scale)];
+  const approach = [probe[0] + Math.round(3 * scale), probe[1] + Math.round(2 * scale)];
+  const geometry = { pane, control, centered, top, range, approach, probe };
+  if (!(overlayWidth > range + 8 && overlayWidth > 8)) {
+    await failure(`${caption}-locate`, { ...geometry, reason: "controls narrower than their possible shift" });
+    throw new Error(`The ${caption} controls (${overlayWidth}px) are too narrow to locate inside a ${range}px shift range`);
+  }
+  const pointerEvents = async () => (await evaluate(overlay, "window.qualificationInput"))
+    .filter(event => event.type === "pointerover" || event.type === "pointermove");
+  // Each host move is made alone on a freshly cleared log, so its events can
+  // only come from that move; the second must differ from the first by the
+  // exact host displacement (host pixels / device scale), which ties both to
+  // the requested host positions before the origin is derived.
+  const moveTo = async (position, name) => {
+    await recordOverlayInput(overlay, caption);
+    await exec(xdo, ["mousemove", "--window", window, ...position.map(String)]);
+    return observeWhen(`the host pointer at the ${caption} ${name}`, async () => (await pointerEvents()).at(-1), 5_000);
+  };
+  let arrived, approached;
   try {
-    await observeWhen(`the host pointer inside the ${caption} controls`, lastPointer, 5_000);
-    arrived = await observeWhen(`the host pointer to settle at the ${caption} probe`, async () => {
-      const first = await lastPointer();
-      await delay(150);
-      const last = await lastPointer();
-      return first.x === last.x && first.y === last.y && last;
-    }, 5_000);
+    approached = await moveTo(approach, "approach");
+    const expected = [(probe[0] - approach[0]) / scale, (probe[1] - approach[1]) / scale];
+    await recordOverlayInput(overlay, caption);
+    await exec(xdo, ["mousemove", "--window", window, ...probe.map(String)]);
+    arrived = await observeWhen(`the host pointer at the ${caption} probe`, async () =>
+      (await pointerEvents()).find(event => Math.abs(event.x - approached.x - expected[0]) <= 1 &&
+        Math.abs(event.y - approached.y - expected[1]) <= 1), 5_000);
   } catch (error) {
-    await failure(`${caption}-locate`, { pane, control, probe, centered, top,
+    await failure(`${caption}-locate`, { ...geometry, approached,
       input: await bounded(() => evaluate(overlay, "window.qualificationInput")), geometry: await bounded(() => overlayGeometry(overlay, caption)) });
     throw error;
   }
   const origin = [probe[0] / scale - arrived.x, probe[1] / scale - arrived.y];
   const point = [Math.round((origin[0] + buttonX) * scale), Math.round((origin[1] + buttonY) * scale)];
-  const measured = { pane, control, probe, arrived, origin, centered, top, shift: centered - origin[0], point };
+  const measured = { ...geometry, approached, arrived, origin, shift: centered - origin[0], point };
   // Kept on success too: the measured placement of each control pressed.
   if (failure.evidence) await bounded(() => writeFile(join(failure.evidence, `overlay-${caption}-geometry.json`),
     JSON.stringify(measured, null, 2) + "\n"));
