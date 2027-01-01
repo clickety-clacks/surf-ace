@@ -58,6 +58,14 @@ show reports its saved content SHA-256 and byte length. After an explicit
 `not_committed` result, `surf-ace retry REQUEST_ID` rechecks the original
 request before replay. It retains the original target and ID.
 
+After a mutation returns `pending`, immediately run `surf-ace status REQUEST_ID`
+using that same `requestId`. While the operation is still pending and the task
+needs a later state, keep checking at a short cadence inside one shell/task
+loop. Do not insert fixed multi-second sleeps or spread the checks across
+extra agent turns. Confirm as soon as the state the task requires is reached:
+`committed`, `loaded`, or `displayed`, as appropriate. Take a capture only when
+the request needs a screenshot.
+
 Capture gives the exact entry, presentation revision and geometry. A
 pending capture saves to the original path when status obtains the complete
 PNG. A capture always ends: it is saved, or it fails with the reason, such as
