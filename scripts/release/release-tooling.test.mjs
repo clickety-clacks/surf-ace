@@ -1368,11 +1368,11 @@ print(json.dumps(verify(json.load(open("qualification.json")), "${runId}", "901"
 
 test("customer release journey: built packages publish only after exact qualified A", async (t) => {
   const workspace = await temporary(t);
-  const publish = async (candidate, evidence, { runId = "7001", tooling = "b".repeat(40) } = {}) => {
+  const publish = async (candidate, evidence, { runId = "7001", tooling = "b".repeat(40), source = TIGHTBEAM.candidateCommit } = {}) => {
     const output = path.join(workspace, `publish-${Math.random().toString(16).slice(2)}.json`);
     const result = customerScript("verify_customer_release.py", [
       "--payload", candidate.outputDir, "--evidence", evidence,
-      "--run-id", runId, "--source-commit", TIGHTBEAM.candidateCommit, "--tooling-commit", tooling,
+      "--run-id", runId, "--source-commit", source, "--tooling-commit", tooling,
       "--allowlist", path.join(customerBoundary, "allowlist.json"), "--output", output,
     ]);
     return { status: result.status, ...JSON.parse(await fs.readFile(output, "utf8")) };
@@ -1437,6 +1437,8 @@ test("customer release journey: built packages publish only after exact qualifie
     ["evidence came from another run", (api) => { api.artifacts["903"].workflow_run.id = 7002; }],
     ["evidence expired", (api) => { api.artifacts["903"].expired = true; }],
     ["evidence is the unfrozen assembly artifact", (api) => { api.artifacts["903"].name = "customer-boundary-attempt-1"; }],
+    ["evidence came from another attempt", (api) => { api.artifacts["903"].name = "customer-boundary-qualified-attempt-2"; }],
+    ["candidate came from another attempt", (api) => { api.artifacts["902"].name = "tightbeam-release-candidate-attempt-2"; }],
     ["the prepare run used other tooling", (api) => { api.run.head_sha = "c".repeat(40); }],
   ]) {
     const refused = await prepareHandoff(workspace, "7001", change);
@@ -1467,6 +1469,10 @@ test("customer release journey: built packages publish only after exact qualifie
   assert.equal((await publish(clean, dirtyEvidence.evidence)).status, 1, "another candidate's evidence");
   assert.equal((await publish(clean, assembled.evidence, { runId: "7002" })).status, 1, "another run");
   assert.equal((await publish(clean, assembled.evidence, { tooling: "c".repeat(40) })).status, 1, "other tooling");
+  assert.equal((await publish(clean, assembled.evidence, { source: "d".repeat(40) })).status, 1, "another product commit");
+  // The A gate needs only the qualified A evidence: no reader report, projection or B file is an input.
+  assert.deepEqual((await fs.readdir(assembled.evidence)).sort(),
+    ["check-a.json", "inventory.json", "release-notes.md", "smoke-receipts"]);
   // Stale, incomplete, blocked or mismatched Check A cannot clear publication.
   const aPath = path.join(assembled.evidence, "check-a.json");
   const finalA = await fs.readFile(aPath, "utf8");
@@ -1498,6 +1504,34 @@ test("customer release journey: built packages publish only after exact qualifie
   assert.equal(editedReceipt.status, 1);
   assert.match(editedReceipt.errors.join("\n"), /Check A publication evidence refused/);
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "tightbeam-linux" }));
+  await fs.rm(receiptPath);
+  assert.equal((await publish(clean, assembled.evidence)).status, 1, "missing smoke receipt");
+  await fs.writeFile(receiptPath, JSON.stringify({ channel: "tightbeam-linux" }));
+  // The frozen inventory and A record are evidence too: mutated or missing copies are refused.
+  const inventoryPath = path.join(assembled.evidence, "inventory.json");
+  const frozenInventory = await fs.readFile(inventoryPath, "utf8");
+  const mutatedInventory = JSON.parse(frozenInventory);
+  mutatedInventory.texts["release/release-notes.md"] = `${frozenNotes}Added after Check A.\n`;
+  await fs.writeFile(inventoryPath, JSON.stringify(mutatedInventory));
+  assert.equal((await publish(clean, assembled.evidence)).status, 1, "inventory mutated after Check A");
+  await fs.writeFile(inventoryPath, frozenInventory);
+  await fs.rm(aPath);
+  assert.equal((await publish(clean, assembled.evidence)).status, 1, "missing Check A");
+  await fs.writeFile(aPath, finalA);
+  // Candidate assets and release text must be the exact qualified bytes.
+  const sums = path.join(clean.outputDir, "SHA256SUMS");
+  const frozenSums = await fs.readFile(sums, "utf8");
+  await fs.writeFile(sums, `${frozenSums}\n`);
+  assert.equal((await publish(clean, assembled.evidence)).status, 1, "edited SHA256SUMS");
+  await fs.writeFile(sums, frozenSums);
+  const cliPath = path.join(clean.outputDir, cli);
+  await fs.rename(cliPath, `${cliPath}.moved`);
+  const missingAsset = await publish(clean, assembled.evidence);
+  assert.equal(missingAsset.status, 1, "missing candidate asset");
+  assert.deepEqual(missingAsset.errors, ["Check A publication evidence refused; inspect full evidence privately."],
+    "refusals never serialize private paths");
+  await fs.rename(`${cliPath}.moved`, cliPath);
+  assert.deepEqual(await candidateDigests(clean.outputDir), before);
   assert.equal((await publish(clean, assembled.evidence)).status, 0, "restored evidence publishes again");
 
   // Notes are customer text: an internal id in them blocks final A.
@@ -1520,6 +1554,12 @@ test("customer release journey: assembly retains A evidence and the publisher ve
     return next >= 0 ? rest.slice(0, next + 1) : rest;
   };
   assert.doesNotMatch(workflow, /customer_reader_report/);
+  // B is gone: no dispatch input, script or reader evidence reaches prepare or publish-prepared.
+  for (const removed of ["check_customer_reader.py", "publication_projection.py", "verify_customer_reader_report.py"]) {
+    await assert.rejects(fs.access(path.join(customerBoundary, removed)), `${removed} is removed`);
+    assert.doesNotMatch(workflow, new RegExp(removed.replace(".", "\\.")));
+  }
+  assert.doesNotMatch(workflow, /Check B|customer_reader|reader report|--event-path/i);
   const assemble = job("assemble");
   const order = (text, steps) => steps.map((step) => {
     const index = text.indexOf(`- name: ${step}`);
@@ -1543,7 +1583,7 @@ test("customer release journey: assembly retains A evidence and the publisher ve
   ]);
   assert.deepEqual([...published].sort((a, b) => a - b), published, "A is required before the existing publication steps");
   assert.match(publish, /artifact-ids: \$\{\{ env\.CUSTOMER_BOUNDARY_ARTIFACT_ID \}\}/);
-  assert.match(publish, /--run-id "\$PREPARED_RUN_ID"/);
+  assert.match(publish, /--run-id "\$PREPARED_RUN_ID" --source-commit "\$PRODUCT_COMMIT" --tooling-commit "\$GITHUB_SHA"/);
   assert.ok(publish.indexOf("- name: Verify prepared run and export its qualified artifact identities") <
     publish.indexOf("- name: Download customer-boundary evidence from candidate assembly"), "the handoff is verified before evidence is used");
   assert.match(job("qualify"), /CUSTOMER_BOUNDARY_ARTIFACT_ID: \$\{\{ needs\.assemble\.outputs\.customer_boundary_artifact_id \}\}/);
