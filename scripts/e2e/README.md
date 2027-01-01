@@ -199,6 +199,14 @@ seeded case is not selected by the basic three-journey Apple adapter and remains
 uncompiled/unexecuted until release qualification explicitly selects it using
 the existing UI-test procedure in `packages/ios/README.md`.
 
+`testOutboundRotationBackgroundAndOfflineDone` also keeps pane Sketch ink on
+its captured view. It counts the pane pen's orange pixels on screen: the stroke must appear on the frozen view,
+and after quiet Done, with Send pending, and after relaunch the live pane must
+show no more orange than before Sketch, both before and after dragging the page
+down and back up. The pane's Notes marker then reopens the saved capture, whose
+image must still show the ink. Stage a page taller than the screen so the drag
+actually scrolls.
+
 Step 3 of the Notes redesign extends two existing Apple Resize UI journeys
 through the pane's Notes marker and composer sheet. After its Step 1/2 offline
 Send and relaunch assertions, `testOutboundRotationBackgroundAndOfflineDone`

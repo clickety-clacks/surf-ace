@@ -4019,6 +4019,8 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
     func setAnnotationBackground(_ image: Data?) {
         annotationBackground.image = image.flatMap { UIImage(data: $0) }
         annotationBackground.isHidden = annotationBackground.image == nil
+        // The restored Sketch ink uses the frozen view's coordinates.
+        canvasView.isHidden = annotationBackground.isHidden
     }
 
     private func applyCurrentInteractionState() {
@@ -4810,7 +4812,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             (backgroundColor ?? .black).setFill()
             UIRectFill(bounds)
             drewPDF = pdfView.drawHierarchy(in: pdfView.convert(pdfView.bounds, to: self), afterScreenUpdates: true)
-            if includeCanvas && !canvasView.drawing.strokes.isEmpty {
+            if includeCanvas && !canvasView.isHidden && !canvasView.drawing.strokes.isEmpty {
                 drewPDF = canvasView.drawHierarchy(in: canvasView.convert(canvasView.bounds, to: self),
                                                     afterScreenUpdates: true) && drewPDF
             }
@@ -4836,7 +4838,7 @@ final class SurfAceSurfaceHostView: UIView, PKCanvasViewDelegate, WKScriptMessag
             UIColor.black.setFill()
             UIRectFill(bounds)
             webImage.draw(in: webView.convert(webView.bounds, to: self))
-            if includeCanvas && !canvasView.drawing.strokes.isEmpty {
+            if includeCanvas && !canvasView.isHidden && !canvasView.drawing.strokes.isEmpty {
                 canvasView.drawHierarchy(in: canvasView.convert(canvasView.bounds, to: self), afterScreenUpdates: true)
             }
         }
