@@ -34,10 +34,17 @@ final class SurfAceResizeUITests: XCTestCase {
             let refusal = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "drawing source")).firstMatch
             throw stopInput("Sketch did not open drawing" + (refusal.exists ? "; the app refused the capture: " + refusal.label : ""))
         }
+        // Sample the interior drag area after Sketch opens so the border cannot count as ink.
+        let frame = app.windows.firstMatch.frame
+        let strokeRegion = CGRect(x: frame.minX + frame.width * 0.24, y: frame.minY + frame.height * 0.31,
+                                  width: frame.width * 0.45, height: frame.height * 0.30)
+        let frozenInk = sketchInkPixelCount(strokeRegion)
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.35))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.57))
         start.press(forDuration: 0.15, thenDragTo: end)
-        waitForSketchInk(app, "The stroke is drawn on the frozen captured view") { $0 > liveInk + self.minimumSketchInk }
+        waitForScreenInk("The stroke is drawn on the frozen captured view", in: { strokeRegion }, matching: isSketchInk) {
+            $0 > frozenInk + self.minimumSketchInk
+        }
         XCTAssertTrue(app.buttons["Send"].firstMatch.exists, "Done and Send are distinct choices")
         done.tap()
         XCTAssertFalse(done.exists, "Quiet Done exits the drawing surface")
@@ -1186,11 +1193,15 @@ final class SurfAceResizeUITests: XCTestCase {
     // Scrolls the live page both ways and requires no pane Sketch ink on screen at each step.
     @MainActor
     private func assertNoSketchInkOverLivePane(_ app: XCUIApplication, baseline: Int, _ step: String) {
-        waitForSketchInk(app, "No Sketch ink over the live pane " + step) { $0 <= baseline + self.minimumInk }
+        let pane = { app.windows.firstMatch.frame }
+        waitForScreenInk("No Sketch ink over the live pane " + step, in: pane, matching: isSketchInk) {
+            $0 <= baseline + self.minimumInk
+        }
         for (from, to, direction) in [(0.7, 0.35, "down"), (0.35, 0.7, "back up")] {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
-            waitForSketchInk(app, "No Sketch ink over the live pane " + step + " after scrolling " + direction) {
+            waitForScreenInk("No Sketch ink over the live pane " + step + " after scrolling " + direction,
+                             in: pane, matching: isSketchInk) {
                 $0 <= baseline + self.minimumInk
             }
             let shot = XCTAttachment(screenshot: app.screenshot())
@@ -1198,6 +1209,8 @@ final class SurfAceResizeUITests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
         }
+        let restore = app.buttons["Restore toolbar"].firstMatch
+        if restore.exists { restore.tap() }
     }
 
     @MainActor
@@ -1212,17 +1225,19 @@ final class SurfAceResizeUITests: XCTestCase {
         let image = app.images["Original saved view"].firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 15), "The pane marker reopens the saved Sketch capture")
         let shown = { image.frame.intersection(app.windows.firstMatch.frame) }
-        waitForSketchInk(app, "The saved capture shows the Sketch ink", in: shown) { $0 > self.minimumInk }
+        waitForScreenInk("The saved capture shows the Sketch ink", in: shown, matching: isNoteInk) {
+            $0 > self.minimumInk
+        }
         attachRecoveryScreenshot("Saved Sketch view reopened with its ink")
         closeNotes(app)
     }
 
     @MainActor
-    private func waitForSketchInk(_ app: XCUIApplication, _ message: String, in region: (() -> CGRect)? = nil,
+    private func waitForScreenInk(_ message: String, in region: @escaping () -> CGRect,
+                                  matching color: @escaping (UInt8, UInt8, UInt8) -> Bool,
                                   _ condition: @escaping (Int) -> Bool) {
         let observed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let rect = region?() ?? app.windows.firstMatch.frame
-            guard let count = self.screenPixels(in: rect, matching: self.isSketchInk) else { return false }
+            guard let count = self.screenPixels(in: region(), matching: color) else { return false }
             return condition(count)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 10), .completed, message)
@@ -1253,7 +1268,7 @@ final class SurfAceResizeUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 10), .completed, message)
     }
 
-    // Counts pixels in the composer's ink color (#F2654C) in the visible canvas region of a
+    // Counts pixels in the Notes ink color (#F2654C) in the visible canvas region of a
     // screen capture, so a canvas clipped by the sheet never yields an empty element image.
     @MainActor
     private func inkPixelCount(_ element: XCUIElement) -> Int {
@@ -1267,9 +1282,11 @@ final class SurfAceResizeUITests: XCTestCase {
     // nil when no visible canvas region or screen capture is available.
     @MainActor
     private func inkPixels(_ element: XCUIElement) -> Int? {
-        screenPixels(in: visibleCanvasRect(element)) { r, g, b in
-            abs(Int(r) - 242) <= 28 && abs(Int(g) - 101) <= 28 && abs(Int(b) - 76) <= 28
-        }
+        screenPixels(in: visibleCanvasRect(element), matching: isNoteInk)
+    }
+
+    private func isNoteInk(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool {
+        abs(Int(r) - 242) <= 28 && abs(Int(g) - 101) <= 28 && abs(Int(b) - 76) <= 28
     }
 
     // Counts screen-capture pixels in a screen region that match a color test; nil when uncapturable.
