@@ -1192,8 +1192,7 @@ test("the release iOS XCTest gate pins the configured Xcode and the iOS 27.3 sim
 
 // Customer-boundary journey: the release owner's path from an assembled
 // candidate to publication, driven through the real release scripts the
-// workflow invokes. The reader is a job-owned stand-in, so this proves the
-// gate's wiring and decisions, never a real model read of a release.
+// workflow invokes. This proves the gate's wiring and evidence decisions.
 const customerBoundary = path.join(repository, "scripts/release/customer-boundary");
 // The shipped `notes retry` help entry, taken from the CLI help source the package prints.
 const [, notesRetryUsage, notesRetrySummary] = (await fs.readFile(path.join(repository, "packages/cli/src/help.rs"), "utf8"))
@@ -1367,48 +1366,14 @@ print(json.dumps(verify(json.load(open("qualification.json")), "${runId}", "901"
   return { status: result.status, stderr: result.stderr, exported: result.status === 0 ? JSON.parse(result.stdout) : null };
 }
 
-test("customer release journey: built packages publish only after clean A and an exact context-blank B", async (t) => {
+test("customer release journey: built packages publish only after exact qualified A", async (t) => {
   const workspace = await temporary(t);
-  const calls = path.join(workspace, "reader-calls.jsonl");
-  const reader = path.join(workspace, "reader.py");
-  await fs.writeFile(reader, String.raw`import json, os, sys
-prompt = sys.stdin.read()
-with open(os.environ["FIXTURE_READER_LOG"], "a") as log:
-    log.write(json.dumps({"home": os.environ.get("HOME"), "cwd": os.getcwd(),
-        "entries": os.listdir("."), "leaked": sorted(k for k in os.environ if k.startswith(("TIGHTBEAM_", "CLAUDE_", "CODEX_", "ORG_")))}) + "\n")
-if "checked_terms" in prompt:
-    terms = json.loads(prompt.rsplit("\n", 1)[1])
-    known = terms if os.environ.get("FIXTURE_READER_KNOWS") else []
-    print(json.dumps({"tools": [], "known_terms": known, "checked_terms": terms}))
-elif os.environ.get("FIXTURE_READER_FLAG") and os.environ["FIXTURE_READER_FLAG"] in prompt.split("<file>", 1)[1]:
-    print(json.dumps({"org_specific": True, "findings": [{"quote": os.environ["FIXTURE_READER_FLAG"], "why": "Assumes the author's own runner"}]}))
-else:
-    print(json.dumps({"org_specific": False, "findings": []}))
-`);
-  const readerEnv = (extra = {}) => ({
-    CUSTOMER_READER_BLANK_TERMS: JSON.stringify(["private fixture organization"]),
-    FIXTURE_READER_LOG: calls,
-    TIGHTBEAM_FIXTURE_LEAK: "must not reach the reader",
-    ...extra,
-  });
-  const readB = async (inventory, name, extra, allowlist) => {
-    const output = path.join(workspace, name);
-    const result = customerScript("check_customer_reader.py", [
-      inventory, "--reader-command", `python3 -I ${reader}`, "--model", "fixture-stand-in", "--output", output,
-      ...(allowlist ? ["--allowlist", allowlist] : []),
-    ], readerEnv(extra));
-    return { result, output, report: JSON.parse(await fs.readFile(output, "utf8")) };
-  };
-  const committedAllowlist = path.join(customerBoundary, "allowlist.json");
-  assert.deepEqual(JSON.parse(await fs.readFile(committedAllowlist, "utf8")).entries, [], "the exact-approval allowlist ships empty");
-  const publish = async (candidate, evidence, reportPath, { runId = "7001", tooling = "b".repeat(40), allowlist = committedAllowlist, reportJson, reportUrl } = {}) => {
+  const publish = async (candidate, evidence, { runId = "7001", tooling = "b".repeat(40) } = {}) => {
     const output = path.join(workspace, `publish-${Math.random().toString(16).slice(2)}.json`);
-    const result = customerScript("verify_customer_reader_report.py", [
+    const result = customerScript("verify_customer_release.py", [
       "--payload", candidate.outputDir, "--evidence", evidence,
-      ...(reportJson !== undefined ? ["--report-json", reportJson] : []),
-      ...(reportUrl !== undefined ? ["--report-url", reportUrl] : reportJson === undefined ? ["--report-url", `file://${reportPath}`] : []),
       "--run-id", runId, "--source-commit", TIGHTBEAM.candidateCommit, "--tooling-commit", tooling,
-      "--allowlist", allowlist, "--output", output,
+      "--allowlist", path.join(customerBoundary, "allowlist.json"), "--output", output,
     ]);
     return { status: result.status, ...JSON.parse(await fs.readFile(output, "utf8")) };
   };
@@ -1479,203 +1444,11 @@ else:
     assert.match(refused.stderr, /ValueError/, label);
   }
 
-  // First publish-prepared dispatch: no B report at the supplied URL yet, so it fails closed.
-  const ownerReport = path.join(workspace, "owner-check-b.json");
-  const waiting = await publish(clean, assembled.evidence, ownerReport);
-  assert.equal(waiting.status, 1);
-  assert.equal(waiting.clean, false);
-  assert.ok(waiting.errors.length > 0, "missing B is recorded as a publication refusal");
-
-  // Off-CI B on the retained inventory: every call is a fresh empty room with no org context.
-  const cleanB = await readB(assembled.inventory, "check-b-clean.json");
-  assert.equal(cleanB.result.status, 0, cleanB.result.stdout + cleanB.result.stderr);
-  assert.equal(cleanB.report.clean, true);
-  assert.equal(cleanB.report.blankness_passed, true);
-  assert.deepEqual(new Set(cleanB.report.files_read), new Set(assembled.a.files_read));
-  assert.ok(cleanB.report.files_read.includes("release/release-notes.md"), "B reads the exact notes that will ship");
-  const rooms = (await fs.readFile(calls, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-  assert.equal(rooms.length, cleanB.report.files_read.length + 1, "one blankness probe, then one read per surface");
-  assert.equal(new Set(rooms.map(({ home }) => home)).size, rooms.length, "each reader call gets a new HOME");
-  for (const room of rooms) {
-    assert.equal(room.cwd, room.home);
-    assert.deepEqual(room.entries, []);
-    assert.deepEqual(room.leaked, [], "organization and agent variables never reach the reader");
-  }
-  assert.ok(!(await fs.readFile(cleanB.output, "utf8")).includes("private fixture organization"), "private terms stay out of the report");
-
-  const projectionFile = path.join(workspace, "publication-projection.json");
-  const projected = customerScript("publication_projection.py", ["--report", cleanB.output,
-    "--inventory", assembled.inventory, "--output", projectionFile]);
-  assert.equal(projected.status, 0, projected.stderr);
-  const cleanProjection = JSON.parse(await fs.readFile(projectionFile, "utf8"));
-  assert.deepEqual(cleanProjection.files_read, cleanB.report.files_read);
-  assert.deepEqual(cleanProjection.candidate_identity, cleanB.report.candidate_identity);
-  assert.equal(cleanProjection.inventory_sha256, cleanB.report.inventory_sha256);
-  assert.equal(cleanProjection.blankness_passed, true);
-  assert.deepEqual(cleanProjection.errors, []);
-  assert.deepEqual(cleanProjection.findings, []);
-  assert.equal(cleanProjection.reader_command, undefined);
-  assert.equal(cleanProjection.skipped_files, undefined);
-
-  // A later publish-prepared dispatch after the report lands: no rebuild, same prepare
-  // run, candidate and evidence.
-  await fs.copyFile(cleanB.output, ownerReport);
-  const retried = await publish(clean, assembled.evidence, ownerReport);
-  assert.equal(retried.status, 0, JSON.stringify(retried.errors));
-  assert.equal(retried.clean, true);
-  assert.deepEqual(retried.reader_report, cleanProjection, "public evidence retains only accepted publication proof");
-  assert.deepEqual(await candidateDigests(clean.outputDir), before, "publication used the bytes A and B read");
+  const accepted = await publish(clean, assembled.evidence);
+  assert.equal(accepted.status, 0, JSON.stringify(accepted.errors));
+  assert.equal(accepted.clean, true);
+  assert.deepEqual(await candidateDigests(clean.outputDir), before, "publication uses unchanged candidate bytes");
   assert.equal(JSON.parse(await fs.readFile(assembled.inventory, "utf8")).candidate_identity.run_attempt, "1");
-
-  // The release owner can submit the same B evidence inline, without hosting a URL.
-  const inlineReport = cleanProjection;
-  const inlineJson = JSON.stringify(inlineReport);
-  const inline = await publish(clean, assembled.evidence, undefined, { reportJson: inlineJson });
-  assert.equal(inline.status, 0, JSON.stringify(inline.errors));
-  assert.deepEqual(inline.reader_report, inlineReport);
-  for (const [label, options] of [
-    ["missing", { reportJson: "", reportUrl: "" }],
-    ["malformed", { reportJson: "{broken JSON" }],
-    ["both transports", { reportJson: inlineJson, reportUrl: `file://${ownerReport}` }],
-    ["mismatched candidate", { reportJson: JSON.stringify({ ...inlineReport, inventory_sha256: "0".repeat(64) }) }],
-    ["blocked", { reportJson: JSON.stringify({ ...inlineReport, clean: false }) }],
-  ]) {
-    const refusedInline = await publish(clean, assembled.evidence, undefined, options);
-    assert.equal(refusedInline.status, 1, label);
-    assert.equal(refusedInline.clean, false, label);
-    assert.ok(refusedInline.errors.length > 0, `${label} evidence is retained`);
-  }
-
-  // The actual public workflow reads authenticated event-file data, never raw report env/argv.
-  const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
-  const stepStart = workflow.indexOf("      - name: Require clean Check B for the exact candidate without rebuilding\n");
-  const runStart = workflow.indexOf("        run: |\n", stepStart) + "        run: |\n".length;
-  const runEnd = workflow.indexOf("      - name:", runStart);
-  const transportScript = workflow.slice(runStart, runEnd).replace(/^ {10}/gm, "");
-  assert.ok(!transportScript.includes("${{ inputs."), "input expressions never become shell code");
-  assert.ok(!workflow.includes("REPORT_JSON:"), "raw JSON is absent from logged step environments");
-  assert.ok(!workflow.includes("REPORT_URL:"), "access URLs are absent from logged step environments");
-  const transportRoom = await temporary(t);
-  for (const [name, target] of [["tooling", repository], ["release", clean.outputDir], ["customer-evidence", assembled.evidence]]) {
-    await fs.symlink(target, path.join(transportRoom, name), "dir");
-  }
-  const marker = "SYNTHETIC-PRIVATE-ACCESS-MATERIAL";
-  const privateReport = { ...cleanB.report, reader_command: ["private-reader", `--token=${marker}`],
-    reader_model: `/private/${marker}`, calls: [{ error: marker, recovered: true }],
-    private_metadata: { local_path: `/private/${marker}`, access_url: `bad://${marker}` } };
-  const privateReportPath = path.join(workspace, "private-reader-report.json");
-  await fs.writeFile(privateReportPath, JSON.stringify(privateReport));
-  const privateProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
-    "--inventory", assembled.inventory, "--output", projectionFile]);
-  assert.equal(privateProjection.status, 0, privateProjection.stderr);
-  assert.deepEqual(JSON.parse(await fs.readFile(projectionFile, "utf8")), cleanProjection,
-    "projection discards reader argv, local metadata and retry diagnostics");
-  const eventPath = path.join(transportRoom, "dispatch-event.json");
-  const transport = async (reportJson, reportUrl = "") => {
-    await fs.writeFile(eventPath, JSON.stringify({ inputs: { customer_reader_report_json: reportJson,
-      customer_reader_report_url: reportUrl } }));
-    const run = spawnSync("bash", ["--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", transportScript], {
-      cwd: transportRoom, encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1",
-        GITHUB_EVENT_PATH: eventPath, PREPARED_RUN_ID: "7001", PRODUCT_COMMIT: TIGHTBEAM.candidateCommit,
-        GITHUB_SHA: "b".repeat(40) },
-    });
-    const output = await fs.readFile(path.join(transportRoom, "customer-reader-verification.json"), "utf8");
-    assert.ok(!(run.stdout + run.stderr + output).includes(marker), "public logs and receipt contain no private input");
-    return { ...run, receipt: JSON.parse(output) };
-  };
-  const acceptedEvent = await transport(JSON.stringify(privateReport));
-  assert.equal(acceptedEvent.status, 0, acceptedEvent.stdout + acceptedEvent.stderr);
-  assert.deepEqual(acceptedEvent.receipt.reader_report, cleanProjection);
-  // Documented owner handoff: the projection file made privately from the full report is
-  // submitted byte-for-byte as the dispatch input; the public receipt keeps exactly those bytes.
-  const submittedProjection = await fs.readFile(projectionFile, "utf8");
-  assert.ok(!submittedProjection.includes(marker), "the owner's handoff file holds no private reader material");
-  const documentedEvent = await transport(submittedProjection);
-  assert.equal(documentedEvent.status, 0, documentedEvent.stdout + documentedEvent.stderr);
-  assert.equal(`${JSON.stringify(documentedEvent.receipt.reader_report)}\n`, submittedProjection,
-    "public evidence preserves the exact checked projection bytes");
-  // The URL transport through the same step: an authorized URL whose location is private
-  // publishes only the projection, and neither the URL nor the report's private fields are printed.
-  const privateUrlReport = path.join(workspace, `${marker}-report.json`);
-  await fs.writeFile(privateUrlReport, JSON.stringify(privateReport));
-  const urlEvent = await transport("", `file://${privateUrlReport}`);
-  assert.equal(urlEvent.status, 0, urlEvent.stdout + urlEvent.stderr);
-  assert.deepEqual(urlEvent.receipt.reader_report, cleanProjection);
-  await fs.writeFile(privateUrlReport, submittedProjection);
-  const urlProjectionEvent = await transport("", `file://${privateUrlReport}`);
-  assert.equal(urlProjectionEvent.status, 0, urlProjectionEvent.stdout + urlProjectionEvent.stderr);
-  assert.equal(`${JSON.stringify(urlProjectionEvent.receipt.reader_report)}\n`, submittedProjection,
-    "URL transport preserves the same exact checked projection bytes");
-  for (const [label, json, url] of [
-    ["missing", "", ""],
-    ["malformed", `{${marker}`, ""],
-    ["mismatched", JSON.stringify({ ...privateReport, inventory_sha256: marker }), ""],
-    ["ambiguous", JSON.stringify(privateReport), `bad://${marker}`],
-    ["access URL failure", "", `bad://${marker}`],
-  ]) {
-    const refusedEvent = await transport(json, url);
-    assert.equal(refusedEvent.status, 1, label);
-    assert.deepEqual(refusedEvent.receipt, { clean: false,
-      errors: ["Check B publication evidence refused; inspect full evidence privately."] }, label);
-  }
-  const refusedPrivateProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
-    "--inventory", path.join(workspace, marker), "--output", projectionFile]);
-  assert.equal(refusedPrivateProjection.status, 1);
-  assert.ok(!(refusedPrivateProjection.stdout + refusedPrivateProjection.stderr).includes(marker));
-  assert.deepEqual(await candidateDigests(clean.outputDir), before, "inline transport leaves candidate bytes untouched");
-
-  // Blocked B: an exact reader finding blocks; only an exact approval entry clears it.
-  const flagged = "Use `surf-ace list` to see panes.";
-  const blockedB = await readB(assembled.inventory, "check-b-blocked.json", { FIXTURE_READER_FLAG: flagged });
-  assert.equal(blockedB.result.status, 1);
-  assert.deepEqual(blockedB.report.findings.map(({ file, quote, allowlisted }) => ({ file, quote, allowlisted })),
-    [{ file: `${electron}!/Surf Ace/resources/app.asar!/guide.md`, quote: flagged, allowlisted: false }]);
-  const refused = await publish(clean, assembled.evidence, blockedB.output);
-  assert.equal(refused.status, 1);
-  assert.match(refused.errors.join("\n"), /Check B publication evidence refused/);
-  assert.equal(refused.reader_report, undefined, "blocked raw B stays private");
-  // A blocked report carrying private explanations is refused before handoff, and through the
-  // actual workflow step, without echoing any of it.
-  const blockedPrivate = { ...blockedB.report, reader_command: ["private-reader", `--token=${marker}`],
-    findings: blockedB.report.findings.map((finding) => ({ ...finding, reason: marker })) };
-  await fs.writeFile(privateReportPath, JSON.stringify(blockedPrivate));
-  await fs.rm(projectionFile, { force: true });
-  const blockedProjection = customerScript("publication_projection.py", ["--report", privateReportPath,
-    "--inventory", assembled.inventory, "--output", projectionFile]);
-  assert.equal(blockedProjection.status, 1, "a blocked report never becomes a public projection");
-  assert.ok(!(blockedProjection.stdout + blockedProjection.stderr).includes(marker));
-  await assert.rejects(fs.access(projectionFile), { code: "ENOENT" }, "no handoff file is written for blocked B");
-  const blockedEvent = await transport(JSON.stringify(blockedPrivate));
-  assert.equal(blockedEvent.status, 1);
-  assert.deepEqual(blockedEvent.receipt, { clean: false,
-    errors: ["Check B publication evidence refused; inspect full evidence privately."] });
-  const approvals = path.join(workspace, "approved.json");
-  await fs.writeFile(approvals, JSON.stringify({ entries: [{ file: blockedB.report.findings[0].file, quote: flagged,
-    reason: "Fixture approval", approved_by: "product owner" }] }));
-  const approvedB = await readB(assembled.inventory, "check-b-approved.json", { FIXTURE_READER_FLAG: flagged }, approvals);
-  assert.equal(approvedB.result.status, 0);
-  assert.equal((await publish(clean, assembled.evidence, approvedB.output, { allowlist: approvals })).status, 0);
-  assert.equal((await publish(clean, assembled.evidence, approvedB.output)).status, 1, "approval must exist in the tooling allowlist");
-  const approvedPrivate = { ...approvedB.report, findings: approvedB.report.findings.map((finding) => ({
-    ...finding, reason: marker, approval: { private_metadata: marker }, reader_path: `/private/${marker}`,
-  })) };
-  await fs.writeFile(privateReportPath, JSON.stringify(approvedPrivate));
-  const approvedProjectionRun = customerScript("publication_projection.py", ["--report", privateReportPath,
-    "--inventory", assembled.inventory, "--output", projectionFile]);
-  assert.equal(approvedProjectionRun.status, 0, approvedProjectionRun.stderr);
-  const approvedProjectionText = await fs.readFile(projectionFile, "utf8");
-  assert.ok(!approvedProjectionText.includes(marker));
-  const approvedProjection = JSON.parse(approvedProjectionText);
-  assert.deepEqual(approvedProjection.findings, approvedB.report.findings.map(({ file, quote, quote_exact }) => ({ file, quote, quote_exact })),
-    "every exact finding remains for the existing allowlist check");
-  assert.equal((await publish(clean, assembled.evidence, undefined, { reportJson: approvedProjectionText, allowlist: approvals })).status, 0);
-  assert.equal((await publish(clean, assembled.evidence, undefined, { reportJson: approvedProjectionText })).status, 1);
-
-  // A reader that knows the organization reads nothing and cannot clear publication.
-  const knowing = await readB(assembled.inventory, "check-b-not-blank.json", { FIXTURE_READER_KNOWS: "1" });
-  assert.equal(knowing.result.status, 1);
-  assert.deepEqual(knowing.report.files_read, []);
-  assert.equal((await publish(clean, assembled.evidence, knowing.output)).status, 1);
 
   // Flagged package: A blocks at assembly and retains its findings as evidence.
   const dirty = await customerCandidate(t, {
@@ -1690,38 +1463,42 @@ else:
     ["./bin/surf-ace frobnicate", "Command absent from packaged CLI help"],
     ["docs/internal.md", "Path is absent from archive; needs a public documented runtime resolution or rewrite"],
   ]);
-  const dirtyB = await readB(dirtyEvidence.inventory, "check-b-dirty.json");
-  assert.equal(dirtyB.report.clean, true, "B alone does not clear a package A blocked");
-  const dirtyPublish = await publish(dirty, dirtyEvidence.evidence, dirtyB.output);
-  assert.equal(dirtyPublish.status, 1);
-  // Blocked A fails assembly, so qualify never freezes notes for this candidate.
-  assert.match(dirtyPublish.errors.join("\n"), /Check B publication evidence refused/);
-
-  // Mismatched proof: B for another inventory, another run, other tooling, or changed bytes.
-  assert.equal((await publish(clean, assembled.evidence, dirtyB.output)).status, 1, "B bound to another candidate");
-  const otherRun = await assembleCustomerEvidence(t, clean, "7002");
-  assert.equal((await publish(clean, otherRun.evidence, cleanB.output, { runId: "7002" })).status, 1, "B bound to another assembly run");
-  assert.equal((await publish(clean, assembled.evidence, cleanB.output, { runId: "7002" })).status, 1, "evidence from another run");
-  assert.equal((await publish(clean, assembled.evidence, cleanB.output, { tooling: "c".repeat(40) })).status, 1, "other tooling");
-  // Frozen text: B read before the freeze, edited notes or edited smoke receipts are refused.
-  const earlyB = await readB(assembled.assemblyInventory, "check-b-before-freeze.json");
-  assert.equal(earlyB.report.clean, true);
-  assert.equal((await publish(clean, assembled.evidence, earlyB.output)).status, 1, "B that never read the notes");
+  assert.equal((await publish(dirty, dirtyEvidence.evidence)).status, 1);
+  assert.equal((await publish(clean, dirtyEvidence.evidence)).status, 1, "another candidate's evidence");
+  assert.equal((await publish(clean, assembled.evidence, { runId: "7002" })).status, 1, "another run");
+  assert.equal((await publish(clean, assembled.evidence, { tooling: "c".repeat(40) })).status, 1, "other tooling");
+  // Stale, incomplete, blocked or mismatched Check A cannot clear publication.
+  const aPath = path.join(assembled.evidence, "check-a.json");
+  const finalA = await fs.readFile(aPath, "utf8");
+  for (const [label, change] of [
+    ["blocked", (a) => { a.clean = false; }],
+    ["errors", (a) => { a.errors = ["unresolved reference"]; }],
+    ["stale", (a) => { a.inventory_sha256 = "0".repeat(64); }],
+    ["incomplete", (a) => { a.files_read.pop(); }],
+    ["duplicate coverage", (a) => { a.files_read.push(a.files_read[0]); }],
+    ["open finding", (a) => { a.findings.push({ file: "README.md", quote: "unresolved" }); }],
+  ]) {
+    const a = JSON.parse(finalA);
+    change(a);
+    await fs.writeFile(aPath, JSON.stringify(a));
+    assert.equal((await publish(clean, assembled.evidence)).status, 1, label);
+  }
+  await fs.writeFile(aPath, finalA);
   const notesPath = path.join(assembled.evidence, "release-notes.md");
-  await fs.writeFile(notesPath, `${frozenNotes}Edited after the reads.\n`);
-  const editedNotes = await publish(clean, assembled.evidence, cleanB.output);
+  await fs.writeFile(notesPath, `${frozenNotes}Edited after Check A.\n`);
+  const editedNotes = await publish(clean, assembled.evidence);
   assert.equal(editedNotes.status, 1);
-  assert.match(editedNotes.errors.join("\n"), /Check B publication evidence refused/);
+  assert.match(editedNotes.errors.join("\n"), /Check A publication evidence refused/);
   await fs.rm(notesPath);
-  assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 1, "missing frozen notes");
+  assert.equal((await publish(clean, assembled.evidence)).status, 1, "missing frozen notes");
   await fs.writeFile(notesPath, frozenNotes);
   const receiptPath = path.join(assembled.evidence, "smoke-receipts/linux-smoke-receipt.json");
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "edited" }));
-  const editedReceipt = await publish(clean, assembled.evidence, cleanB.output);
+  const editedReceipt = await publish(clean, assembled.evidence);
   assert.equal(editedReceipt.status, 1);
-  assert.match(editedReceipt.errors.join("\n"), /Check B publication evidence refused/);
+  assert.match(editedReceipt.errors.join("\n"), /Check A publication evidence refused/);
   await fs.writeFile(receiptPath, JSON.stringify({ channel: "tightbeam-linux" }));
-  assert.equal((await publish(clean, assembled.evidence, cleanB.output)).status, 0, "restored evidence publishes again");
+  assert.equal((await publish(clean, assembled.evidence)).status, 0, "restored evidence publishes again");
 
   // Notes are customer text: an internal id in them blocks final A.
   const leakyNotes = await assembleCustomerEvidence(t, clean, "7001", `${frozenNotes}Tracked in asg_0123abcd.\n`);
@@ -1729,12 +1506,12 @@ else:
   assert.deepEqual(leakyNotes.a.findings.map(({ file, quote }) => [file, quote]), [["release/release-notes.md", "asg_0123abcd"]]);
 
   await fs.writeFile(path.join(clean.outputDir, TIGHTBEAM_SKILL_ASSET), "# Surf Ace\nchanged after reading\n");
-  const changed = await publish(clean, assembled.evidence, cleanB.output);
+  const changed = await publish(clean, assembled.evidence);
   assert.equal(changed.status, 1);
-  assert.match(changed.errors.join("\n"), /Check B publication evidence refused/);
+  assert.match(changed.errors.join("\n"), /Check A publication evidence refused/);
 });
 
-test("customer release journey: assembly retains A evidence and the publisher reads B before publishing", async () => {
+test("customer release journey: assembly retains A evidence and the publisher verifies qualified A before publishing", async () => {
   const workflow = await fs.readFile(path.join(repository, ".github/workflows/release-tightbeam.yml"), "utf8");
   const job = (name) => {
     const start = workflow.indexOf(`\n  ${name}:\n`);
@@ -1742,7 +1519,7 @@ test("customer release journey: assembly retains A evidence and the publisher re
     const next = rest.slice(1).search(/\n  [a-z][a-z0-9-]*:\n/);
     return next >= 0 ? rest.slice(0, next + 1) : rest;
   };
-  assert.match(workflow, /\n      customer_reader_report_url:\n/);
+  assert.doesNotMatch(workflow, /customer_reader_report/);
   const assemble = job("assemble");
   const order = (text, steps) => steps.map((step) => {
     const index = text.indexOf(`- name: ${step}`);
@@ -1761,16 +1538,16 @@ test("customer release journey: assembly retains A evidence and the publisher re
   const published = order(publish, [
     "Download the smoke-approved release candidate",
     "Download customer-boundary evidence from candidate assembly",
-    "Require clean Check B for the exact candidate without rebuilding",
+    "Require clean Check A for the exact candidate without rebuilding",
     "Verify source identity and the final manifest and SHA256SUMS",
   ]);
-  assert.deepEqual([...published].sort((a, b) => a - b), published, "B is required before the existing publication steps");
+  assert.deepEqual([...published].sort((a, b) => a - b), published, "A is required before the existing publication steps");
   assert.match(publish, /artifact-ids: \$\{\{ env\.CUSTOMER_BOUNDARY_ARTIFACT_ID \}\}/);
   assert.match(publish, /--run-id "\$PREPARED_RUN_ID"/);
   assert.ok(publish.indexOf("- name: Verify prepared run and export its qualified artifact identities") <
     publish.indexOf("- name: Download customer-boundary evidence from candidate assembly"), "the handoff is verified before evidence is used");
   assert.match(job("qualify"), /CUSTOMER_BOUNDARY_ARTIFACT_ID: \$\{\{ needs\.assemble\.outputs\.customer_boundary_artifact_id \}\}/);
-  assert.match(publish, /--event-path "\$GITHUB_EVENT_PATH"/);
+  assert.match(publish, /verify_customer_release\.py/);
   assert.doesNotMatch(publish, /REPORT_JSON:|REPORT_URL:/);
   assert.match(publish, /--allowlist tooling\/scripts\/release\/customer-boundary\/allowlist\.json/);
 });
@@ -1973,7 +1750,7 @@ test("customer release journey: the iPad skill's surf-ace commands resolve only 
     export_id: "export-fixture", export_sha256: "e".repeat(64), ipa_sha256: await sha256(ipa),
     skill_sha256: digestOf(Buffer.from(skill)), embedded_manifest_sha256: digestOf(embedded) };
 
-  // The pinned public README is outside-reader context only; its own instructions never reach A.
+  // The pinned public README is public-source context only; its own instructions never reach A.
   const readme = "# Surf Ace\nInstall into `/Applications`, then run `surf-ace frobnicate`.\n";
   const api = `https://api.github.com/repos/${committed.repository}`;
   const download = `https://github.com/${committed.repository}/releases/download/${committed.release_tag}/`;
@@ -2067,22 +1844,6 @@ except ValueError as error:
   assert.equal(a.candidate_identity.ipa_sha256, identity.ipa_sha256);
   assert.equal(a.files_read.includes("README.md"), false);
 
-  // B reads the same inventory, including the pinned public README as context.
-  const reader = path.join(work, "reader.py");
-  await fs.writeFile(reader, String.raw`import json, sys
-prompt = sys.stdin.read()
-if "checked_terms" in prompt:
-    print(json.dumps({"tools": [], "known_terms": [], "checked_terms": json.loads(prompt.rsplit("\n", 1)[1])}))
-else:
-    print(json.dumps({"org_specific": False, "findings": []}))
-`);
-  const b = customerScript("check_customer_reader.py", [inventoryPath, "--reader-command", `python3 -I ${reader}`,
-    "--model", "fixture-model", "--output", path.join(work, "b.json")],
-  { CUSTOMER_READER_BLANK_TERMS: JSON.stringify(["private fixture organization"]) });
-  assert.equal(b.status, 0, b.stdout + b.stderr);
-  assert.deepEqual(new Set(JSON.parse(await fs.readFile(path.join(work, "b.json"), "utf8")).files_read),
-    new Set([skillName, "README.md"]));
-
   // A changed pin, a different public release or different help blocks the iPad bundle.
   const mismatchedPkg = await run("inventory", [ipa, identityPath], github({
     [download + committed.package]: { base64: (await publicPackage("other", { ...publicHelp, commands: [publicHelp.commands[0]] })).toString("base64") } }));
@@ -2143,7 +1904,7 @@ else:
   assert.deepEqual(borrowed.errors, ["Public CLI proof requires an Apple bundle inventory"]);
 });
 
-test("customer release journey: readers see only shipped documentation and A resolves concrete references", async (t) => {
+test("customer release journey: inventory selects shipped documentation and A resolves concrete references", async (t) => {
   // Implementation, maps, tests, dependencies and links ship but stay out of the
   // customer texts with recorded reasons, even when they would otherwise block.
   const leak = "Run `surf-ace frobnicate` for wi_0123abcd.\n";
@@ -2253,27 +2014,6 @@ print(json.dumps(check_customer_references.check(json.load(open(sys.argv[2])))))
     [cliReadme, "surf-ace list --nope", "Flag --nope absent from packaged command help"],
     [serverReadme, "bin/surf-ace-server --daemon", "Server command/flags absent from built launcher usage"],
   ].sort());
-
-  // Check B reads exactly the customer texts and runs the recorded model.
-  const reader = path.join(evidence, "reader.py");
-  await fs.writeFile(reader, String.raw`import json, sys
-prompt = sys.stdin.read()
-if "checked_terms" in prompt:
-    print(json.dumps({"tools": [], "known_terms": [], "checked_terms": json.loads(prompt.rsplit("\n", 1)[1])}))
-else:
-    print(json.dumps({"org_specific": False, "findings": []}))
-`);
-  const env = { CUSTOMER_READER_BLANK_TERMS: JSON.stringify(["private fixture organization"]) };
-  const b = customerScript("check_customer_reader.py", [inventoryPath, "--reader-command", `python3 -I ${reader}`,
-    "--model", "fixture-model", "--output", path.join(evidence, "b.json")], env);
-  assert.equal(b.status, 0, b.stdout + b.stderr);
-  const report = JSON.parse(await fs.readFile(path.join(evidence, "b.json"), "utf8"));
-  assert.deepEqual(report.reader_command.slice(-2), ["--model", "fixture-model"]);
-  assert.deepEqual(new Set(report.files_read), new Set(Object.keys(inventory.texts)));
-  const mismatched = customerScript("check_customer_reader.py", [inventoryPath, "--reader-command",
-    `python3 -I ${reader} --model other-model`, "--model", "fixture-model", "--output", path.join(evidence, "b2.json")], env);
-  assert.equal(mismatched.status, 2);
-  assert.match(mismatched.stderr, /Reader command --model must match the reported model/);
 
   // Final notes are mandatory: qualify cannot finalize evidence without them.
   const noNotes = customerScript("finalize_release_text.py", [evidence]);
