@@ -23,6 +23,11 @@ Check A reads commands only inside Markdown code spans and fences, and checks
 those commands and flags against captured packaged help,
 relative links and paths against package entries, named skills/roles/rules,
 public HTTP links without authentication and internal record identifiers.
+It also flags standalone org host names: every host-label token (letters, digits
+and inner hyphens) in customer text is lowercased and compared with SHA-256
+digests of the protected host inventory, so the names themselves stay out of
+public source. A whole label matches in any case, including before a domain
+suffix; longer words or labels containing a name do not.
 Archive-relative references resolve to exact inventoried members, including paths
 relative to the extraction root. Public README links resolve against that pinned
 product commit when they name source-tree files. Runtime prerequisites use exact

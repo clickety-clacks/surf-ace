@@ -1289,7 +1289,26 @@ function customerScript(name, args, env = {}) {
 
 const frozenNotes = `Surf Ace v${TIGHTBEAM.version}.\n\nIncluded components: linux,skill.\nRun \`surf-ace list\` after installing.\n`;
 
-async function assembleCustomerEvidence(t, candidate, runId, notes = frozenNotes) {
+// Check A through its own command line, with synthetic host names added to the
+// protected inventory as SHA-256 digests; real host names never appear here.
+function checkAWithHosts(hosts) {
+  const digests = hosts.map((host) => createHash("sha256").update(host).digest("hex"));
+  return (args) => {
+    const result = spawnSync("python3", ["-c", `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import check_customer_references
+check_customer_references.PRIVATE_NAMES = check_customer_references.PRIVATE_NAMES | set(json.loads(sys.argv[2]))
+sys.argv = ["check_customer_references.py", *sys.argv[3:]]
+raise SystemExit(check_customer_references.main())
+`, customerBoundary, JSON.stringify(digests), ...args], { encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+    assert.equal(result.error, undefined);
+    return result;
+  };
+}
+
+async function assembleCustomerEvidence(t, candidate, runId, notes = frozenNotes,
+  runCheckA = (args) => customerScript("check_customer_references.py", args)) {
   // Assembly inventories the candidate and runs A; qualify then freezes the
   // customer notes and smoke receipts into the same evidence and reruns A.
   const evidence = await temporary(t);
@@ -1299,7 +1318,7 @@ async function assembleCustomerEvidence(t, candidate, runId, notes = frozenNotes
     "--run-id", runId, "--attempt", "1", "--output", inventory,
   ]);
   assert.equal(assembly.status, 0, assembly.stderr);
-  const checkA = customerScript("check_customer_references.py", [inventory, "--output", path.join(evidence, "check-a.json")]);
+  const checkA = runCheckA([inventory, "--output", path.join(evidence, "check-a.json")]);
   const assemblyA = JSON.parse(await fs.readFile(path.join(evidence, "check-a.json"), "utf8"));
   const assemblyInventory = path.join(evidence, "..", `${path.basename(evidence)}-assembly-inventory.json`);
   await fs.copyFile(inventory, assemblyInventory);
@@ -1309,7 +1328,7 @@ async function assembleCustomerEvidence(t, candidate, runId, notes = frozenNotes
   await fs.writeFile(path.join(evidence, "smoke-receipts/linux-smoke-receipt.json"), JSON.stringify({ channel: "tightbeam-linux" }));
   const frozen = customerScript("finalize_release_text.py", [evidence]);
   assert.equal(frozen.status, 0, frozen.stderr);
-  const finalA = customerScript("check_customer_references.py", [inventory, "--output", path.join(evidence, "check-a.json")]);
+  const finalA = runCheckA([inventory, "--output", path.join(evidence, "check-a.json")]);
   return { evidence, inventory, assemblyInventory, checkA: finalA, assemblyA,
     a: JSON.parse(await fs.readFile(path.join(evidence, "check-a.json"), "utf8")) };
 }
@@ -1470,6 +1489,59 @@ test("customer release journey: built packages publish only after exact qualifie
   assert.equal((await publish(clean, assembled.evidence, { runId: "7002" })).status, 1, "another run");
   assert.equal((await publish(clean, assembled.evidence, { tooling: "c".repeat(40) })).status, 1, "other tooling");
   assert.equal((await publish(clean, assembled.evidence, { source: "d".repeat(40) })).status, 1, "another product commit");
+
+  // Bare org host names: Check A hashes each alphabetic token of shipped text against the
+  // protected host inventory. A synthetic name stands in for a real one. A whole token
+  // blocks in any case and before a domain suffix; a longer word containing it does not.
+  const hostCheckA = checkAWithHosts(["quuxhost"]);
+  const server = TIGHTBEAM_PLATFORM_ASSETS.linux.find((name) => name.startsWith("surf-ace-server-"));
+  const hosted = await customerCandidate(t, {
+    cliGuide: "# CLI\nRun `./bin/surf-ace list` from QUUXHOST.\nThe quuxhostess and myquuxhost words stay clean.\n",
+    appGuide: "# Packaged app\nOpen the dashboard on quuxhost.local to see panes.\n",
+    serverGuide: "# Service\nStart the foreground fleet service with `bin/surf-ace-server` on quuxhost.\n",
+  });
+  const hostedEvidence = await assembleCustomerEvidence(t, hosted, "7001", frozenNotes, hostCheckA);
+  const hostFindings = [
+    [`${server}!/surf-ace-server/README.md`, "quuxhost", "Internal host name in shipped text"],
+    [`${cli}!/surf-ace-cli/README.md`, "QUUXHOST", "Internal host name in shipped text"],
+    [`${electron}!/Surf Ace/resources/app.asar!/guide.md`, "quuxhost", "Internal host name in shipped text"],
+  ];
+  const byRow = (rows) => rows.map((row) => JSON.stringify(row)).sort();
+  assert.equal(hostedEvidence.checkA.status, 1, "a bare host name blocks assembly");
+  assert.equal(hostedEvidence.a.clean, false);
+  assert.deepEqual(byRow(hostedEvidence.a.findings.map(({ file, quote, reason }) => [file, quote, reason])), byRow(hostFindings),
+    "only whole host tokens block; quuxhostess and myquuxhost stay clean");
+  assert.equal((await publish(hosted, hostedEvidence.evidence)).status, 1, "blocked host evidence cannot publish");
+  // The same candidate without the synthetic digest is clean: the protected inventory decides.
+  const unhosted = customerScript("check_customer_references.py", [hostedEvidence.inventory, "--output", path.join(workspace, "unhosted-a.json")]);
+  assert.equal(unhosted.status, 0, unhosted.stdout);
+
+  // Exact file and quote approvals clear each host finding; a quote differing only in case does not.
+  const approve = async (rows) => {
+    const file = path.join(workspace, `allowlist-${Math.random().toString(16).slice(2)}.json`);
+    await fs.writeFile(file, JSON.stringify({ entries: rows.map(([name, quote]) =>
+      ({ file: name, quote, reason: "Public product name", approved_by: "release-owner" })) }));
+    return file;
+  };
+  const nearMiss = await approve(hostFindings.map(([name, quote]) => [name, quote.toLowerCase()]));
+  const nearMissA = hostCheckA([hostedEvidence.inventory, "--allowlist", nearMiss, "--output", path.join(workspace, "near-miss-a.json")]);
+  assert.equal(nearMissA.status, 1, "an approval must quote the finding exactly");
+  const exact = await approve(hostFindings);
+  const approvedEvidence = await assembleCustomerEvidence(t, hosted, "7001", frozenNotes,
+    (args) => hostCheckA([...args, "--allowlist", exact]));
+  assert.equal(approvedEvidence.checkA.status, 0, JSON.stringify(approvedEvidence.a.findings));
+  assert.equal(approvedEvidence.a.clean, true);
+  assert.ok(approvedEvidence.a.findings.length === 3 && approvedEvidence.a.findings.every(({ allowlisted }) => allowlisted));
+  const publishWith = async (candidate, evidence, allowlist) => {
+    const output = path.join(workspace, `publish-${Math.random().toString(16).slice(2)}.json`);
+    return customerScript("verify_customer_release.py", ["--payload", candidate.outputDir, "--evidence", evidence,
+      "--run-id", "7001", "--source-commit", TIGHTBEAM.candidateCommit, "--tooling-commit", "b".repeat(40),
+      "--allowlist", allowlist, "--output", output]).status;
+  };
+  assert.equal(await publishWith(hosted, approvedEvidence.evidence, exact), 0, "approved host evidence publishes its own candidate");
+  assert.equal(await publishWith(hosted, approvedEvidence.evidence, path.join(customerBoundary, "allowlist.json")), 1,
+    "without the approvals the host findings stay open");
+  assert.equal(await publishWith(clean, approvedEvidence.evidence, exact), 1, "approved host evidence binds only its candidate");
   // The A gate needs only the qualified A evidence: no reader report, projection or B file is an input.
   assert.deepEqual((await fs.readdir(assembled.evidence)).sort(),
     ["check-a.json", "inventory.json", "release-notes.md", "smoke-receipts"]);
