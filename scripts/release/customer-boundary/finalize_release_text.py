@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind frozen customer notes and retained smoke evidence before final A and B."""
+"""Bind frozen customer notes and retained smoke evidence before final A."""
 import argparse
 import json
 from pathlib import Path

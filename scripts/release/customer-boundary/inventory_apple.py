@@ -55,7 +55,7 @@ def inventory(ipa, identity):
             else:
                 reason = 'App runtime asset, signature or dependency metadata'
             result['skipped_files'].append(dict(file=name, reason=reason))
-    # README supplies outside-reader context; it is not shipped in this IPA.
+    # README retains public-source context; it is not shipped in this IPA.
     readme_url = ('https://raw.githubusercontent.com/clickety-clacks/surf-ace/' +
                   result['source_commit'] + '/README.md')
     readme = fetch(readme_url)

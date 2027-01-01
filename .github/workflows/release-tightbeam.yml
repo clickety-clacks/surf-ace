@@ -42,12 +42,6 @@ on:
         required: true
         type: boolean
         default: false
-      customer_reader_report_json:
-        description: Publish-prepared only; clean public publication projection JSON (or authorized URL).
-        type: string
-      customer_reader_report_url:
-        description: Publish-prepared only; clean off-CI Check B report for the retained candidate.
-        type: string
       upgrade_first_commit:
         description: Full product commit of the retained first redesign candidate
         type: string
@@ -2256,20 +2250,19 @@ jobs:
           artifact-ids: ${{ env.CUSTOMER_BOUNDARY_ARTIFACT_ID }}
           merge-multiple: true
           path: customer-evidence
-      - name: Require clean Check B for the exact candidate without rebuilding
+      - name: Require clean Check A for the exact candidate without rebuilding
         run: |
           set -euo pipefail
-          python3 tooling/scripts/release/customer-boundary/verify_customer_reader_report.py \
+          python3 tooling/scripts/release/customer-boundary/verify_customer_release.py \
             --payload release --evidence customer-evidence \
-            --event-path "$GITHUB_EVENT_PATH" \
             --run-id "$PREPARED_RUN_ID" --source-commit "$PRODUCT_COMMIT" --tooling-commit "$GITHUB_SHA" \
-            --allowlist tooling/scripts/release/customer-boundary/allowlist.json --output customer-reader-verification.json
-      - name: Retain clean or blocked Check B publication evidence
+            --allowlist tooling/scripts/release/customer-boundary/allowlist.json --output customer-reference-verification.json
+      - name: Retain clean or blocked Check A publication evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: customer-reader-publication-attempt-${{ github.run_attempt }}
-          path: customer-reader-verification.json
+          name: customer-reference-publication-attempt-${{ github.run_attempt }}
+          path: customer-reference-verification.json
           retention-days: 90
           if-no-files-found: warn
       - name: Download the paired Linux evidence
